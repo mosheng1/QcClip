@@ -110,44 +110,56 @@ pub(crate) fn switch_directory(log_directory: &Path) -> Result<(), io::Error> {
     Ok(())
 }
 
-pub(crate) fn latest_log_file() -> io::Result<Option<PathBuf>> {
+pub(crate) fn latest_log_for_sharing() -> io::Result<Option<PathBuf>> {
     let directory = LOG_DIRECTORY
         .get()
         .ok_or_else(|| io::Error::other("日志目录尚未初始化"))?
         .read()
         .map_err(|_| io::Error::other("日志目录锁状态异常"))?
         .clone();
-    let primary = latest_log_file_in(&directory);
-    let fallback = latest_log_file_in(&fallback_directory());
+    let sources = latest_log_files_in(&directory, &fallback_directory())?;
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    create_log_share_file(&sources).map(Some)
+}
+
+fn latest_log_files_in(directory: &Path, fallback: &Path) -> io::Result<Vec<PathBuf>> {
+    let primary = latest_log_file_in(directory);
+    let fallback = latest_log_file_in(fallback);
     match (primary, fallback) {
-        (Ok(Some(primary)), Ok(Some(fallback))) => {
-            if fs::metadata(&fallback)?.modified()? > fs::metadata(&primary)?.modified()? {
-                Ok(Some(fallback))
-            } else {
-                Ok(Some(primary))
-            }
+        (Ok(Some(primary)), Ok(Some(fallback))) if primary != fallback => {
+            // 重复启动也会更新备用日志，不能用修改时间让它替代主日志。
+            Ok(vec![primary, fallback])
         }
-        (Ok(Some(primary)), _) => Ok(Some(primary)),
-        (_, Ok(Some(fallback))) => Ok(Some(fallback)),
+        (Ok(Some(primary)), _) => Ok(vec![primary]),
+        (_, Ok(Some(fallback))) => Ok(vec![fallback]),
         (Err(error), _) | (_, Err(error)) => Err(error),
-        (Ok(None), Ok(None)) => Ok(None),
+        (Ok(None), Ok(None)) => Ok(Vec::new()),
     }
 }
 
-pub(crate) fn latest_log_for_sharing() -> io::Result<Option<PathBuf>> {
-    latest_log_file()?
-        .map(|path| create_log_share_file(&path))
-        .transpose()
-}
-
-fn create_log_share_file(source: &Path) -> io::Result<PathBuf> {
-    let bytes = fs::read(source)?;
-    let content = String::from_utf8_lossy(&bytes);
+fn create_log_share_file(sources: &[PathBuf]) -> io::Result<PathBuf> {
     let mut file = tempfile::Builder::new()
         .prefix("qcclip-shared-")
         .suffix(".log")
         .tempfile()?;
-    file.write_all(redact_paths(&content).as_bytes())?;
+    for (index, source) in sources.iter().enumerate() {
+        let bytes = fs::read(source)?;
+        let content = String::from_utf8_lossy(&bytes);
+        if sources.len() > 1 {
+            let label = if index == 0 {
+                "主日志"
+            } else {
+                "备用日志"
+            };
+            writeln!(file, "\n===== {label} =====")?;
+        }
+        file.write_all(redact_paths(&content).as_bytes())?;
+        if sources.len() > 1 {
+            writeln!(file)?;
+        }
+    }
     file.flush()?;
     let path = file.path().to_path_buf();
     // 剪贴板接收方可能延迟读取，脱敏副本保留到应用退出。
@@ -614,7 +626,7 @@ mod tests {
         let source = root.path().join("qcclip-2026-10-14.log");
         let original = "旧日志 data_root=\"C:\\Users\\private-user\\Documents\"\n错误代码=5\n";
         fs::write(&source, original).unwrap();
-        let shared = create_log_share_file(&source).unwrap();
+        let shared = create_log_share_file(std::slice::from_ref(&source)).unwrap();
         assert_ne!(shared, source);
         assert_eq!(fs::read_to_string(source).unwrap(), original);
         let content = fs::read_to_string(shared).unwrap();
@@ -687,6 +699,38 @@ mod tests {
         assert_eq!(
             latest_log_file_in(directory.path()).expect("无法查找日志"),
             Some(latest)
+        );
+    }
+
+    #[test]
+    fn newer_fallback_does_not_replace_primary_in_shared_log() {
+        let root = tempfile::tempdir().unwrap();
+        let primary = root.path().join("primary");
+        let fallback = root.path().join("fallback");
+        let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        for (directory, content, modified) in [
+            (&primary, "主进程运行记录\n", start),
+            (
+                &fallback,
+                "重复启动记录 path=\"C:\\Users\\private-user\\Documents\"\n",
+                start + std::time::Duration::from_secs(1),
+            ),
+        ] {
+            fs::create_dir_all(directory).unwrap();
+            let path = daily_path(directory, false);
+            let mut file = fs::File::create(path).unwrap();
+            file.write_all(content.as_bytes()).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(modified))
+                .unwrap();
+        }
+        let sources = latest_log_files_in(&primary, &fallback).unwrap();
+        let shared = create_log_share_file(&sources).unwrap();
+        let content = fs::read_to_string(shared).unwrap();
+        assert!(content.contains("主进程运行记录") && content.contains("重复启动记录"));
+        assert!(content.contains("<路径>") && !content.contains("private-user"));
+        assert_eq!(
+            latest_log_files_in(&fallback, &fallback).unwrap(),
+            vec![daily_path(&fallback, false)]
         );
     }
 
