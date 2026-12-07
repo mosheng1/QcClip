@@ -126,7 +126,7 @@ impl ConfigRuntime {
                 cx,
             );
         }
-        if previous.clipboard.edge_hide_show_edge != config.clipboard.edge_hide_show_edge {
+        if previous.clipboard.edge_hide_reveal_pixels != config.clipboard.edge_hide_reveal_pixels {
             crate::windows::main::MainWindowService::refresh_edge_hide_position(cx);
         }
         if previous.clipboard.window_position != config.clipboard.window_position {
@@ -910,7 +910,7 @@ pub(crate) fn set_clipboard_config(
     }
 
     let edge_hide = clipboard.edge_hide;
-    let edge_hide_show_edge = clipboard.edge_hide_show_edge;
+    let edge_hide_reveal_pixels = clipboard.edge_hide_reveal_pixels;
     let window_position = clipboard.window_position;
     let list_layout_changed = current.effective_list_layout() != clipboard.effective_list_layout();
     let hover_preview_enabled = clipboard.hover_preview_enabled;
@@ -932,7 +932,7 @@ pub(crate) fn set_clipboard_config(
     if current.edge_hide != edge_hide && current.window_position == window_position {
         crate::windows::main::MainWindowService::set_edge_hide_enabled(edge_hide, cx);
     }
-    if current.edge_hide_show_edge != edge_hide_show_edge {
+    if current.edge_hide_reveal_pixels != edge_hide_reveal_pixels {
         crate::windows::main::MainWindowService::refresh_edge_hide_position(cx);
     }
     if current.window_position != window_position {

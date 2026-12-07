@@ -913,7 +913,7 @@ pub struct ClipboardConfig {
     /// 左右贴边、上下贴边分别记忆布局。
     pub edge_list_layouts: [ClipboardListLayout; 2],
     pub edge_hide: bool,
-    pub edge_hide_show_edge: bool,
+    pub edge_hide_reveal_pixels: u8,
     pub search_engines: Vec<SearchEngine>,
 }
 
@@ -1195,13 +1195,14 @@ impl Default for ClipboardConfig {
                 ClipboardListLayout::SideBySide,
             ],
             edge_hide: false,
-            edge_hide_show_edge: true,
+            edge_hide_reveal_pixels: 1,
             search_engines: Vec::new(),
         }
     }
 }
 
 impl ClipboardConfig {
+    pub const EDGE_HIDE_REVEAL_PIXELS_MAX: u8 = 30;
     pub const TAB_BAR_HOVER_DELAY_MIN_MS: u16 = 0;
     pub const TAB_BAR_HOVER_DELAY_MAX_MS: u16 = 1000;
     pub const TAB_BAR_HOVER_DELAY_DEFAULT_MS: u16 = 40;
@@ -1210,6 +1211,9 @@ impl ClipboardConfig {
     pub const HOVER_PREVIEW_DELAY_DEFAULT_MS: u16 = 200;
 
     pub(crate) fn normalized(mut self) -> Self {
+        self.edge_hide_reveal_pixels = self
+            .edge_hide_reveal_pixels
+            .min(Self::EDGE_HIDE_REVEAL_PIXELS_MAX);
         self.capture_formats = self.capture_formats.normalized();
         self.preview_types
             .retain(|preview_type| ClipboardPreviewType::ALL.contains(preview_type));

@@ -772,13 +772,23 @@ fn read_clipboard(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Cl
             default.edge_hide,
             warnings,
         ),
-        edge_hide_show_edge: read_field(
-            object,
-            "edgeHideShowEdge",
-            "clipboard.edgeHideShowEdge",
-            default.edge_hide_show_edge,
-            warnings,
-        ),
+        edge_hide_reveal_pixels: if object.contains_key("edgeHideRevealPixels") {
+            read_field(
+                object,
+                "edgeHideRevealPixels",
+                "clipboard.edgeHideRevealPixels",
+                default.edge_hide_reveal_pixels,
+                warnings,
+            )
+        } else {
+            u8::from(read_field(
+                object,
+                "edgeHideShowEdge",
+                "clipboard.edgeHideShowEdge",
+                true,
+                warnings,
+            ))
+        },
         search_engines: read_field(
             object,
             "searchEngines",
@@ -1894,6 +1904,33 @@ mod tests {
             from_str(r#"{"clipboard":{"edgeHide":true}}"#).expect("剪贴板贴边隐藏设置应当可以加载");
 
         assert!(loaded.config.clipboard.edge_hide);
+    }
+
+    #[test]
+    fn clipboard_edge_hide_reveal_pixels_loads_legacy_values_and_round_trips() {
+        for (fields, expected) in [
+            (r#"{}"#, 1),
+            (r#"{"edgeHideShowEdge":false}"#, 0),
+            (r#"{"edgeHideShowEdge":true}"#, 1),
+            (r#"{"edgeHideRevealPixels":0}"#, 0),
+            (
+                r#"{"edgeHideRevealPixels":12,"edgeHideShowEdge":false}"#,
+                12,
+            ),
+            (r#"{"edgeHideRevealPixels":30}"#, 30),
+            (r#"{"edgeHideRevealPixels":99}"#, 30),
+        ] {
+            let json = format!(r#"{{"clipboard":{fields}}}"#);
+            let loaded = from_str(&json).expect("应当可以加载贴边隐藏突出像素设置");
+            assert_eq!(loaded.config.clipboard.edge_hide_reveal_pixels, expected);
+            assert!(loaded.warnings.is_empty());
+
+            let saved = serde_json::to_value(&loaded.config).expect("应当可以保存配置");
+            assert_eq!(saved["clipboard"]["edgeHideRevealPixels"], expected);
+            assert!(saved["clipboard"].get("edgeHideShowEdge").is_none());
+            let reloaded = from_str(&saved.to_string()).expect("应当可以重新加载配置");
+            assert_eq!(reloaded.config.clipboard.edge_hide_reveal_pixels, expected);
+        }
     }
 
     #[test]

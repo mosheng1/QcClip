@@ -10,7 +10,6 @@ use crate::{
     windows::main::{MainWindowService, window_drag, window_state},
 };
 
-const EDGE_REVEAL_SIZE_LOGICAL: f32 = 1.0;
 const EDGE_TRIGGER_SIZE_LOGICAL: f32 = 2.0;
 const EDGE_ANIMATION_DURATION: Duration = Duration::from_millis(200);
 const NORMAL_SHOW_ANIMATION_DURATION: Duration = Duration::from_millis(400);
@@ -332,11 +331,11 @@ pub(crate) fn refresh_edge_hide_position(cx: &mut App) {
     let (Some(window), Some(attachment)) = (window, attachment) else {
         return;
     };
-    let show_edge = config_runtime::clipboard_config(cx).edge_hide_show_edge;
+    let reveal_pixels = config_runtime::clipboard_config(cx).edge_hide_reveal_pixels;
     let result = window.update(cx, |_, window, _| {
         let hidden = hidden_bounds(
             attachment,
-            edge_reveal_size(window.scale_factor(), show_edge),
+            edge_reveal_size(window.scale_factor(), reveal_pixels),
         );
         platform_window::set_client_position(window, hidden.left, hidden.top)
     });
@@ -345,6 +344,8 @@ pub(crate) fn refresh_edge_hide_position(cx: &mut App) {
         Ok(Err(error)) => tracing::error!("更新贴边隐藏边缘显示位置失败：{error}"),
         Err(error) => tracing::error!("更新贴边隐藏边缘显示位置失败：{error}"),
     }
+    #[cfg(target_os = "windows")]
+    MainWindowService::sync_pointer_change_notifier(cx);
 }
 
 fn synchronize_attached_edge_window(attachment: window_state::EdgeAttachment, cx: &mut App) {
@@ -354,7 +355,7 @@ fn synchronize_attached_edge_window(attachment: window_state::EdgeAttachment, cx
     let Some(window) = window else {
         return;
     };
-    let show_edge = config_runtime::clipboard_config(cx).edge_hide_show_edge;
+    let reveal_pixels = config_runtime::clipboard_config(cx).edge_hide_reveal_pixels;
     let result = window.update(cx, |_, window, _| {
         platform_window::set_window_rendering_enabled(window, visible)?;
         let bounds = if visible {
@@ -362,7 +363,7 @@ fn synchronize_attached_edge_window(attachment: window_state::EdgeAttachment, cx
         } else {
             hidden_bounds(
                 attachment,
-                edge_reveal_size(window.scale_factor(), show_edge),
+                edge_reveal_size(window.scale_factor(), reveal_pixels),
             )
         };
         platform_window::set_client_position(window, bounds.left, bounds.top)?;
@@ -677,7 +678,7 @@ pub(crate) fn hide_initial_window(
             attachment,
             edge_reveal_size(
                 window.scale_factor(),
-                config_runtime::clipboard_config(cx).edge_hide_show_edge,
+                config_runtime::clipboard_config(cx).edge_hide_reveal_pixels,
             ),
         );
         platform_window::set_client_position(window, hidden.left, hidden.top)?;
@@ -851,13 +852,13 @@ pub(crate) fn set_visibility(
         config_runtime::animation_enabled(cx, crate::config::AnimationKind::WindowVisibility);
     let clipboard = config_runtime::clipboard_config(cx);
     let panel_mode = clipboard.window_position.is_screen_edge();
-    let show_edge = clipboard.edge_hide_show_edge;
+    let reveal_pixels = clipboard.edge_hide_reveal_pixels;
     let (current_bounds, mut reveal_size, window_scale_factor, window_logical_size) = window
         .update(cx, |_, window, _| {
             let current_bounds = platform_window::physical_client_bounds(window)?;
             Ok::<_, String>((
                 current_bounds,
-                edge_reveal_size(window.scale_factor(), show_edge),
+                edge_reveal_size(window.scale_factor(), reveal_pixels),
                 window.scale_factor(),
                 (
                     f32::from(window.bounds().size.width),
@@ -1396,7 +1397,7 @@ fn restore_visibility_after_animation_failure(
                 } else {
                     edge_reveal_size(
                         window.scale_factor(),
-                        config_runtime::clipboard_config(cx).edge_hide_show_edge,
+                        config_runtime::clipboard_config(cx).edge_hide_reveal_pixels,
                     )
                 },
             )
@@ -2004,7 +2005,8 @@ pub(crate) fn handle_mouse_move(position: Point<f32>, cx: &mut App) {
     {
         return;
     }
-    if !config_runtime::clipboard_config(cx).edge_hide {
+    let clipboard = config_runtime::clipboard_config(cx);
+    if !clipboard.edge_hide {
         MainWindowService::set_edge_hide_enabled(false, cx);
         return;
     }
@@ -2018,11 +2020,14 @@ pub(crate) fn handle_mouse_move(position: Point<f32>, cx: &mut App) {
         .and_then(|window| {
             window
                 .update(cx, |_, window, _| {
-                    physical_edge_trigger_size(window.scale_factor())
+                    physical_edge_trigger_size(
+                        window.scale_factor(),
+                        clipboard.edge_hide_reveal_pixels,
+                    )
                 })
                 .ok()
         })
-        .unwrap_or_else(|| physical_edge_trigger_size(1.0));
+        .unwrap_or_else(|| physical_edge_trigger_size(1.0, clipboard.edge_hide_reveal_pixels));
     let in_reveal_region = point_in_edge_trigger_region(position, attachment, trigger_size);
     let reveal_suppressed =
         sync_edge_reveal_suppressed(in_reveal_region, visible, reveal_suppressed, cx);
@@ -2176,7 +2181,13 @@ pub(super) fn hidden_edge_trigger_region(
     };
     let scale_factor = platform_window::display_for_physical_point(cx, center)
         .map_or(1.0, |display| display.scale_factor);
-    edge_trigger_region(attachment, physical_edge_trigger_size(scale_factor))
+    edge_trigger_region(
+        attachment,
+        physical_edge_trigger_size(
+            scale_factor,
+            config_runtime::clipboard_config(cx).edge_hide_reveal_pixels,
+        ),
+    )
 }
 
 fn edge_trigger_region(
@@ -2223,24 +2234,16 @@ fn edge_trigger_region(
     }
 }
 
-fn physical_edge_reveal_size(scale_factor: f32) -> i32 {
+fn edge_reveal_size(scale_factor: f32, reveal_pixels: u8) -> i32 {
     platform_window::CoordinateConverter::new(scale_factor)
-        .logical_to_physical_ceil_i32(EDGE_REVEAL_SIZE_LOGICAL)
-        .max(1)
+        .logical_to_physical_ceil_i32(f32::from(reveal_pixels))
 }
 
-fn edge_reveal_size(scale_factor: f32, show_edge: bool) -> i32 {
-    if show_edge {
-        physical_edge_reveal_size(scale_factor)
-    } else {
-        0
-    }
-}
-
-fn physical_edge_trigger_size(scale_factor: f32) -> i32 {
+fn physical_edge_trigger_size(scale_factor: f32, reveal_pixels: u8) -> i32 {
     platform_window::CoordinateConverter::new(scale_factor)
         .logical_to_physical_ceil_i32(EDGE_TRIGGER_SIZE_LOGICAL)
         .max(1)
+        .max(edge_reveal_size(scale_factor, reveal_pixels))
 }
 
 pub(crate) fn point_in_client_bounds(
@@ -2668,15 +2671,28 @@ mod tests {
     }
 
     #[test]
-    fn edge_reveal_size_is_at_least_one_logical_pixel() {
-        assert_eq!(physical_edge_reveal_size(1.0), 1);
-        assert_eq!(physical_edge_reveal_size(1.25), 2);
-        assert_eq!(physical_edge_reveal_size(2.0), 2);
+    fn edge_reveal_size_uses_configured_logical_pixels_including_zero() {
+        assert_eq!(edge_reveal_size(1.0, 1), 1);
+        assert_eq!(edge_reveal_size(1.25, 1), 2);
+        assert_eq!(edge_reveal_size(2.0, 1), 2);
+        assert_eq!(edge_reveal_size(2.0, 0), 0);
+        assert_eq!(edge_reveal_size(1.25, 12), 15);
+        assert_eq!(edge_reveal_size(2.0, 30), 60);
+        assert_eq!(physical_edge_trigger_size(1.0, 0), 2);
+        assert_eq!(physical_edge_trigger_size(2.0, 30), 60);
+        assert_eq!(
+            hidden_bounds(attachment(), edge_reveal_size(1.0, 0)).left,
+            1920
+        );
+        assert_eq!(
+            hidden_bounds(attachment(), edge_reveal_size(1.0, 30)).left,
+            1890
+        );
     }
 
     #[test]
     fn hidden_client_area_keeps_one_logical_pixel_and_uses_two_pixel_trigger() {
-        let reveal_size = physical_edge_reveal_size(1.0);
+        let reveal_size = edge_reveal_size(1.0, 1);
         let hidden = hidden_bounds(attachment(), reveal_size);
 
         assert_eq!(hidden.left, 1919);
@@ -2687,7 +2703,7 @@ mod tests {
                 y: 300.0
             },
             attachment(),
-            physical_edge_trigger_size(1.0),
+            physical_edge_trigger_size(1.0, 1),
         ));
         assert!(point_in_edge_trigger_region(
             Point {
@@ -2695,7 +2711,7 @@ mod tests {
                 y: 300.0
             },
             attachment(),
-            physical_edge_trigger_size(1.0),
+            physical_edge_trigger_size(1.0, 1),
         ));
         assert!(!point_in_edge_trigger_region(
             Point {
@@ -2703,7 +2719,7 @@ mod tests {
                 y: 300.0
             },
             attachment(),
-            physical_edge_trigger_size(1.0),
+            physical_edge_trigger_size(1.0, 1),
         ));
     }
 

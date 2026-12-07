@@ -21,7 +21,7 @@ use crate::{
     windows::menu::{DropdownItem, DropdownItemId},
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Input;
+use gpui_component::input::{Input, NumberInput};
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
@@ -259,23 +259,12 @@ impl SettingsWindowView {
                     );
                 }
             });
-        let edge_hide_show_edge_switch = Switch::new("settings-clipboard-edge-hide-show-edge")
-            .large()
+        let edge_hide_reveal_pixels_input = NumberInput::new(&self.edge_hide_reveal_pixels_input)
+            .small()
+            .controls_right()
             .disabled(clipboard.window_position.is_screen_edge())
-            .checked(clipboard.edge_hide_show_edge)
-            .accessibility_label(translator.translate("settings.clipboard.edge_hide_show_edge"))
-            .on_click({
-                let view = view.clone();
-                let save_error = save_error.clone();
-                move |checked, _, cx| {
-                    persist_clipboard_change(
-                        view.clone(),
-                        move |clipboard| clipboard.edge_hide_show_edge = *checked,
-                        save_error.clone(),
-                        cx,
-                    );
-                }
-            });
+            .w(ui_rem(100.0))
+            .h(ui_rem(34.0));
         let page_hover_switch = Switch::new("settings-clipboard-page-hover-switch")
             .large()
             .checked(clipboard.page_hover_switch)
@@ -515,13 +504,13 @@ impl SettingsWindowView {
             .child(
                 self.setting_row(
                     theme,
-                    translator.translate("settings.clipboard.edge_hide_show_edge"),
+                    translator.translate("settings.clipboard.edge_hide_reveal_pixels"),
                     Some(
                         translator
-                            .translate("settings.clipboard.edge_hide_show_edge_description")
+                            .translate("settings.clipboard.edge_hide_reveal_pixels_description")
                             .into(),
                     ),
-                    edge_hide_show_edge_switch,
+                    edge_hide_reveal_pixels_input,
                 ),
             )
             .child(
@@ -1052,7 +1041,7 @@ fn reset_main_window_fields(clipboard: &mut ClipboardConfig) {
     clipboard.list_layout = default.list_layout;
     clipboard.edge_list_layouts = default.edge_list_layouts;
     clipboard.edge_hide = default.edge_hide;
-    clipboard.edge_hide_show_edge = default.edge_hide_show_edge;
+    clipboard.edge_hide_reveal_pixels = default.edge_hide_reveal_pixels;
     clipboard.auto_scroll_to_top = default.auto_scroll_to_top;
     clipboard.auto_focus_search = default.auto_focus_search;
     clipboard.auto_clear_search = default.auto_clear_search;

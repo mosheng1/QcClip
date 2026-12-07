@@ -509,8 +509,8 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
         },
         SearchTargetSpec {
             page: MainWindow,
-            title_key: "settings.clipboard.edge_hide_show_edge",
-            description_key: Some("settings.clipboard.edge_hide_show_edge_description"),
+            title_key: "settings.clipboard.edge_hide_reveal_pixels",
+            description_key: Some("settings.clipboard.edge_hide_reveal_pixels_description"),
             ratio: 0.17,
         },
         SearchTargetSpec {
@@ -1224,6 +1224,7 @@ struct SettingsWindowView {
     legacy_progress: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
     legacy_report: Option<crate::services::legacy_migration::MigrationReport>,
     legacy_error: Option<String>,
+    edge_hide_reveal_pixels_input: Entity<InputState>,
     history_retention_input: Entity<InputState>,
     history_max_items_input: Entity<InputState>,
     application_filter_input: Entity<InputState>,
@@ -1269,6 +1270,7 @@ struct SettingsWindowView {
     _page_hover_delay_subscription: Subscription,
     _filter_hover_delay_subscription: Subscription,
     _hover_preview_delay_subscription: Subscription,
+    _edge_hide_reveal_pixels_subscription: Subscription,
     _history_retention_subscription: Subscription,
     _history_max_items_subscription: Subscription,
     _shortcut_recording_blur_subscription: Subscription,
@@ -1386,6 +1388,47 @@ impl SettingsWindowView {
                 .step(10.0)
                 .default_value(f32::from(clipboard_config.hover_preview_delay_ms))
         });
+        let edge_hide_reveal_pixels_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(clipboard_config.edge_hide_reveal_pixels.to_string())
+                .min(0.0)
+                .max(f64::from(ClipboardConfig::EDGE_HIDE_REVEAL_PIXELS_MAX))
+                .step(1.0)
+                .validate(|value, _| {
+                    value
+                        .parse::<u8>()
+                        .is_ok_and(|pixels| pixels <= ClipboardConfig::EDGE_HIDE_REVEAL_PIXELS_MAX)
+                })
+        });
+        let edge_hide_reveal_pixels_subscription = cx.subscribe_in(
+            &edge_hide_reveal_pixels_input,
+            window,
+            |view, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Blur) {
+                    cx.notify();
+                    return;
+                }
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let Ok(pixels) = input.read(cx).value().parse::<u8>() else {
+                    return;
+                };
+                let mut clipboard = config_runtime::clipboard_config(cx);
+                if clipboard.edge_hide_reveal_pixels == pixels {
+                    return;
+                }
+                clipboard.edge_hide_reveal_pixels = pixels;
+                let error = config_runtime::set_clipboard_config(clipboard, cx)
+                    .err()
+                    .map(|error| {
+                        tracing::error!("保存贴边隐藏突出像素设置失败：{error}");
+                        i18n::translator(cx).translate("settings.clipboard.save_error")
+                    });
+                view.clipboard_error = notify_settings_error(SettingsPage::MainWindow, error, cx);
+                cx.notify();
+            },
+        );
         let history_config = config_runtime::history_config(cx);
         let unlimited_placeholder =
             i18n::translator(cx).translate("settings.data_management.unlimited");
@@ -1747,6 +1790,7 @@ impl SettingsWindowView {
             legacy_progress: None,
             legacy_report: None,
             legacy_error: None,
+            edge_hide_reveal_pixels_input,
             history_retention_input,
             history_max_items_input,
             application_filter_input,
@@ -1790,6 +1834,7 @@ impl SettingsWindowView {
             _page_hover_delay_subscription: page_hover_delay_subscription,
             _filter_hover_delay_subscription: filter_hover_delay_subscription,
             _hover_preview_delay_subscription: hover_preview_delay_subscription,
+            _edge_hide_reveal_pixels_subscription: edge_hide_reveal_pixels_subscription,
             _history_retention_subscription: history_retention_subscription,
             _history_max_items_subscription: history_max_items_subscription,
             _shortcut_recording_blur_subscription: shortcut_recording_blur_subscription,
@@ -2103,6 +2148,20 @@ impl Render for SettingsWindowView {
             && self.data_stats_policy.as_ref() != Some(&history_config)
         {
             self.refresh_data_stats(cx);
+        }
+        if !self
+            .edge_hide_reveal_pixels_input
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            sync_limit_input(
+                &self.edge_hide_reveal_pixels_input,
+                config_runtime::clipboard_config(cx)
+                    .edge_hide_reveal_pixels
+                    .to_string(),
+                window,
+                cx,
+            );
         }
         self.sync_history_inputs(window, cx);
         self.sync_adaptive_max_lines_slider(window, cx);
