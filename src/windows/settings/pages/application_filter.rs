@@ -389,6 +389,7 @@ fn application_list_panel(
     };
     v_flex()
         .id(id)
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .flex_1()
         .min_w_0()
         .gap_2()
