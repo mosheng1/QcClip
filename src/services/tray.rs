@@ -47,7 +47,12 @@ impl TrayService {
         }));
         cx.spawn(async move |cx| {
             while let Ok(click) = receiver.recv().await {
-                cx.update(|cx| handle_click(click, cx));
+                cx.update(|cx| {
+                    if let Err(error) = crate::services::focus::restore_focus_after_tray_click() {
+                        tracing::error!("托盘点击后补恢复窗口焦点失败：{error}");
+                    }
+                    handle_click(click, cx);
+                });
             }
         })
         .detach();

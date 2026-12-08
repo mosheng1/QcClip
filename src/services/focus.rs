@@ -177,6 +177,24 @@ pub fn restore_captured_focus(target_window: Option<isize>) -> Result<(), String
     Ok(())
 }
 
+/// 托盘按下事件可能漏收；抬起后前台仍留在系统外壳时，补回最近的外部窗口。
+pub(crate) fn restore_focus_after_tray_click() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(foreground) = current_foreground_window() else {
+            return Ok(());
+        };
+        if !is_shell_window(hwnd_from_value(foreground)) {
+            return Ok(());
+        }
+        let target = LAST_EXTERNAL_FOREGROUND.load(Ordering::Acquire);
+        if target != 0 && is_external_window(target) {
+            activate_native_window(target)?;
+        }
+    }
+    Ok(())
+}
+
 /// 丢弃当前输入会话保存的焦点，不抢回系统已经交给其他窗口的焦点。
 pub fn clear_previous_focus() -> Result<(), String> {
     #[cfg(target_os = "windows")]
