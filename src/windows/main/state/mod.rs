@@ -113,6 +113,7 @@ pub(crate) struct AdaptiveHeightCacheKey {
     pub(crate) font_metrics: crate::ui::fonts::AppFontMetrics,
     pub(crate) list_item_style: ListItemStyle,
     pub(crate) card_item_gap: CardItemGap,
+    pub(crate) list_item_height: crate::config::ListItemHeight,
     pub(crate) adaptive_max_lines: u8,
     pub(crate) only_show_notes: bool,
     pub(crate) show_info_row: bool,

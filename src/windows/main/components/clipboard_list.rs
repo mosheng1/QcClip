@@ -128,6 +128,7 @@ struct ListItemDrag {
     image: Option<LoadedImagePreview>,
     source_app_icon: Option<Arc<RenderImage>>,
     file_list: Option<Entity<FileListView>>,
+    tags: Vec<Tag>,
     preview_size: Rc<Cell<Option<Size<Pixels>>>>,
     /// 拖拽开始时写入：大于 1 表示拖拽整个多选集合，预览显示为堆叠样式且不参与列表重排。
     stack_count: Rc<Cell<usize>>,
@@ -638,11 +639,8 @@ fn render_rows(
         show_horizontal_header,
         display_priority,
         query_generation,
-        // 固定行高与已加载条目的内容无关，分页时无需重建全部行的布局数组。
-        // 自适应行高仍需在新条目或资源尺寸变化后重新估算。
-        layout_generation: (metrics.height == ListItemHeight::Adaptive)
-            .then_some(list_layout_generation)
-            .unwrap_or_default(),
+        // 标签行会改变条目高度，固定预览行数也需在内容更新后重新计算布局。
+        layout_generation: list_layout_generation,
         total_item_count,
     };
     // 风格/行高切换会扩大虚拟列表的预取范围。此时补齐的条目只是布局变化后
@@ -684,7 +682,6 @@ fn render_rows(
                     });
                 let row_height = resolve_row_height(
                     history_id,
-                    metrics.height,
                     measured_row_height,
                     metrics.row_height,
                     adaptive_item_heights,
@@ -916,7 +913,7 @@ fn render_rows(
                 })
                 .collect::<Vec<_>>();
 
-            if metrics.height == ListItemHeight::Adaptive
+            if !metrics.horizontal
                 && range.clone().any(|index| {
                     this.list_order_ids.get(index).is_some_and(|history_id| {
                         this.loaded_items.contains_key(history_id)
@@ -924,7 +921,7 @@ fn render_rows(
                     })
                 })
             {
-                // 新加载的自适应行先使用估算高度；进入可见范围后再刷新一次真实高度。
+                // 新加载的条目先使用估算高度，再刷新包含标签行的真实高度。
                 this.invalidate_list_layout_cache();
             }
 
@@ -1181,89 +1178,86 @@ fn source_application_icon(
         .into_any_element()
 }
 
-fn render_tag_indicators(
+fn render_tag_row(
     item: &ClipboardListItem,
     tags: &[Tag],
+    metrics: ListItemMetrics,
     theme: ThemeColor,
-    animations_enabled: bool,
     hover_allowed: bool,
-) -> AnyElement {
-    div()
-        .absolute()
-        .right(ui_rem(6.0))
-        .bottom(ui_rem(1.5))
-        .flex()
-        .items_end()
-        .gap(ui_rem(2.0))
-        .children(item.tag_ids.iter().filter_map(|tag_id| {
-            tags.iter().find(|tag| tag.id == *tag_id).map(|tag| {
-                render_tag_indicator(
-                    item.history_id,
-                    tag,
-                    theme,
-                    animations_enabled,
-                    hover_allowed,
-                )
-            })
-        }))
-        .into_any_element()
-}
-
-fn render_tag_indicator(
-    row_id: HistoryItemId,
-    tag: &Tag,
-    theme: ThemeColor,
-    animations_enabled: bool,
-    hover_allowed: bool,
-) -> AnyElement {
-    let group_name = format!("clipboard-tag-{row_id}-{}", tag.id);
-    let tag_name = tag.name.clone();
-    let tag_color = gpui::rgb_to_hsla(gpui::rgb(tag_color_value(&tag.color)));
-    let mut name_label = div()
-        .absolute()
-        .right_0()
-        .bottom(ui_rem(20.0))
-        .max_w(ui_rem(140.0))
-        .h(ui_rem(18.0))
-        .px(ui_rem(4.0))
-        .flex()
-        .items_center()
-        .rounded_sm()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .text_size(ui_rem(10.0))
-        .text_color(theme.foreground)
-        .whitespace_nowrap()
-        .truncate()
-        .invisible();
-    if hover_allowed {
-        name_label = name_label.group_hover(group_name.clone(), |style| style.visible());
+) -> Option<AnyElement> {
+    if item.tag_ids.is_empty() {
+        return None;
     }
-    let name_label = name_label.child(tag_name);
+    let item_tags = item
+        .tag_ids
+        .iter()
+        .filter_map(|tag_id| tags.iter().find(|tag| tag.id == *tag_id))
+        .collect::<Vec<_>>();
+    let tooltip = item_tags
+        .iter()
+        .map(|tag| tag.name.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut label = String::new();
+    let mut highlights = Vec::with_capacity(item_tags.len());
+    for tag in item_tags {
+        if !label.is_empty() {
+            label.push_str("  ");
+        }
+        let start = label.len();
+        label.push('●');
+        highlights.push((
+            start..label.len(),
+            gpui::HighlightStyle {
+                color: Some(gpui::rgb_to_hsla(gpui::rgb(tag_color_value(&tag.color)))),
+                ..Default::default()
+            },
+        ));
+        label.push(' ');
+        label.push_str(&tag.name);
+    }
 
-    div()
-        .id(format!("clipboard-tag-indicator-{row_id}-{}", tag.id))
-        .group(group_name)
-        .relative()
-        .w(ui_rem(6.0))
-        .h(ui_rem(10.0))
-        .flex_none()
-        .rounded_t_sm()
-        .cursor_pointer()
-        .bg(tag_color)
-        .when(hover_allowed && animations_enabled, |this| {
-            this.transitions(|transitions| {
-                transitions
-                    .w(Duration::from_millis(160).with_easing(gpui::ease_in_out))
-                    .h(Duration::from_millis(160).with_easing(gpui::ease_in_out))
-            })
-        })
-        .when(hover_allowed, |this| {
-            this.hover(|style| style.w(ui_rem(10.0)).h(ui_rem(20.0)))
-        })
-        .child(name_label)
-        .into_any_element()
+    Some(
+        div()
+            .id(("clipboard-tag-row", item.history_id as u64))
+            .w_full()
+            .min_w_0()
+            .h(metrics.meta_row_height)
+            .mt(metrics.rem_size * 0.125)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(ui_rem(6.0))
+            .text_size(metrics.meta_font_size)
+            .line_height(metrics.meta_row_height)
+            .text_color(theme.muted_foreground)
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .id(("clipboard-tag-count", item.history_id as u64))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(ui_rem(3.0))
+                    .child(icon("tags", 12.0, theme.muted_foreground))
+                    .child(item.tag_ids.len().to_string())
+                    .when(hover_allowed, |this| {
+                        this.managed_tooltip(move |window, cx| {
+                            Tooltip::new(tooltip.clone())
+                                .max_w(ui_rem(360.0))
+                                .build(window, cx)
+                        })
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(gpui::StyledText::new(label).with_highlights(highlights)),
+            )
+            .into_any_element(),
+    )
 }
 
 fn hover_action_fields(
@@ -1917,6 +1911,7 @@ fn render_item_surface<T>(
     image: Option<LoadedImagePreview>,
     source_app_icon: Option<Arc<RenderImage>>,
     file_list: Option<Entity<FileListView>>,
+    tags: &[Tag],
     width: Option<Pixels>,
     drag_preview: bool,
     hover_actions: Option<(AnyElement, usize)>,
@@ -2328,6 +2323,7 @@ fn render_item_surface<T>(
         row = row.child(header);
     }
     row = row.child(preview);
+    row = row.children(render_tag_row(item, tags, metrics, theme, hover_allowed));
     if metrics.horizontal && metrics.show_meta {
         row = row.children(meta_row.take().map(|mut meta| {
             if item.paste_count > 0 {
@@ -2647,6 +2643,7 @@ fn render_drag_preview(
         drag.image.clone(),
         drag.source_app_icon.clone(),
         drag.file_list.clone(),
+        &drag.tags,
         Some(row_width),
         true,
         None,
@@ -2992,10 +2989,6 @@ fn render_row(
         crate::config_runtime::animation_enabled(cx, crate::config::AnimationKind::ListItemLoad);
     let list_item_reorder_enabled =
         crate::config_runtime::animation_enabled(cx, crate::config::AnimationKind::ListItemReorder);
-    let tag_indicator_hover_enabled = crate::config_runtime::animation_enabled(
-        cx,
-        crate::config::AnimationKind::TagIndicatorHover,
-    );
     let focused = Some(item.history_id) == selected_item_id;
     let selected = focused || selection_number.is_some();
     let drag_image = image.clone();
@@ -3023,6 +3016,7 @@ fn render_row(
         image,
         source_app_icon,
         file_list,
+        tags,
         None,
         false,
         hover_actions,
@@ -3131,6 +3125,7 @@ fn render_row(
             image: drag_image,
             source_app_icon: drag_source_app_icon,
             file_list: drag_file_list,
+            tags: tags.to_vec(),
             preview_size: preview_size.clone(),
             stack_count: Rc::new(Cell::new(1)),
         };
@@ -3697,13 +3692,6 @@ fn render_row(
                 cx.theme().border
             },
             metrics.horizontal,
-        ))
-        .child(render_tag_indicators(
-            &item,
-            tags,
-            cx.theme().colors,
-            tag_indicator_hover_enabled,
-            hover_allowed,
         ));
     if hover_allowed
         && crate::config_runtime::animation_enabled(cx, crate::config::AnimationKind::ListItemHover)
@@ -4403,72 +4391,36 @@ mod tests {
     fn adaptive_row_height_survives_content_cache_cleanup() {
         let mut heights = HashMap::new();
         assert_eq!(
-            resolve_row_height(
-                Some(12),
-                ListItemHeight::Adaptive,
-                Some(px(72.0)),
-                px(240.0),
-                &mut heights,
-            ),
+            resolve_row_height(Some(12), Some(px(72.0)), px(240.0), &mut heights),
             px(72.0)
         );
         assert_eq!(
-            resolve_row_height(
-                Some(12),
-                ListItemHeight::Adaptive,
-                None,
-                px(240.0),
-                &mut heights,
-            ),
+            resolve_row_height(Some(12), None, px(240.0), &mut heights),
             px(72.0)
         );
     }
 
     #[test]
-    fn fixed_row_height_does_not_use_adaptive_cache() {
-        let mut heights = HashMap::from([(12, px(72.0))]);
+    fn unmeasured_row_height_uses_placeholder() {
+        let mut heights = HashMap::new();
         assert_eq!(
-            resolve_row_height(
-                Some(12),
-                ListItemHeight::Medium,
-                None,
-                px(160.0),
-                &mut heights,
-            ),
+            resolve_row_height(Some(12), None, px(160.0), &mut heights),
             px(160.0)
         );
-        assert_eq!(heights.get(&12), Some(&px(72.0)));
+        assert!(heights.is_empty());
     }
 
     #[test]
     fn adaptive_row_height_cache_follows_history_id_after_prepend() {
         let mut heights = HashMap::new();
-        resolve_row_height(
-            Some(12),
-            ListItemHeight::Adaptive,
-            Some(px(72.0)),
-            px(240.0),
-            &mut heights,
-        );
+        resolve_row_height(Some(12), Some(px(72.0)), px(240.0), &mut heights);
 
         assert_eq!(
-            resolve_row_height(
-                Some(12),
-                ListItemHeight::Adaptive,
-                None,
-                px(240.0),
-                &mut heights,
-            ),
+            resolve_row_height(Some(12), None, px(240.0), &mut heights),
             px(72.0)
         );
         assert_eq!(
-            resolve_row_height(
-                Some(99),
-                ListItemHeight::Adaptive,
-                None,
-                px(240.0),
-                &mut heights,
-            ),
+            resolve_row_height(Some(99), None, px(240.0), &mut heights),
             px(240.0)
         );
     }

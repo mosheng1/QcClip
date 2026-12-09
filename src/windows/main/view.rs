@@ -6,7 +6,7 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 
 use crate::{
-    config::{ClipboardListLayout, ListItemHeight, TitlebarPosition},
+    config::{ClipboardListLayout, TitlebarPosition},
     config_runtime,
     ui::scale::ui_rem,
 };
@@ -141,6 +141,7 @@ impl Render for MainWindow {
                 font_metrics: crate::ui::fonts::AppFontMetrics::from_window(window, cx),
                 list_item_style: appearance.list_item_style,
                 card_item_gap: appearance.card_item_gap,
+                list_item_height: appearance.list_item_height,
                 adaptive_max_lines: appearance.adaptive_max_lines,
                 only_show_notes: appearance.only_show_notes,
                 show_info_row: appearance.item_display.shows_info_row()
@@ -149,7 +150,7 @@ impl Render for MainWindow {
                 display_priority: clipboard.display_priority,
                 query_generation: self.query_generation,
             },
-            appearance.list_item_height == ListItemHeight::Adaptive,
+            !horizontal,
         );
         let titlebar_position =
             effective_titlebar_position(appearance.titlebar_position, horizontal);
@@ -548,6 +549,7 @@ impl MainWindow {
                 font_metrics: crate::ui::fonts::AppFontMetrics::from_window(window, cx),
                 list_item_style: appearance.list_item_style,
                 card_item_gap: appearance.card_item_gap,
+                list_item_height: appearance.list_item_height,
                 adaptive_max_lines: appearance.adaptive_max_lines,
                 only_show_notes: appearance.only_show_notes,
                 show_info_row: appearance.item_display.shows_info_row()
@@ -556,7 +558,7 @@ impl MainWindow {
                 display_priority: clipboard.display_priority,
                 query_generation: self.query_generation,
             },
-            appearance.list_item_height == ListItemHeight::Adaptive,
+            !clipboard.window_position.uses_horizontal_list(),
         );
         let theme = cx.theme().colors;
         div()

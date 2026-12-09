@@ -68,11 +68,6 @@ impl MainWindow {
     }
 
     pub(crate) fn invalidate_list_layout_cache(&mut self) {
-        if self.list_layout_cache.as_ref().is_some_and(|cache| {
-            cache.key.list_item_height != crate::config::ListItemHeight::Adaptive
-        }) {
-            return;
-        }
         self.list_layout_generation = self.list_layout_generation.wrapping_add(1);
         self.list_layout_cache = None;
     }

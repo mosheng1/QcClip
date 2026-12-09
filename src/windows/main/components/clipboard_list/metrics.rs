@@ -408,14 +408,10 @@ pub(super) fn item_preview(
 
 pub(super) fn resolve_row_height(
     history_id: Option<HistoryItemId>,
-    height: ListItemHeight,
     measured_height: Option<Pixels>,
     placeholder_height: Pixels,
     adaptive_item_heights: &mut HashMap<HistoryItemId, Pixels>,
 ) -> Pixels {
-    if height != ListItemHeight::Adaptive {
-        return placeholder_height;
-    }
     if let Some(measured_height) = measured_height {
         if let Some(history_id) = history_id {
             adaptive_item_heights.insert(history_id, measured_height);
@@ -524,6 +520,43 @@ impl ListItemMetrics {
         available_width: Pixels,
         window: &Window,
     ) -> Self {
+        self.for_item_preview(
+            item,
+            display_priority,
+            html_images,
+            file_count,
+            available_width,
+            window,
+        )
+        .with_tag_row(!item.tag_ids.is_empty())
+    }
+
+    fn with_tag_row(mut self, has_tags: bool) -> Self {
+        if has_tags {
+            let height = self.meta_row_height + self.rem_size * 0.125;
+            if self.horizontal {
+                self.preview_height = (self.preview_height - height).max(px(0.0));
+                self.preview_line_count = (f32::from(self.preview_height)
+                    / f32::from(self.preview_line_height))
+                .floor()
+                .max(1.0) as usize;
+            } else {
+                self.content_height += height;
+                self.row_height += height;
+            }
+        }
+        self
+    }
+
+    fn for_item_preview(
+        self,
+        item: &ClipboardListItem,
+        display_priority: ClipboardDisplayPriority,
+        html_images: &HashMap<PathBuf, Arc<RenderImage>>,
+        file_count: Option<usize>,
+        available_width: Pixels,
+        window: &Window,
+    ) -> Self {
         if self.horizontal {
             return self;
         }
@@ -561,6 +594,46 @@ impl ListItemMetrics {
 #[cfg(test)]
 mod item_display_tests {
     use super::*;
+
+    #[test]
+    fn tag_row_reserves_space_below_content_in_both_list_directions() {
+        let base = ListItemMetrics::from_rem_size(
+            px(16.0),
+            ListItemStyle::Card,
+            CardItemGap::Eight,
+            ListItemHeight::Small,
+            8,
+        );
+        let tagged = base.with_tag_row(true);
+        let tag_height = base.meta_row_height + px(2.0);
+        assert!(base.with_tag_row(false) == base);
+        assert_eq!(tagged.preview_height, base.preview_height);
+        assert_eq!(tagged.content_height - base.content_height, tag_height);
+        assert_eq!(tagged.row_height - base.row_height, tag_height);
+        let mut cache = HashMap::new();
+        assert_eq!(
+            resolve_row_height(
+                Some(1),
+                Some(tagged.row_height),
+                base.row_height,
+                &mut cache
+            ),
+            tagged.row_height,
+        );
+        assert_eq!(
+            resolve_row_height(Some(1), None, base.row_height, &mut cache),
+            tagged.row_height,
+        );
+
+        let horizontal = base.with_horizontal_card(px(420.0), true);
+        let tagged = horizontal.with_tag_row(true);
+        assert_eq!(tagged.row_height, horizontal.row_height);
+        assert_eq!(tagged.content_height, horizontal.content_height);
+        assert_eq!(
+            horizontal.preview_height - tagged.preview_height,
+            tag_height
+        );
+    }
 
     #[test]
     fn horizontal_card_uses_the_viewport_height_instead_of_the_vertical_line_limit() {
