@@ -1,3 +1,4 @@
 *target
 /iconsall
 *__pycache__
+/vendor/raw-input/Cargo.lock
