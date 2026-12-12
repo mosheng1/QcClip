@@ -14,6 +14,7 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, div};
+use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::scroll::ScrollableElement as _;
@@ -24,10 +25,25 @@ use super::super::SettingsWindowView;
 use crate::services::{data_management::DataManagementService, legacy_migration};
 
 impl SettingsWindowView {
-    pub(in crate::windows::settings) fn render_legacy_migration(
+    pub(in crate::windows::settings) fn open_legacy_migration(
         &self,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) {
+        let view = cx.entity();
+        window.open_sheet(cx, move |sheet, _, cx| {
+            let content = view.update(cx, |v, cx| v.render_legacy_migration(cx));
+            sheet
+                .title(crate::i18n::translator(cx).translate("migration.title"))
+                .size(crate::ui::scale::ui_rem(540.0))
+                .resizable(false)
+                .shadow_none()
+                .map(|this| crate::window_material::sheet_surface(this, cx))
+                .child(content)
+        });
+    }
+
+    fn render_legacy_migration(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().colors;
         let translator = crate::i18n::translator(cx);
         let view = cx.entity();
@@ -39,6 +55,10 @@ impl SettingsWindowView {
         let source_disabled =
             self.data_busy || !self.legacy_options.history && !self.legacy_options.favorites;
         let mut section = v_flex()
+            .id("migration-content")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
             .w_full()
             .min_w_0()
             .gap_3()
@@ -50,7 +70,7 @@ impl SettingsWindowView {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(translator.translate("migration.title")),
+                    .child(translator.translate("migration.scope")),
             )
             .child(
                 h_flex()
@@ -77,13 +97,19 @@ impl SettingsWindowView {
                     ),
             )
             .child(
-                h_flex()
+                v_flex()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(translator.translate("migration.source")),
+                    )
                     .w_full()
                     .gap_2()
-                    .flex_wrap()
                     .child(
                         Button::new("legacy-detect")
                             .secondary()
+                            .w_full()
                             .small()
                             .disabled(source_disabled)
                             .label(translator.translate("migration.detect"))
@@ -94,6 +120,7 @@ impl SettingsWindowView {
                     .child(
                         Button::new("legacy-folder")
                             .secondary()
+                            .w_full()
                             .small()
                             .disabled(source_disabled)
                             .label(translator.translate("migration.folder"))
@@ -104,6 +131,7 @@ impl SettingsWindowView {
                     .child(
                         Button::new("legacy-zip")
                             .secondary()
+                            .w_full()
                             .small()
                             .disabled(source_disabled)
                             .label(translator.translate("migration.zip"))
@@ -165,39 +193,6 @@ impl SettingsWindowView {
                 }
                 section = section.child(warnings);
             }
-            let import_view = view.clone();
-            let cancel_view = view.clone();
-            section = section.child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        Button::new("legacy-confirm")
-                            .primary()
-                            .small()
-                            .disabled(
-                                self.data_busy
-                                    || !self.legacy_options.history
-                                        && !self.legacy_options.favorites,
-                            )
-                            .label(translator.translate("migration.confirm"))
-                            .on_click(move |_, _, cx| start_migration(import_view.clone(), cx)),
-                    )
-                    .child(
-                        Button::new("legacy-dismiss")
-                            .secondary()
-                            .small()
-                            .disabled(self.data_busy)
-                            .label(translator.translate("migration.cancel"))
-                            .on_click(move |_, _, cx| {
-                                cancel_view.update(cx, |view, cx| {
-                                    view.legacy_migration = None;
-                                    view.legacy_source = None;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
-            );
             if let Some(progress) = &self.legacy_progress {
                 section = section.child(div().text_sm().child(translator.translate_with_args(
                     "migration.progress",
@@ -280,7 +275,52 @@ impl SettingsWindowView {
                     .child(error.clone()),
             );
         }
-        section.into_any_element()
+        let mut footer = v_flex().p_4().flex_none();
+        if self.legacy_migration.is_some() {
+            let import_view = view.clone();
+            let cancel_view = view.clone();
+            footer = footer.child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("legacy-confirm")
+                            .primary()
+                            .small()
+                            .disabled(
+                                self.data_busy
+                                    || !self.legacy_options.history
+                                        && !self.legacy_options.favorites,
+                            )
+                            .label(translator.translate("migration.confirm"))
+                            .on_click(move |_, _, cx| start_migration(import_view.clone(), cx)),
+                    )
+                    .child(
+                        Button::new("legacy-dismiss")
+                            .secondary()
+                            .small()
+                            .disabled(self.data_busy)
+                            .label(translator.translate("migration.cancel"))
+                            .on_click(move |_, window, cx| {
+                                window.close_sheet(cx);
+                                cancel_view.update(cx, |view, cx| {
+                                    view.legacy_migration = None;
+                                    view.legacy_source = None;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            );
+        } else if self.data_busy {
+            footer = footer.child(translator.translate("migration.analyzing"));
+        }
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(section)
+            .child(footer)
+            .into_any_element()
     }
 }
 
@@ -334,7 +374,7 @@ fn choose_source(view: Entity<SettingsWindowView>, choice: SourceChoice, cx: &mu
         return;
     }
     let translator = crate::i18n::translator(cx);
-    let dialog = rfd::AsyncFileDialog::new().set_title(translator.translate("migration.title"));
+    let dialog = rfd::AsyncFileDialog::new().set_title(translator.translate("migration.scope"));
     view.update(cx, |view, cx| {
         view.data_busy = true;
         view.legacy_error = None;
@@ -433,7 +473,7 @@ pub(in crate::windows::settings) fn start_source_analysis(
                         NotificationLevel::Info
                     };
                     NotificationService::show_message(
-                        translator.translate("migration.title"),
+                        translator.translate("migration.scope"),
                         message,
                         level,
                         cx,
@@ -469,7 +509,7 @@ fn start_migration(view: Entity<SettingsWindowView>, cx: &mut App) {
     }
     let translator = crate::i18n::translator(cx);
     let dialog = rfd::AsyncMessageDialog::new()
-        .set_title(translator.translate("migration.title"))
+        .set_title(translator.translate("migration.scope"))
         .set_description(translator.translate_with_args(
             "migration.confirmation",
             &[("count", prepared.selected_count(options).to_string())],
@@ -540,7 +580,7 @@ fn start_migration(view: Entity<SettingsWindowView>, cx: &mut App) {
                         NotificationLevel::Success
                     };
                     NotificationService::show_message(
-                        translator.translate("migration.title"),
+                        translator.translate("migration.scope"),
                         migration_result_message(&report, &translator),
                         level,
                         cx,

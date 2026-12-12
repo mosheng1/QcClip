@@ -18,12 +18,15 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Render, Window, div, prelude::*,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Colorize as _, Disableable as _, Selectable as _, Sizable as _,
+    WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
+    radio::Radio,
     scroll::ScrollableElement as _,
+    switch::Switch,
     v_flex,
 };
 use std::{path::PathBuf, sync::Arc};
@@ -43,12 +46,19 @@ struct PackagePanel {
     days: Entity<InputState>,
     password: Entity<InputState>,
     confirmation: Entity<InputState>,
+    tags_open: bool,
+    tag_search: Entity<InputState>,
+    encrypted_source: bool,
+    focus_password: bool,
+    return_to_cloud: bool,
+    work_label: &'static str,
     encrypt: bool,
     cloud_export: bool,
     cloud_available: bool,
     tags: Vec<(i64, String)>,
     files: Vec<CloudPackage>,
     loaded: bool,
+    downloading: Option<String>,
     delete_pending: Option<String>,
     source: Option<PathBuf>,
     download: Option<tempfile::TempDir>,
@@ -72,10 +82,41 @@ pub(super) fn open(
         return;
     }
     let panel = create_panel(host, mode, window, cx);
+    panel.update(cx, |p, cx| {
+        cx.subscribe(&p.password, |p, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && p.encrypted_source
+                && !p.busy
+                && p.prepared.is_none()
+            {
+                let panel = cx.entity();
+                cx.defer(move |cx| inspect(panel, cx));
+            }
+        })
+        .detach();
+        for input in [&p.days, &p.password, &p.confirmation] {
+            cx.subscribe(input, |p, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && p.error.take().is_some() {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        cx.subscribe(&p.tag_search, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+    });
     let content = panel.clone();
     window.open_sheet(cx, move |sheet, _, cx| {
         sheet
-            .title(tr(cx, "package.title"))
+            .title(tr(
+                cx,
+                match content.read(cx).mode {
+                    PanelMode::Export => "package.export",
+                    PanelMode::Import => "package.import",
+                    PanelMode::Cloud => "package.cloud",
+                },
+            ))
+            .overlay_closable(!content.read(cx).busy)
             .size(ui_rem(540.0))
             .resizable(false)
             .shadow_none()
@@ -131,12 +172,19 @@ fn create_panel(
                 .masked(true)
                 .placeholder(tr(cx, "package.password_confirm"))
         }),
+        tags_open: false,
+        tag_search: cx.new(|cx| InputState::new(window, cx).placeholder(tr(cx, "package.search"))),
+        encrypted_source: false,
+        focus_password: false,
+        return_to_cloud: false,
+        work_label: "package.working",
         encrypt: false,
         cloud_export: false,
         cloud_available: available,
         tags,
         files: Vec::new(),
         loaded: false,
+        downloading: None,
         delete_pending: None,
         source: None,
         download: None,
@@ -159,7 +207,13 @@ impl PackagePanel {
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
     fn switch(&mut self, mode: PanelMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == mode || self.busy {
+            return;
+        }
+        self.return_to_cloud = self.mode == PanelMode::Cloud;
         self.mode = mode;
+        self.encrypted_source = false;
+        self.delete_pending = None;
         self.error = None;
         self.prepared = None;
         self.source = None;
@@ -176,7 +230,62 @@ impl PackagePanel {
             &self.scope
         };
         let available = self.prepared.as_ref().map(|p| &p.manifest.scope);
-        let mut content = v_flex().gap_3();
+        let all = available.cloned().unwrap_or(Scope {
+            history: true,
+            favorites: true,
+            gallery: true,
+            settings: true,
+        });
+        let selected = scope.contains(&all);
+        let select = cx.entity();
+        let mut content = v_flex()
+            .gap_3()
+            .p_3()
+            .border_1()
+            .rounded_md()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(heading(
+                        if export {
+                            "package.export_scope"
+                        } else {
+                            "package.import_scope"
+                        },
+                        cx,
+                    ))
+                    .child(
+                        Button::new("scope-all")
+                            .ghost()
+                            .small()
+                            .disabled(self.busy)
+                            .label(tr(
+                                cx,
+                                if selected {
+                                    "package.none"
+                                } else {
+                                    "package.all"
+                                },
+                            ))
+                            .on_click(move |_, _, cx| {
+                                select.update(cx, |p, cx| {
+                                    let scope = if export {
+                                        &mut p.options.scope
+                                    } else {
+                                        &mut p.scope
+                                    };
+                                    *scope = if selected {
+                                        Scope::default()
+                                    } else {
+                                        all.clone()
+                                    };
+                                    p.replace_confirmed = false;
+                                    cx.notify();
+                                })
+                            }),
+                    ),
+            );
         for (index, key, checked) in [
             (0, "package.favorites", scope.favorites),
             (1, "package.history", scope.history),
@@ -195,7 +304,17 @@ impl PackagePanel {
             let panel = cx.entity();
             content = content.child(
                 Checkbox::new(("package-scope", index as usize))
-                    .label(tr(cx, key))
+                    .label(match (&self.prepared, index) {
+                        (Some(p), 0) => i18n::translator(cx).translate_with_args(
+                            "package.favorite_count",
+                            &[("count", p.manifest.favorite_count.to_string())],
+                        ),
+                        (Some(p), 1) => i18n::translator(cx).translate_with_args(
+                            "package.history_count",
+                            &[("count", p.manifest.history_count.to_string())],
+                        ),
+                        _ => tr(cx, key),
+                    })
                     .checked(checked)
                     .disabled(self.busy)
                     .on_click(move |checked, _, cx| {
@@ -216,6 +335,14 @@ impl PackagePanel {
                         });
                     }),
             );
+            if !export && index == 3 && checked {
+                content = content.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .child(tr(cx, "package.settings_help")),
+                );
+            }
         }
         content.into_any_element()
     }
@@ -235,16 +362,117 @@ impl PackagePanel {
             .child(self.help("package.export_help", cx))
             .child(self.scope_controls(true, cx));
         if self.options.scope.history {
+            let input = self.days.clone();
+            let mut presets = h_flex().flex_wrap().gap_1();
+            for days in [0, 7, 30, 90, 365] {
+                let input = input.clone();
+                let value = if days == 0 {
+                    String::new()
+                } else {
+                    days.to_string()
+                };
+                let label = if days == 0 {
+                    tr(cx, "package.all_days")
+                } else {
+                    i18n::translator(cx).translate_with_args(
+                        "settings.data_management.recent_days",
+                        &[("count", value.clone())],
+                    )
+                };
+                presets = presets.child(
+                    Button::new(("package-days", days as usize))
+                        .secondary()
+                        .small()
+                        .disabled(self.busy)
+                        .label(label)
+                        .on_click(move |_, window, cx| {
+                            input.update(cx, |input, cx| input.set_value(value.clone(), window, cx))
+                        }),
+                );
+            }
             content = content.child(
                 v_flex()
                     .gap_2()
-                    .child(self.help("package.history_days", cx))
-                    .child(Input::new(&self.days).small().disabled(self.busy)),
+                    .child(heading("package.history_days", cx))
+                    .child(presets)
+                    .child(Input::new(&self.days).small().disabled(self.busy))
+                    .when(
+                        self.error.as_ref() == Some(&tr(cx, "package.invalid_days")),
+                        |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().danger)
+                                    .child(tr(cx, "package.invalid_days")),
+                            )
+                        },
+                    ),
             );
         }
         if self.options.scope.favorites && !self.tags.is_empty() {
+            let toggle = panel.clone();
+            let label = if self.options.favorite_tags.is_empty() {
+                tr(cx, "package.all_tags")
+            } else {
+                i18n::translator(cx).translate_with_args(
+                    "package.selected_tags",
+                    &[("count", self.options.favorite_tags.len().to_string())],
+                )
+            };
+            content = content.child(
+                h_flex()
+                    .justify_between()
+                    .child(heading("package.tags", cx))
+                    .child(
+                        Button::new("toggle-tags")
+                            .ghost()
+                            .small()
+                            .disabled(self.busy)
+                            .label(label)
+                            .icon(crate::ui::icon::icon(
+                                if self.tags_open {
+                                    "chevron-up"
+                                } else {
+                                    "chevron-down"
+                                },
+                                14.,
+                                cx.theme().muted_foreground,
+                            ))
+                            .on_click(move |_, _, cx| {
+                                toggle.update(cx, |p, cx| {
+                                    p.tags_open = !p.tags_open;
+                                    cx.notify();
+                                })
+                            }),
+                    ),
+            );
+        }
+        if self.options.scope.favorites && self.tags_open {
+            let query = self.tag_search.read(cx).value().to_lowercase();
+            let clear = panel.clone();
+            content = content.child(
+                h_flex()
+                    .gap_2()
+                    .child(Input::new(&self.tag_search).small().disabled(self.busy))
+                    .child(
+                        Button::new("tags-clear")
+                            .ghost()
+                            .small()
+                            .disabled(self.busy)
+                            .label(tr(cx, "package.clear_tags"))
+                            .on_click(move |_, _, cx| {
+                                clear.update(cx, |p, cx| {
+                                    p.options.favorite_tags.clear();
+                                    cx.notify();
+                                })
+                            }),
+                    ),
+            );
             let mut tags = h_flex().gap_3().flex_wrap();
             for (id, name) in &self.tags {
+                if !name.to_lowercase().contains(query.trim()) {
+                    continue;
+                }
                 let panel = panel.clone();
                 let id = *id;
                 tags = tags.child(
@@ -272,11 +500,13 @@ impl PackagePanel {
         }
         content = content
             .child(self.help("package.file_references", cx))
+            .child(heading("package.destination", cx))
             .child(
                 h_flex()
                     .gap_2()
                     .child(
                         Button::new("package-target-local")
+                            .flex_1()
                             .secondary()
                             .small()
                             .selected(!self.cloud_export)
@@ -291,33 +521,41 @@ impl PackagePanel {
                     )
                     .child(
                         Button::new("package-target-cloud")
+                            .flex_1()
                             .secondary()
                             .small()
                             .selected(self.cloud_export)
-                            .disabled(self.busy || !self.cloud_available)
+                            .disabled(self.busy)
                             .label(tr(cx, "package.webdav"))
                             .on_click(move |_, _, cx| {
                                 cloud.update(cx, |panel, cx| {
+                                    if !panel.cloud_export {
+                                        panel.encrypt = true;
+                                    }
                                     panel.cloud_export = true;
-                                    panel.encrypt = true;
                                     cx.notify();
                                 });
                             }),
                     ),
             )
             .child(
-                Checkbox::new("package-encrypt")
-                    .label(tr(cx, "package.encrypt"))
-                    .checked(self.encrypt)
-                    .disabled(self.busy)
-                    .on_click(move |checked, _, cx| {
-                        encrypt.update(cx, |panel, cx| {
-                            panel.encrypt = *checked;
-                            cx.notify();
-                        });
-                    }),
+                h_flex()
+                    .justify_between()
+                    .child(heading("package.encrypt", cx))
+                    .child(
+                        Switch::new("package-encrypt")
+                            .accessibility_label(tr(cx, "package.encrypt"))
+                            .checked(self.encrypt)
+                            .disabled(self.busy)
+                            .on_click(move |checked, _, cx| {
+                                encrypt.update(cx, |panel, cx| {
+                                    panel.encrypt = *checked;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
             );
-        if !self.cloud_available {
+        if self.cloud_export && !self.cloud_available {
             content = content.child(self.help("package.configure_webdav", cx));
         }
         if self.encrypt {
@@ -334,6 +572,17 @@ impl PackagePanel {
                         .mask_toggle()
                         .small()
                         .disabled(self.busy),
+                )
+                .when(
+                    self.error.as_ref() == Some(&tr(cx, "package.password_mismatch")),
+                    |row| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(tr(cx, "package.password_mismatch")),
+                        )
+                    },
                 );
         } else {
             content = content.child(self.help("package.unencrypted_help", cx));
@@ -386,104 +635,110 @@ impl PackagePanel {
                             .flex_shrink_0()
                             .disabled(self.busy)
                             .label(tr(cx, "package.change_file"))
-                            .on_click(move |_, window, cx| {
-                                change.update(cx, |panel, cx| {
-                                    panel.switch(PanelMode::Import, window, cx);
-                                });
-                            }),
+                            .on_click(move |_, _, cx| choose_local(change.clone(), cx)),
                     ),
             );
         } else {
-            content = content.child(self.help("package.import_help", cx)).child(
-                Button::new("package-choose-file")
-                    .secondary()
-                    .small()
-                    .disabled(self.busy)
-                    .label(tr(cx, "package.choose_file"))
-                    .on_click(move |_, _, cx| choose_local(select.clone(), cx)),
-            );
+            let cloud = cx.entity();
+            content = content
+                .child(self.help("package.import_help", cx))
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap_3()
+                        .p_4()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(crate::ui::icon::icon(
+                            "folder-open",
+                            28.,
+                            cx.theme().primary,
+                        ))
+                        .child(
+                            Button::new("package-choose-file")
+                                .secondary()
+                                .small()
+                                .disabled(self.busy)
+                                .label(tr(cx, "package.choose_file"))
+                                .on_click(move |_, _, cx| choose_local(select.clone(), cx)),
+                        ),
+                )
+                .child(
+                    Button::new("package-from-cloud")
+                        .secondary()
+                        .disabled(self.busy)
+                        .label(tr(cx, "package.from_cloud"))
+                        .on_click(move |_, window, cx| open_cloud(cloud.clone(), window, cx)),
+                );
         }
         if let Some(prepared) = &self.prepared {
             let m = &prepared.manifest;
             let t = i18n::translator(cx);
-            let mut summary = vec![format_time(m.created_at)];
-            if m.scope.favorites {
-                summary.push(t.translate_with_args(
-                    "package.favorite_count",
-                    &[("count", m.favorite_count.to_string())],
-                ));
-            }
-            if m.scope.history {
-                summary.push(t.translate_with_args(
-                    "package.history_count",
-                    &[("count", m.history_count.to_string())],
-                ));
-            }
-            if m.scope.gallery {
-                summary.push(t.translate("package.gallery"));
-            }
-            if m.scope.settings {
-                summary.push(t.translate("package.settings"));
-            }
             content = content
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(summary.join(" · ")),
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format_time(m.created_at)),
                 )
                 .child(self.scope_controls(false, cx));
-            if m.filtered {
-                content = content.child(self.help("package.filtered_help", cx));
-            }
-            let merge = cx.entity();
-            let replace = cx.entity();
-            content = content
-                .child(
-                    h_flex()
+            content = content.child(heading("package.strategy", cx));
+            for (replace, title, detail) in [
+                (false, "package.merge", "package.merge_help"),
+                (true, "package.replace", "package.replace_help"),
+            ] {
+                let panel = cx.entity();
+                let active = self.replace == replace;
+                let color = if replace {
+                    cx.theme().danger
+                } else {
+                    cx.theme().primary
+                };
+                content = content.child(
+                    v_flex()
                         .gap_2()
+                        .rounded_md()
+                        .border_1()
+                        .p_3()
+                        .border_color(if active { color } else { cx.theme().border })
+                        .when(active, |card| card.bg(color.opacity(0.06)))
                         .child(
-                            Button::new("package-merge")
-                                .secondary()
-                                .small()
-                                .selected(!self.replace)
+                            Radio::new(("package-mode", replace as usize))
+                                .checked(active)
+                                .label(t.translate(title))
                                 .disabled(self.busy)
-                                .label(t.translate("package.merge"))
                                 .on_click(move |_, _, cx| {
-                                    merge.update(cx, |panel, cx| {
-                                        panel.replace = false;
-                                        panel.replace_confirmed = false;
-                                        cx.notify();
-                                    });
+                                    panel.update(cx, |p, cx| {
+                                        if p.replace != replace {
+                                            p.replace = replace;
+                                            p.replace_confirmed = false;
+                                            cx.notify();
+                                        }
+                                    })
                                 }),
                         )
-                        .child(
-                            Button::new("package-replace")
-                                .secondary()
-                                .small()
-                                .selected(self.replace)
-                                .disabled(self.busy)
-                                .label(t.translate("package.replace"))
-                                .on_click(move |_, _, cx| {
-                                    replace.update(cx, |panel, cx| {
-                                        panel.replace = true;
-                                        panel.replace_confirmed = false;
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
-                )
-                .child(self.help(
-                    if self.replace {
-                        "package.replace_help"
-                    } else {
-                        "package.merge_help"
-                    },
-                    cx,
-                ));
-            if self.scope.settings {
-                content = content.child(self.help("package.settings_help", cx));
+                        .child(self.help(detail, cx)),
+                );
             }
             if self.replace {
+                let mut warning = v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(cx.theme().danger.opacity(0.08))
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(t.translate("package.affected"));
+                for (selected, key) in scope_labels(&self.scope) {
+                    if selected {
+                        warning = warning.child(t.translate(key));
+                    }
+                }
+                if m.filtered {
+                    warning = warning.child(t.translate("package.filtered_help"));
+                }
+                content = content.child(warning);
                 let confirm = cx.entity();
                 content = content.child(self.help("package.metadata_help", cx)).child(
                     Checkbox::new("package-confirm-replace")
@@ -498,7 +753,7 @@ impl PackagePanel {
                         }),
                 );
             }
-        } else if self.source.is_some() {
+        } else if self.encrypted_source {
             content = content.child(self.help("package.unlock_help", cx)).child(
                 Input::new(&self.password)
                     .mask_toggle()
@@ -517,12 +772,23 @@ impl PackagePanel {
                 .into_any_element();
         }
         content = content.child(
-            Button::new("package-refresh")
-                .secondary()
-                .small()
-                .disabled(self.busy)
-                .label(tr(cx, "package.refresh"))
-                .on_click(move |_, _, cx| refresh_cloud(refresh.clone(), cx)),
+            h_flex()
+                .justify_between()
+                .child(heading("package.cloud", cx))
+                .child(
+                    Button::new("package-refresh")
+                        .secondary()
+                        .small()
+                        .disabled(self.busy)
+                        .icon(crate::ui::icon::icon(
+                            "refresh",
+                            16.,
+                            cx.theme().muted_foreground,
+                        ))
+                        .tooltip(tr(cx, "package.refresh"))
+                        .accessibility_label(tr(cx, "package.refresh"))
+                        .on_click(move |_, _, cx| refresh_cloud(refresh.clone(), cx)),
+                ),
         );
         if self.loaded && self.files.is_empty() {
             content = content.child(self.help("package.cloud_empty", cx));
@@ -534,29 +800,37 @@ impl PackagePanel {
             let item = file.clone();
             let remove = file.clone();
             let pending = self.delete_pending.as_ref() == Some(&file.name);
-            let mut row = v_flex()
+            let mut row = h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .gap_2()
-                .p_3()
-                .border_1()
+                .py_2()
+                .border_b_1()
                 .border_color(cx.theme().border)
-                .rounded_md()
-                .child(div().text_sm().child(format!(
-                    "{} · {}",
-                    format_time(file.created_at),
-                    super::data_management::format_bytes(file.bytes)
-                )))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .truncate()
-                        .child(file.name.clone()),
+                    v_flex()
+                        .flex_1()
+                        .min_w(ui_rem(150.))
+                        .gap_1()
+                        .child(div().text_sm().truncate().child(file.name.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{} · {}",
+                                    format_time(file.created_at),
+                                    super::data_management::format_bytes(file.bytes)
+                                )),
+                        ),
                 );
-            let mut actions = h_flex().gap_2().child(
+            let mut actions = h_flex().flex_wrap().gap_2().child(
                 Button::new(("package-download", index))
                     .secondary()
                     .small()
                     .disabled(self.busy)
+                    .loading(self.downloading.as_deref() == Some(file.name.as_str()))
                     .label(tr(cx, "package.download_preview"))
                     .on_click(move |_, _, cx| download_cloud(download.clone(), item.clone(), cx)),
             );
@@ -591,7 +865,13 @@ impl PackagePanel {
                         .ghost()
                         .small()
                         .disabled(self.busy)
-                        .label(tr(cx, "package.delete"))
+                        .icon(crate::ui::icon::icon(
+                            "trash",
+                            15.,
+                            cx.theme().muted_foreground,
+                        ))
+                        .tooltip(tr(cx, "package.delete"))
+                        .accessibility_label(tr(cx, "package.delete"))
                         .on_click(move |_, _, cx| {
                             delete.update(cx, |panel, cx| {
                                 panel.delete_pending = Some(remove.name.clone());
@@ -613,30 +893,10 @@ impl Render for PackagePanel {
             self.clear_password(window, cx);
             self.clear_secret = false;
         }
-        let mut tabs = h_flex().gap_2();
-        for (index, mode, key) in [
-            (0, PanelMode::Export, "package.export"),
-            (1, PanelMode::Import, "package.import"),
-            (2, PanelMode::Cloud, "package.cloud"),
-        ] {
-            let panel = cx.entity();
-            tabs = tabs.child(
-                Button::new(("package-tab", index as usize))
-                    .secondary()
-                    .small()
-                    .selected(self.mode == mode)
-                    .disabled(self.busy)
-                    .label(tr(cx, key))
-                    .on_click(move |_, window, cx| {
-                        panel.update(cx, |panel, cx| panel.switch(mode, window, cx));
-                        if mode == PanelMode::Cloud
-                            && panel.read(cx).cloud_available
-                            && !panel.read(cx).loaded
-                        {
-                            refresh_cloud(panel.clone(), cx);
-                        }
-                    }),
-            );
+        if self.focus_password {
+            self.focus_password = false;
+            self.password
+                .update(cx, |input, cx| input.focus(window, cx));
         }
         let body = match self.mode {
             PanelMode::Export => self.export_form(cx),
@@ -644,21 +904,20 @@ impl Render for PackagePanel {
             PanelMode::Cloud => self.cloud_form(cx),
         };
         let mut content = v_flex()
-            .id("package-content")
+            .id(match self.mode {
+                PanelMode::Cloud => "cloud-content",
+                PanelMode::Export => "export-content",
+                PanelMode::Import => "import-content",
+            })
             .flex_1()
             .min_h_0()
             .gap_4()
             .overflow_y_scrollbar()
             .child(body);
-        if let Some(error) = &self.error {
-            content = content.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(error.clone()),
-            );
-        }
-        if let Some(backup) = &self.backup {
+        if self.mode == PanelMode::Import
+            && self.source.is_none()
+            && let Some(backup) = &self.backup
+        {
             let path = backup.parent().unwrap_or(backup).to_path_buf();
             content = content.child(
                 Button::new("package-open-backup")
@@ -670,16 +929,56 @@ impl Render for PackagePanel {
                     }),
             );
         }
-        let mut root = v_flex()
-            .size_full()
-            .min_h_0()
-            .gap_4()
-            .p_4()
-            .child(tabs)
-            .child(content);
-        if !self.cloud_available && self.mode != PanelMode::Import {
-            let host = self.host.clone();
+        let mut root = v_flex().size_full().min_h_0().gap_3().p_4();
+        let panel = cx.entity();
+        if self.return_to_cloud {
             root = root.child(
+                h_flex().child(
+                    Button::new("return-cloud")
+                        .ghost()
+                        .small()
+                        .disabled(self.busy)
+                        .label(tr(cx, "package.back_cloud"))
+                        .on_click(move |_, window, cx| open_cloud(panel.clone(), window, cx)),
+                ),
+            );
+        }
+        root = root.child(content);
+        let mut footer = v_flex()
+            .gap_2()
+            .flex_none()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border);
+        if let Some(error) = &self.error {
+            footer = footer.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        let mut actions = h_flex().justify_end().gap_2().child(
+            Button::new("package-cancel")
+                .secondary()
+                .disabled(self.busy)
+                .label(tr(cx, "package.cancel"))
+                .on_click(|_, window, cx| window.close_sheet(cx)),
+        );
+        if self.busy {
+            actions = actions.child(
+                Button::new("package-working")
+                    .primary()
+                    .loading(true)
+                    .disabled(true)
+                    .label(tr(cx, self.work_label)),
+            );
+        } else if !self.cloud_available
+            && (self.mode == PanelMode::Cloud
+                || (self.mode == PanelMode::Export && self.cloud_export))
+        {
+            let host = self.host.clone();
+            actions = actions.child(
                 Button::new("package-configure-webdav")
                     .secondary()
                     .small()
@@ -694,11 +993,21 @@ impl Render for PackagePanel {
                         super::sync::open_webdav(host.clone(), window, cx);
                     }),
             );
-        }
-        if self.busy {
-            root = root.child(div().text_sm().child(tr(cx, "package.working")));
-        } else if self.mode != PanelMode::Cloud
-            && (self.mode == PanelMode::Export || self.source.is_some())
+        } else if self.mode == PanelMode::Cloud {
+            let upload = cx.entity();
+            actions = actions.child(
+                Button::new("cloud-export")
+                    .primary()
+                    .label(tr(cx, "package.upload"))
+                    .on_click(move |_, window, cx| {
+                        upload.update(cx, |p, cx| {
+                            p.switch(PanelMode::Export, window, cx);
+                            p.cloud_export = true;
+                            p.encrypt = true;
+                        })
+                    }),
+            );
+        } else if self.mode == PanelMode::Export || self.prepared.is_some() || self.encrypted_source
         {
             let panel = cx.entity();
             let is_export = self.mode == PanelMode::Export;
@@ -716,19 +1025,67 @@ impl Render for PackagePanel {
                     "package.save"
                 }
             } else if self.prepared.is_some() {
-                "package.apply"
+                if self.replace {
+                    "package.apply_replace"
+                } else {
+                    "package.apply_merge"
+                }
             } else {
                 "package.unlock"
             };
-            if !is_export && self.prepared.is_some() {
-                root = root.child(self.help("package.backup_help", cx));
+            if is_export {
+                let count = scope_labels(&self.options.scope)
+                    .iter()
+                    .filter(|(selected, _)| *selected)
+                    .count();
+                let summary = i18n::translator(cx).translate_with_args(
+                    "package.summary",
+                    &[
+                        ("count", count.to_string()),
+                        (
+                            "target",
+                            tr(
+                                cx,
+                                if self.cloud_export {
+                                    "package.webdav"
+                                } else {
+                                    "package.local"
+                                },
+                            ),
+                        ),
+                        (
+                            "security",
+                            tr(
+                                cx,
+                                if self.encrypt {
+                                    "package.encrypted"
+                                } else {
+                                    "package.plain"
+                                },
+                            ),
+                        ),
+                    ],
+                );
+                footer = footer.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(summary),
+                );
+            } else if self.prepared.is_some() {
+                footer = footer.child(self.help("package.backup_help", cx));
             }
-            root = root.child(
+            actions = actions.child(
                 Button::new("package-primary")
-                    .primary()
+                    .map(|button| {
+                        if !is_export && self.replace && self.prepared.is_some() {
+                            button.danger()
+                        } else {
+                            button.primary()
+                        }
+                    })
                     .disabled(!ready)
                     .label(tr(cx, key))
-                    .w_full()
                     .on_click(move |_, _, cx| {
                         if is_export {
                             export(panel.clone(), cx);
@@ -740,10 +1097,30 @@ impl Render for PackagePanel {
                     }),
             );
         }
-        root
+        root.child(footer.child(actions))
     }
 }
 
+fn heading(key: &str, cx: &App) -> gpui::Div {
+    div()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(tr(cx, key))
+}
+fn scope_labels(scope: &Scope) -> [(bool, &'static str); 4] {
+    [
+        (scope.favorites, "package.favorites"),
+        (scope.history, "package.history"),
+        (scope.gallery, "package.gallery"),
+        (scope.settings, "package.settings"),
+    ]
+}
+fn open_cloud(panel: Entity<PackagePanel>, window: &mut Window, cx: &mut App) {
+    panel.update(cx, |p, cx| p.switch(PanelMode::Cloud, window, cx));
+    if panel.read(cx).cloud_available && !panel.read(cx).loaded {
+        refresh_cloud(panel, cx);
+    }
+}
 fn format_time(timestamp: i64) -> String {
     chrono::DateTime::from_timestamp_millis(timestamp)
         .map(|time| {
@@ -756,7 +1133,7 @@ fn format_time(timestamp: i64) -> String {
 fn service(cx: &App) -> DataManagementService {
     cx.global::<DataManagementService>().clone()
 }
-fn begin(panel: &Entity<PackagePanel>, blocking: bool, cx: &mut App) -> bool {
+fn begin(panel: &Entity<PackagePanel>, blocking: bool, label: &'static str, cx: &mut App) -> bool {
     if panel.read(cx).busy {
         return false;
     }
@@ -769,6 +1146,7 @@ fn begin(panel: &Entity<PackagePanel>, blocking: bool, cx: &mut App) -> bool {
         cx.notify();
     });
     panel.update(cx, |panel, cx| {
+        panel.work_label = label;
         panel.busy = true;
         panel.error = None;
         cx.notify();
@@ -789,6 +1167,7 @@ fn finish(
     });
     panel.update(cx, |panel, cx| {
         panel.busy = false;
+        panel.downloading = None;
         if result.is_ok() && success.is_some() {
             panel.clear_secret = true;
         }
@@ -822,7 +1201,7 @@ fn show_error(panel: &Entity<PackagePanel>, key: &str, cx: &mut App) {
     });
 }
 fn choose_local(panel: Entity<PackagePanel>, cx: &mut App) {
-    if !begin(&panel, false, cx) {
+    if !begin(&panel, false, "package.choose_file", cx) {
         return;
     }
     let title = tr(cx, "package.choose_file");
@@ -836,6 +1215,10 @@ fn choose_local(panel: Entity<PackagePanel>, cx: &mut App) {
             let selected = file.is_some();
             panel.update(cx, |panel, cx| {
                 if let Some(file) = file {
+                    panel.encrypted_source = false;
+                    panel.replace = false;
+                    panel.replace_confirmed = false;
+                    panel.clear_secret = true;
                     panel.source = Some(file.path().to_path_buf());
                     panel.prepared = None;
                     panel.download = None;
@@ -854,9 +1237,17 @@ fn inspect(panel: Entity<PackagePanel>, cx: &mut App) {
     let Some(path) = panel.read(cx).source.clone() else {
         return;
     };
-    let password = Zeroizing::new(panel.read(cx).password.read(cx).value().to_string());
+    let password = Zeroizing::new(if panel.read(cx).encrypted_source {
+        panel.read(cx).password.read(cx).value().to_string()
+    } else {
+        String::new()
+    });
+    if panel.read(cx).encrypted_source && password.is_empty() {
+        show_error(&panel, "package.unlock_help", cx);
+        return;
+    }
     let service = service(cx);
-    if !begin(&panel, false, cx) {
+    if !begin(&panel, false, "package.reading", cx) {
         return;
     }
     cx.spawn(async move |cx| {
@@ -876,11 +1267,15 @@ fn inspect(panel: Entity<PackagePanel>, cx: &mut App) {
                 .map(|prepared| {
                     panel.update(cx, |panel, cx| {
                         if let Some(prepared) = prepared {
+                            panel.encrypted_source = false;
                             panel.scope = prepared.manifest.scope.clone();
                             panel.prepared = Some(prepared);
                             panel.clear_secret = true;
                             panel.replace = false;
                             panel.replace_confirmed = false;
+                        } else {
+                            panel.encrypted_source = true;
+                            panel.focus_password = true;
                         }
                         cx.notify();
                     });
@@ -894,6 +1289,9 @@ fn inspect(panel: Entity<PackagePanel>, cx: &mut App) {
 fn export(panel: Entity<PackagePanel>, cx: &mut App) {
     let state = panel.read(cx);
     let mut options = state.options.clone();
+    if !options.scope.favorites {
+        options.favorite_tags.clear();
+    }
     if options.scope.history {
         let days = state.days.read(cx).value();
         if !days.trim().is_empty() {
@@ -937,7 +1335,16 @@ fn export(panel: Entity<PackagePanel>, cx: &mut App) {
     let service = service(cx);
     let name = service.suggested_export_file_name();
     let title = tr(cx, "package.save");
-    if !begin(&panel, false, cx) {
+    if !begin(
+        &panel,
+        false,
+        if cloud {
+            "package.uploading"
+        } else {
+            "package.packing"
+        },
+        cx,
+    ) {
         return;
     }
     cx.spawn(async move |cx| {
@@ -983,6 +1390,9 @@ fn export(panel: Entity<PackagePanel>, cx: &mut App) {
         };
         cx.update(|cx| {
             let success = result.as_ref().ok().is_some_and(|done| *done);
+            if success && cloud {
+                panel.update(cx, |p, _| p.loaded = false);
+            }
             finish(
                 &panel,
                 false,
@@ -1014,7 +1424,7 @@ fn apply(panel: Entity<PackagePanel>, cx: &mut App) {
     };
     let service = service(cx);
     let root = service.data_root().to_path_buf();
-    if !begin(&panel, true, cx) {
+    if !begin(&panel, true, "package.importing", cx) {
         return;
     }
     crate::services::quick_favorite::QuickFavoriteService::suspend(cx);
@@ -1070,7 +1480,7 @@ fn refresh_cloud(panel: Entity<PackagePanel>, cx: &mut App) {
             return;
         }
     };
-    if !begin(&panel, false, cx) {
+    if !begin(&panel, false, "package.refresh", cx) {
         return;
     }
     cx.spawn(async move |cx| {
@@ -1105,9 +1515,13 @@ fn download_cloud(panel: Entity<PackagePanel>, file: CloudPackage, cx: &mut App)
             return;
         }
     };
-    if !begin(&panel, false, cx) {
+    if !begin(&panel, false, "package.downloading", cx) {
         return;
     }
+    panel.update(cx, |p, cx| {
+        p.downloading = Some(file.name.clone());
+        cx.notify();
+    });
     cx.spawn(async move |cx| {
         let result = cx
             .background_executor()
@@ -1127,6 +1541,8 @@ fn download_cloud(panel: Entity<PackagePanel>, file: CloudPackage, cx: &mut App)
                         p.source = Some(path);
                         p.prepared = None;
                         p.mode = PanelMode::Import;
+                        p.return_to_cloud = true;
+                        p.delete_pending = None;
                         cx.notify();
                     });
                 })
@@ -1150,7 +1566,7 @@ fn delete_cloud(panel: Entity<PackagePanel>, file: CloudPackage, cx: &mut App) {
             return;
         }
     };
-    if !begin(&panel, false, cx) {
+    if !begin(&panel, false, "package.deleting", cx) {
         return;
     }
     cx.spawn(async move |cx| {

@@ -238,6 +238,11 @@ pub(crate) fn offer_legacy_migration(cx: &mut App) {
                         view.active_page = SettingsPage::DataManagement;
                         cx.notify();
                     });
+                    if let Some(handle) = cx.global::<SettingsWindowService>().window {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            view.update(cx, |v, cx| v.open_legacy_migration(window, cx))
+                        });
+                    }
                     pages::start_source_analysis(view, source, cx);
                 }
             }
@@ -1215,6 +1220,7 @@ struct SettingsWindowView {
     data_stats_policy: Option<HistoryConfig>,
     data_stats_request_id: u64,
     data_stats_scope: DataStatsScope,
+    data_details_open: bool,
     data_busy: bool,
     data_error: Option<String>,
     data_message: Option<String>,
@@ -1781,6 +1787,7 @@ impl SettingsWindowView {
             data_stats_policy: None,
             data_stats_request_id: 0,
             data_stats_scope: DataStatsScope::History,
+            data_details_open: false,
             data_busy: false,
             data_error: None,
             data_message: None,
@@ -2034,6 +2041,7 @@ impl SettingsWindowView {
                     }
                     Err(error) => {
                         tracing::error!("读取数据统计失败：{error}");
+                        view.data_stats = None;
                         view.data_error = notify_settings_error(
                             SettingsPage::DataManagement,
                             Some(translator.translate("settings.data_management.stats_error")),

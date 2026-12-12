@@ -206,7 +206,7 @@ impl SettingsWindowView {
         let reset_view = view.clone();
         let reset_translator = translator.clone();
         let reset_button = Button::new("settings-data-reset")
-            .warning()
+            .ghost()
             .small()
             .disabled(self.data_busy)
             .label(translator.translate("settings.data_management.reset"))
@@ -228,16 +228,29 @@ impl SettingsWindowView {
                     cx.notify();
                 });
             });
+        let text = |key: &str| translator.translate(key);
+        let stats = self
+            .data_stats
+            .as_ref()
+            .filter(|_| !self.data_stats_loading);
+        let pending = stats.map(|s| s.pending_cleanup_count);
         let cleanup_view = view.clone();
         let cleanup_button = Button::new("settings-data-cleanup")
-            .primary()
+            .secondary()
             .small()
-            .disabled(self.data_busy)
-            .label(translator.translate("settings.data_management.cleanup"))
-            .on_click(move |_, _, cx| start_cleanup(cleanup_view.clone(), cx));
+            .disabled(self.data_busy || pending.unwrap_or_default() == 0)
+            .label(text("settings.data_management.clean_now"))
+            .on_click(move |_, window, cx| {
+                confirm_destructive_action(
+                    cleanup_view.clone(),
+                    DataDestructiveAction::Pending,
+                    window,
+                    cx,
+                )
+            });
         let invalid_file_cleanup_view = view.clone();
         let invalid_file_cleanup_button = Button::new("settings-data-invalid-file-cleanup")
-            .warning()
+            .secondary()
             .small()
             .disabled(self.data_busy)
             .label(translator.translate("settings.data_management.invalid_file_cleanup"))
@@ -298,6 +311,7 @@ impl SettingsWindowView {
         let clear_history_view = view.clone();
         let clear_history_button = Button::new("settings-data-clear-all-history")
             .danger()
+            .outline()
             .small()
             .disabled(self.data_busy)
             .label(translator.translate("settings.data_management.clear_all_history"))
@@ -326,7 +340,9 @@ impl SettingsWindowView {
         let open_data_button = Button::new("settings-data-open-directory")
             .secondary()
             .small()
-            .label(translator.translate("settings.data_management.open_directory"))
+            .icon(icon("folder-open", 16., theme.foreground))
+            .tooltip(text("settings.data_management.open_directory"))
+            .accessibility_label(text("settings.data_management.open_directory"))
             .on_click(|_, _, cx| {
                 let data_root = cx.read_global::<DataManagementService, _>(|service, _| {
                     service.data_root().to_path_buf()
@@ -356,7 +372,9 @@ impl SettingsWindowView {
         let data_root_text = data_root.to_string_lossy().into_owned();
         let data_location_tooltip = data_root_text.clone();
         let data_location_control = v_flex()
-            .w(ui_rem(390.0))
+            .w_full()
+            .px_4()
+            .py_3()
             .max_w_full()
             .gap_2()
             .child(
@@ -378,77 +396,77 @@ impl SettingsWindowView {
                     .managed_tooltip(move |window, cx| {
                         Tooltip::new(data_location_tooltip.clone()).build(window, cx)
                     })
-                    .child(div().min_w_0().w_full().truncate().child(data_root_text)),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(data_root_text.clone()),
+                    )
+                    .child(
+                        Button::new("copy-data-path")
+                            .ghost()
+                            .small()
+                            .icon(icon("copy", 16., theme.muted_foreground))
+                            .tooltip(text("settings.data_management.copy_path"))
+                            .accessibility_label(text("settings.data_management.copy_path"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    data_root_text.clone(),
+                                ))
+                            }),
+                    )
+                    .child(self.highlight_element(
+                        theme,
+                        text("settings.data_management.open_directory"),
+                        open_data_button,
+                    )),
             )
             .child(
                 h_flex()
                     .w_full()
                     .gap_2()
                     .items_center()
-                    .child(change_location_button.flex_1())
-                    .child(restore_location_button.flex_1())
-                    .child(open_data_button.flex_1()),
+                    .flex_wrap()
+                    .justify_end()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui_rem(160.))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(text(if can_change_data_location {
+                                "settings.data_management.data_location_description"
+                            } else {
+                                "settings.data_management.portable_data_location_description"
+                            })),
+                    )
+                    .when(
+                        can_change_data_location && !using_default_data_root,
+                        |row| row.child(restore_location_button),
+                    )
+                    .when(can_change_data_location, |row| {
+                        row.child(change_location_button)
+                    }),
             );
-
-        let transfer_actions = self.setting_row(
-            theme,
-            translator.translate("package.transfer_title"),
-            Some(translator.translate("package.transfer_help").into()),
-            v_flex()
-                .w(ui_rem(390.0))
-                .max_w_full()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(export_button.flex_1())
-                        .child(import_button.flex_1()),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(cloud_button.flex_1())
-                        .child(backup_button.flex_1()),
-                ),
-        );
-        let stats_actions = self.setting_row(
-            theme,
-            translator.translate("settings.data_management.actions_title"),
-            Some(
-                translator
-                    .translate("settings.data_management.actions_description")
-                    .into(),
-            ),
-            v_flex()
-                .w(ui_rem(390.0))
-                .max_w_full()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(cleanup_button.flex_1())
-                        .child(invalid_file_cleanup_button.flex_1()),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(clear_history_button.flex_1())
-                        .child(reset_application_button.flex_1()),
-                ),
-        );
+        let legacy_view = view.clone();
+        let legacy_button = Button::new("legacy-open")
+            .secondary()
+            .small()
+            .disabled(self.data_busy)
+            .label(text("migration.open"))
+            .on_click(move |_, window, cx| {
+                legacy_view.update(cx, |v, cx| v.open_legacy_migration(window, cx))
+            });
         let stats_dashboard = self.highlight_element(
             theme,
             translator.translate("settings.data_management.stats_title"),
             render_statistics_dashboard(
                 theme,
                 &translator,
-                self.data_stats.as_ref(),
+                stats,
                 self.data_stats_loading,
-                config.max_items,
+                self.data_details_open,
                 self.data_stats_scope,
                 view.clone(),
                 {
@@ -465,7 +483,8 @@ impl SettingsWindowView {
                         ))
                         .accessibility_label(refresh_label.clone())
                         .tooltip(refresh_label)
-                        .disabled(self.data_stats_loading)
+                        .loading(self.data_stats_loading)
+                        .disabled(self.data_stats_loading || self.data_busy)
                         .on_click(move |_, _, cx| {
                             let _ = refresh_view.update(cx, |view, cx| {
                                 view.refresh_data_stats(cx);
@@ -475,38 +494,61 @@ impl SettingsWindowView {
                 },
             ),
         );
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(components::settings_page_header(
-                theme,
-                translator.translate("settings.page.data_management"),
-                translator.translate("settings.data_management.description"),
-                reset_button,
-            ))
-            .child(transfer_actions)
-            .child(self.render_legacy_migration(cx))
-            .child(
-                self.setting_row(
+        let card = || {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .overflow_hidden()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.title_bar)
+        };
+        let header = |key: &str| {
+            div()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text(key))
+        };
+        let mut section = v_flex().w_full().min_w_0().flex_none().gap_4().child(
+            card()
+                .child(components::settings_page_header(
                     theme,
-                    translator.translate("settings.data_management.data_location"),
-                    Some(
-                        translator
-                            .translate(if can_change_data_location {
-                                "settings.data_management.data_location_description"
-                            } else {
-                                "settings.data_management.portable_data_location_description"
-                            })
-                            .into(),
-                    ),
-                    data_location_control,
-                ),
+                    text("settings.page.data_management"),
+                    text("settings.data_management.description"),
+                    div(),
+                ))
+                .child(stats_dashboard),
+        );
+        if self.data_busy {
+            section = section.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.info)
+                    .child(text("settings.data_management.busy")),
+            );
+        }
+        if let Some(error) = &self.data_error {
+            section = section.child(components::settings_error_row(theme, error));
+        }
+        if let Some(message) = &self.data_message {
+            section = section.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.success)
+                    .child(message.clone()),
+            );
+        }
+        let history = card()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .pr_4()
+                    .child(header("settings.data_management.actions_title"))
+                    .child(reset_button),
             )
             .child(
                 self.setting_row(
@@ -555,27 +597,112 @@ impl SettingsWindowView {
                         }),
                 ),
             )
-            .child(stats_actions)
-            .child(stats_dashboard);
-        if self.data_busy {
-            let busy_message = translator.translate("settings.data_management.busy");
-            section = section.child(components::settings_error_row(theme, &busy_message));
-        }
-        if let Some(message) = &self.data_message {
-            section = section.child(
-                div()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .px_4()
-                    .py_2()
-                    .text_sm()
-                    .text_color(theme.success)
-                    .child(message.clone()),
+            .when(config.max_items.is_some(), |row| {
+                row.child(render_retention_panel(
+                    theme,
+                    &translator,
+                    stats,
+                    self.data_stats_loading,
+                    config.max_items,
+                ))
+            })
+            .child(
+                self.setting_row(
+                    theme,
+                    text("settings.data_management.cleanup"),
+                    Some(
+                        match pending {
+                            Some(0) => text("settings.data_management.retention_pending_empty"),
+                            Some(count) => translator.translate_with_args(
+                                "settings.data_management.pending_help",
+                                &[("count", format_number(count))],
+                            ),
+                            None if self.data_stats_loading => {
+                                text("settings.data_management.stats_loading")
+                            }
+                            None => text("settings.data_management.stats_unavailable"),
+                        }
+                        .into(),
+                    ),
+                    cleanup_button,
+                ),
+            )
+            .child(self.setting_row(
+                theme,
+                text("settings.data_management.invalid_title"),
+                Some(text("settings.data_management.invalid_help").into()),
+                invalid_file_cleanup_button,
+            ));
+        let local = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(self.highlight_element(
+                theme,
+                text("settings.data_management.import"),
+                import_button,
+            ))
+            .child(self.highlight_element(
+                theme,
+                text("settings.data_management.export"),
+                export_button,
+            ));
+        let transfer = card()
+            .child(header("package.transfer_title"))
+            .child(self.setting_row(
+                theme,
+                text("package.local_transfer"),
+                Some(text("package.transfer_help").into()),
+                local,
+            ))
+            .child(self.compact_setting_row(
+                theme,
+                text("package.cloud"),
+                cloud_button.label(text("package.manage")),
+            ))
+            .child(self.compact_setting_row(
+                theme,
+                text("package.open_backup"),
+                backup_button.label(text("package.open")),
+            ))
+            .child(self.compact_setting_row(theme, text("migration.title"), legacy_button));
+        let danger = card()
+            .border_color(theme.danger.opacity(0.35))
+            .child(header("settings.data_management.danger"))
+            .child(
+                self.setting_row(
+                    theme,
+                    text("settings.data_management.clear_all_history"),
+                    Some(text("settings.data_management.clear_help").into()),
+                    clear_history_button
+                        .label(text("settings.data_management.clear_all_history_confirm")),
+                ),
+            )
+            .child(
+                self.setting_row(
+                    theme,
+                    text("settings.data_management.reset_application"),
+                    Some(text("settings.data_management.reset_help").into()),
+                    reset_application_button
+                        .label(text("settings.data_management.reset_application_confirm")),
+                ),
             );
-        }
-        if let Some(error) = &self.data_error {
-            section = section.child(components::settings_error_row(theme, error));
-        }
+        section = section
+            .child(self.highlight_element(
+                theme,
+                text("settings.data_management.actions_title"),
+                history,
+            ))
+            .child(
+                self.highlight_element(
+                    theme,
+                    text("settings.data_management.data_location"),
+                    card()
+                        .child(header("settings.data_management.data_location"))
+                        .child(data_location_control),
+                ),
+            )
+            .child(transfer)
+            .child(danger);
         section.into_any_element()
     }
 }
@@ -585,102 +712,153 @@ fn render_statistics_dashboard(
     translator: &crate::i18n::Translator,
     stats: Option<&data_management::DataManagementStats>,
     loading: bool,
-    max_items: Option<u32>,
+    expanded: bool,
     content_type_scope: DataStatsScope,
     view: Entity<SettingsWindowView>,
     refresh_button: impl IntoElement,
 ) -> AnyElement {
     let favorites = stats.map(|stats| stats.favorite_count);
     let tags = stats.map(|stats| stats.tag_count);
-    let status = if loading {
-        translator.translate("settings.data_management.stats_loading")
-    } else if stats.is_some() {
-        translator.translate("settings.data_management.stats_ready")
-    } else {
-        translator.translate("settings.data_management.stats_unavailable")
-    };
-    let status_color = if loading {
-        theme.info
-    } else if stats.is_some() {
-        theme.success
-    } else {
-        theme.muted_foreground
-    };
-
-    let retention_panel = render_retention_panel(theme, translator, stats, loading, max_items);
-    let storage_panel = render_storage_panel(theme, translator, stats, loading);
-    let content_type_panel = render_content_type_distribution(
-        theme,
-        translator,
-        stats,
-        loading,
-        content_type_scope,
-        view,
-    );
-    let source_app_panel = render_source_distribution(theme, translator, stats, loading);
-
-    v_flex()
-        .w_full()
-        .gap_3()
-        .border_b_1()
-        .border_color(theme.border)
-        .px_4()
-        .py_4()
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap_2()
+    let t = |key: &str| translator.translate(key);
+    let mut summary = h_flex().flex_wrap().gap_3().w_full();
+    for (label, glyph, value) in [
+        (
+            "settings.data_management.history_total",
+            "clipboard-list",
+            stats.map(|s| format_number(s.history_count)),
+        ),
+        (
+            "settings.data_management.stat_favorites",
+            "star",
+            favorites.map(format_number),
+        ),
+        (
+            "settings.data_management.stat_pending",
+            "trash",
+            stats.map(|s| format_number(s.pending_cleanup_count)),
+        ),
+        (
+            "settings.data_management.storage_total",
+            "folder",
+            stats.map(|s| format_bytes(s.total_bytes)),
+        ),
+    ] {
+        let color = if glyph == "trash" && stats.is_some_and(|s| s.pending_cleanup_count > 0) {
+            theme.warning
+        } else {
+            theme.foreground
+        };
+        summary = summary.child(
+            v_flex()
+                .flex_1()
+                .min_w(ui_rem(118.))
+                .gap_1()
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(
-                                    translator.translate("settings.data_management.stats_title"),
-                                ),
-                        )
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            translator.translate("settings.data_management.stats_description"),
-                        )),
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(icon(glyph, 16., theme.muted_foreground))
+                        .child(t(label)),
                 )
                 .child(
                     div()
-                        .rounded(px(999.0))
-                        .bg(status_color.opacity(0.12))
-                        .px_2()
-                        .py(ui_rem(3.0))
-                        .text_xs()
-                        .text_color(status_color)
-                        .child(status),
+                        .text_size(ui_rem(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(value.unwrap_or_else(|| if loading { "…" } else { "—" }.into())),
+                ),
+        );
+    }
+    let toggle = view.clone();
+    let mut panel = v_flex()
+        .w_full()
+        .gap_3()
+        .p_4()
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t("settings.data_management.stats_title")),
                 )
+                .when(stats.is_none(), |row| {
+                    row.child(div().text_xs().text_color(theme.muted_foreground).child(t(
+                        if loading {
+                            "settings.data_management.stats_loading"
+                        } else {
+                            "settings.data_management.stats_unavailable"
+                        },
+                    )))
+                })
                 .child(refresh_button),
         )
+        .child(summary)
+        .child(render_storage_panel(theme, translator, stats))
         .child(
-            div()
-                .w_full()
-                .grid()
-                .grid_cols(3)
-                .gap_3()
-                .items_stretch()
-                .child(render_history_summary_panel(
-                    theme, translator, stats, loading,
-                ))
-                .child(render_relation_summary(
-                    theme, translator, favorites, tags, loading,
-                )),
-        )
-        .child(render_two_column_panels(retention_panel, storage_panel))
-        .child(render_two_column_panels(
-            content_type_panel,
-            source_app_panel,
-        ))
-        .into_any_element()
+            h_flex().justify_end().child(
+                Button::new("data-details")
+                    .ghost()
+                    .small()
+                    .icon(icon(
+                        if expanded {
+                            "chevron-up"
+                        } else {
+                            "chevron-down"
+                        },
+                        14.,
+                        theme.muted_foreground,
+                    ))
+                    .label(t(if expanded {
+                        "settings.data_management.less"
+                    } else {
+                        "settings.data_management.more"
+                    }))
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |v, cx| {
+                            v.data_details_open = !v.data_details_open;
+                            cx.notify();
+                        })
+                    }),
+            ),
+        );
+    if expanded {
+        panel = panel
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t("settings.data_management.stats_description")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(3)
+                    .gap_3()
+                    .items_stretch()
+                    .child(render_history_summary_panel(
+                        theme, translator, stats, loading,
+                    ))
+                    .child(render_relation_summary(
+                        theme, translator, favorites, tags, loading,
+                    )),
+            )
+            .child(render_two_column_panels(
+                render_content_type_distribution(
+                    theme,
+                    translator,
+                    stats,
+                    loading,
+                    content_type_scope,
+                    view,
+                ),
+                render_source_distribution(theme, translator, stats, loading),
+            ));
+    }
+    panel.into_any_element()
 }
 
 fn render_two_column_panels(left: AnyElement, right: AnyElement) -> AnyElement {
@@ -975,184 +1153,56 @@ fn render_retention_panel(
     loading: bool,
     max_items: Option<u32>,
 ) -> AnyElement {
-    let (limit_used, pending) = stats
-        .map(|stats| {
-            (
-                stats.retention_limit_used_count,
-                stats.pending_cleanup_count,
-            )
-        })
-        .unwrap_or_default();
-    let ratio = match (stats, max_items) {
-        (Some(_), Some(limit)) if limit > 0 => (limit_used as f32 / limit as f32).clamp(0.0, 1.0),
-        (Some(_), Some(_)) => 1.0,
-        _ => 0.0,
+    let (Some(stats), Some(limit)) = (stats, max_items) else {
+        return div()
+            .px_4()
+            .py_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(translator.translate(if loading {
+                "settings.data_management.stats_loading"
+            } else {
+                "settings.data_management.stats_unavailable"
+            }))
+            .into_any_element();
     };
-    let ratio_text = if stats.is_none() {
-        if loading {
-            "…".to_owned()
-        } else {
-            "—".to_owned()
-        }
-    } else if let Some(limit) = max_items {
-        if limit_used >= u64::from(limit) {
-            "100%".to_owned()
-        } else {
-            let percentage = (limit_used as f64 / f64::from(limit) * 1000.0).round() / 10.0;
-            format!("{:.1}%", percentage.min(99.9))
-        }
+    let used = stats.retention_limit_used_count;
+    let full = used >= u64::from(limit);
+    let ratio = if full { 1. } else { used as f32 / limit as f32 };
+    let color = if ratio >= 0.9 {
+        theme.warning
     } else {
-        translator.translate("settings.data_management.retention_unlimited_short")
+        theme.primary
     };
-    let used_text = if stats.is_some() {
-        if let Some(limit) = max_items {
-            translator.translate_with_args(
-                "settings.data_management.retention_used",
-                &[
-                    ("used", format_number(limit_used)),
-                    ("limit", format_number(u64::from(limit))),
-                ],
-            )
-        } else {
-            translator.translate_with_args(
-                "settings.data_management.retention_used_unlimited",
-                &[("used", format_number(limit_used))],
-            )
-        }
+    let percentage = if full {
+        "100%".to_owned()
     } else {
-        translator.translate("settings.data_management.retention_used_unavailable")
+        format!("{:.1}%", (ratio * 100.).min(99.9))
     };
-    let pending_text = if stats.is_some() {
-        translator.translate_with_args(
-            "settings.data_management.retention_pending",
-            &[("count", format_number(pending))],
-        )
-    } else {
-        translator.translate("settings.data_management.retention_pending_empty")
-    };
-    let capacity_message = if stats.is_none() {
-        translator.translate("settings.data_management.retention_summary_unavailable")
-    } else if let Some(limit) = max_items {
-        if limit_used >= u64::from(limit) {
-            translator.translate("settings.data_management.retention_full")
-        } else {
-            translator.translate_with_args(
-                "settings.data_management.retention_remaining",
-                &[(
-                    "count",
-                    format_number(u64::from(limit).saturating_sub(limit_used)),
-                )],
-            )
-        }
-    } else {
-        translator.translate("settings.data_management.retention_no_limit")
-    };
-    let summary_text = if let Some(stats) = stats {
-        let (key, count) = if max_items.is_some() {
-            (
-                "settings.data_management.retention_summary_limit",
-                stats.over_limit_history_count,
-            )
-        } else {
-            (
-                "settings.data_management.retention_summary_range",
-                stats.pending_cleanup_count,
-            )
-        };
-        translator.translate_with_args(
-            key,
-            &[
-                ("total", format_number(stats.history_count)),
-                ("count", format_number(count)),
-            ],
-        )
-    } else {
-        translator.translate("settings.data_management.retention_summary_unavailable")
-    };
-
     v_flex()
-        .w_full()
-        .h_full()
-        .min_w_0()
+        .px_4()
+        .py_3()
         .gap_2()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .p_3()
         .child(
             h_flex()
-                .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground)
-                        .child(translator.translate("settings.data_management.retention_title")),
-                )
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.success)
-                        .child(ratio_text),
-                ),
+                .text_sm()
+                .child(translator.translate_with_args(
+                    "settings.data_management.retention_used",
+                    &[
+                        ("used", format_number(used)),
+                        ("limit", format_number(limit.into())),
+                    ],
+                ))
+                .child(div().text_color(color).child(percentage)),
         )
         .child(
             div()
-                .h(ui_rem(8.0))
-                .w_full()
-                .rounded(px(4.0))
+                .h(ui_rem(6.))
+                .rounded_md()
+                .overflow_hidden()
                 .bg(theme.muted)
-                .child(
-                    div()
-                        .h_full()
-                        .rounded(px(4.0))
-                        .bg(theme.success)
-                        .w(relative(ratio)),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .text_xs()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_color(theme.muted_foreground)
-                        .child(used_text),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(if pending > 0 {
-                            theme.warning
-                        } else {
-                            theme.success
-                        })
-                        .child(pending_text),
-                ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(
-                    if max_items.is_some_and(|limit| limit_used >= u64::from(limit)) {
-                        theme.success
-                    } else {
-                        theme.muted_foreground
-                    },
-                )
-                .child(capacity_message),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(summary_text),
+                .child(div().h_full().bg(color).w(relative(ratio))),
         )
         .into_any_element()
 }
@@ -1161,18 +1211,8 @@ fn render_storage_panel(
     theme: gpui_component::ThemeColor,
     translator: &crate::i18n::Translator,
     stats: Option<&data_management::DataManagementStats>,
-    loading: bool,
 ) -> AnyElement {
-    let total = stats.map(|stats| stats.total_bytes).unwrap_or(0);
-    let total_text = stats
-        .map(|stats| format_bytes(stats.total_bytes))
-        .unwrap_or_else(|| {
-            if loading {
-                "…".to_owned()
-            } else {
-                "—".to_owned()
-            }
-        });
+    let total = stats.map_or(0, |s| s.total_bytes);
     let categories = stats.map(|stats| {
         [
             (
@@ -1203,53 +1243,42 @@ fn render_storage_panel(
         ]
     });
 
-    let mut panel = v_flex()
+    let Some(categories) = categories else {
+        return div().into_any_element();
+    };
+    let mut bar = h_flex()
         .w_full()
-        .min_w_0()
-        .gap_2()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .p_3()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground)
-                        .child(translator.translate("settings.data_management.storage_title")),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(total_text),
-                ),
-        );
-    if let Some(categories) = categories {
-        for (label_key, bytes, color) in categories {
-            panel = panel.child(storage_row(
-                translator.translate(label_key),
-                bytes,
-                total,
-                color,
-                theme,
-            ));
+        .h(ui_rem(8.))
+        .rounded_md()
+        .overflow_hidden()
+        .bg(theme.muted);
+    let mut legend = h_flex()
+        .gap_3()
+        .flex_wrap()
+        .text_xs()
+        .text_color(theme.muted_foreground);
+    for (index, (key, bytes, color)) in categories.into_iter().enumerate() {
+        let ratio = bytes as f32 / total.max(1) as f32;
+        let label = format!("{} {}", translator.translate(key), format_bytes(bytes));
+        let tip = format!("{label} · {:.1}%", ratio * 100.);
+        if bytes > 0 {
+            bar = bar.child(
+                div()
+                    .id(("storage-segment", index))
+                    .h_full()
+                    .w(relative(ratio))
+                    .bg(color)
+                    .managed_tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+            );
         }
-    } else {
-        panel = panel.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(translator.translate("settings.data_management.storage_empty")),
+        legend = legend.child(
+            h_flex()
+                .gap_1()
+                .child(div().size(ui_rem(7.)).rounded_full().bg(color))
+                .child(label),
         );
     }
-    panel.into_any_element()
+    v_flex().gap_2().child(bar).child(legend).into_any_element()
 }
 
 fn render_content_type_distribution(
@@ -1601,50 +1630,6 @@ fn distribution_row(
         .into_any_element()
 }
 
-fn storage_row(
-    label: String,
-    bytes: u64,
-    total: u64,
-    color: Hsla,
-    theme: gpui_component::ThemeColor,
-) -> AnyElement {
-    let ratio = if total == 0 {
-        0.0
-    } else {
-        (bytes as f32 / total as f32).clamp(0.0, 1.0)
-    };
-    h_flex()
-        .w_full()
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .w(ui_rem(58.0))
-                .flex_none()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(label),
-        )
-        .child(
-            div()
-                .h(ui_rem(6.0))
-                .flex_1()
-                .rounded(px(3.0))
-                .bg(theme.muted)
-                .child(div().h_full().rounded(px(3.0)).bg(color).w(relative(ratio))),
-        )
-        .child(
-            div()
-                .w(ui_rem(62.0))
-                .flex_none()
-                .text_right()
-                .text_xs()
-                .text_color(theme.foreground)
-                .child(format_bytes(bytes)),
-        )
-        .into_any_element()
-}
-
 fn format_number(value: u64) -> String {
     let value = value.to_string();
     let mut grouped = String::with_capacity(value.len() + value.len() / 3);
@@ -1725,6 +1710,7 @@ fn start_data_location_switch(
 
 #[derive(Clone, Copy)]
 enum DataDestructiveAction {
+    Pending,
     ClearHistory,
     ResetApplication,
 }
@@ -1740,6 +1726,11 @@ fn confirm_destructive_action(
     }
     let translator = crate::i18n::translator(cx);
     let (title_key, detail_key, confirm_key) = match action {
+        DataDestructiveAction::Pending => (
+            "settings.data_management.cleanup",
+            "settings.data_management.cleanup_confirm",
+            "settings.data_management.clean_now",
+        ),
         DataDestructiveAction::ClearHistory => (
             "settings.data_management.clear_all_history",
             "settings.data_management.clear_all_history_confirm_detail",
@@ -1751,10 +1742,25 @@ fn confirm_destructive_action(
             "settings.data_management.reset_application_confirm",
         ),
     };
+    let policy = config_runtime::history_config(cx);
+    let detail = if matches!(action, DataDestructiveAction::Pending) {
+        let Some(count) = view
+            .read(cx)
+            .data_stats
+            .as_ref()
+            .map(|s| s.pending_cleanup_count)
+            .filter(|n| *n > 0)
+        else {
+            return;
+        };
+        translator.translate_with_args(detail_key, &[("count", format_number(count))])
+    } else {
+        translator.translate(detail_key)
+    };
     let answer = window.prompt(
         gpui::PromptLevel::Warning,
         &translator.translate(title_key),
-        Some(&translator.translate(detail_key)),
+        Some(&detail),
         &[
             gpui::PromptButton::cancel(translator.translate("main.form.cancel")),
             gpui::PromptButton::ok(translator.translate(confirm_key)),
@@ -1776,6 +1782,11 @@ fn confirm_destructive_action(
                 return;
             }
             match action {
+                DataDestructiveAction::Pending => {
+                    if config_runtime::history_config(cx) == policy {
+                        start_history_cleanup(view, false, cx)
+                    }
+                }
                 DataDestructiveAction::ClearHistory => start_history_cleanup(view, true, cx),
                 DataDestructiveAction::ResetApplication => {
                     let target = cx.read_global::<DataManagementService, _>(|service, _| {
@@ -1967,10 +1978,6 @@ fn start_data_replacement(
         });
     })
     .detach();
-}
-
-fn start_cleanup(view: gpui::Entity<SettingsWindowView>, cx: &mut App) {
-    start_history_cleanup(view, false, cx);
 }
 
 fn start_invalid_file_cleanup(view: Entity<SettingsWindowView>, cx: &mut App) {
