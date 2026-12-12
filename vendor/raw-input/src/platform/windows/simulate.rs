@@ -42,6 +42,18 @@ impl SimulateImpl for PlatformSimulate {
         InputBuilder::new().add_keyboard(key, down).send();
     }
 }
+
+impl crate::Simulate {
+    /// 恢复粘贴前仍按住的修饰键。恢复 Alt 时一起打断单按判定，避免松手时打开菜单。
+    pub fn restore_modifier(key: Key) {
+        let mut input = InputBuilder::new().add_keyboard(key, true);
+        if matches!(key, Key::AltLeft | Key::AltRight) {
+            input.inputs.extend(super::alt_menu::menu_mask_inputs());
+        }
+        input.send();
+    }
+}
+
 struct InputBuilder {
     inputs: Vec<INPUT>,
 }

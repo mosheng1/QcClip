@@ -62,6 +62,8 @@ use crate::platform::{
 
 pub use crate::event::{Event, MouseButton, Point};
 pub use crate::key::{Key, KeyCode};
+#[cfg(target_os = "windows")]
+pub use crate::platform::windows::{AltMenuGuard, key_to_code};
 pub use crate::subscription::SubscriptionHandle;
 
 #[cfg(feature = "serialize")]

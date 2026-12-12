@@ -552,6 +552,64 @@ mod windows_input {
         }
     }
 
+    pub(crate) fn update_alt_menu_guard(
+        guard: &mut Option<raw_input::AltMenuGuard>,
+        hotkey: global_hotkey::hotkey::HotKey,
+        registered: bool,
+    ) {
+        use global_hotkey::hotkey::{Code, Modifiers};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_E, VK_MEDIA_NEXT_TRACK,
+            VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_PAUSE, VK_PLAY,
+            VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+        };
+
+        if !hotkey.mods.contains(Modifiers::ALT) {
+            return;
+        }
+        // 与 global-hotkey 的 Windows 注册键码一致，普通按键复用 raw-input 的映射。
+        let vk = match hotkey.key {
+            Code::AudioVolumeDown => VK_VOLUME_DOWN.0.into(),
+            Code::AudioVolumeUp => VK_VOLUME_UP.0.into(),
+            Code::AudioVolumeMute => VK_VOLUME_MUTE.0.into(),
+            Code::MediaPlay => VK_PLAY.0.into(),
+            Code::MediaPlayPause => VK_MEDIA_PLAY_PAUSE.0.into(),
+            Code::MediaPause => VK_PAUSE.0.into(),
+            Code::MediaStop => VK_MEDIA_STOP.0.into(),
+            Code::MediaTrackNext => VK_MEDIA_NEXT_TRACK.0.into(),
+            Code::MediaTrackPrevious => VK_MEDIA_PREV_TRACK.0.into(),
+            Code::NumpadEqual => VK_E.0.into(),
+            key => {
+                let Some(vk) = raw_input_key(key).and_then(raw_input::key_to_code) else {
+                    tracing::warn!("无法获取 Alt 快捷键的虚拟键码：{key:?}");
+                    return;
+                };
+                vk
+            }
+        };
+        let mut modifiers = MOD_ALT;
+        if hotkey.mods.contains(Modifiers::CONTROL) {
+            modifiers |= MOD_CONTROL;
+        }
+        if hotkey.mods.contains(Modifiers::SHIFT) {
+            modifiers |= MOD_SHIFT;
+        }
+        if hotkey.mods.intersects(Modifiers::SUPER | Modifiers::META) {
+            modifiers |= MOD_WIN;
+        }
+        if registered && guard.is_none() {
+            *guard = raw_input::AltMenuGuard::install()
+                .inspect_err(|error| tracing::warn!("安装快捷键 Alt 菜单保护失败：{error}"))
+                .ok();
+        }
+        if let Some(active) = guard {
+            active.set_hotkey(vk, modifiers, registered);
+            if !registered && active.is_empty() {
+                *guard = None;
+            }
+        }
+    }
+
     pub(crate) fn set_trigger_key_code(code: global_hotkey::hotkey::Code) {
         *lock_trigger_key() = raw_input_key(code).map(|key| TriggerKey { key });
     }
@@ -701,7 +759,7 @@ mod windows_input {
                     modifier.release_generation,
                     physical_state.releases[modifier.key as usize],
                 ) {
-                    Simulate::keyboard(modifier.key, true);
+                    Simulate::restore_modifier(modifier.key);
                 }
             }
         }
@@ -1013,4 +1071,5 @@ pub(crate) use windows_input::{
     clear_trigger_key, modifier_is_physically_pressed, set_pointer_change_notifier,
     set_trigger_key_code, simulate_ctrl_insert, simulate_ctrl_v, simulate_shift_insert,
     trigger_key_is_physically_pressed, trigger_shortcut_is_physically_pressed,
+    update_alt_menu_guard,
 };

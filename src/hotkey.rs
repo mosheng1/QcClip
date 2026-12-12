@@ -37,6 +37,8 @@ pub(crate) struct HotkeyRuntime {
     middle_mouse: middle_mouse::MiddleMouseRuntime,
     manager: Option<GlobalHotKeyManager>,
     main_hotkey: Option<HotKey>,
+    #[cfg(target_os = "windows")]
+    alt_menu_guard: Option<raw_input::AltMenuGuard>,
     settings_hotkey: Option<HotKey>,
     clipboard_monitor_hotkey: Option<HotKey>,
     formatted_paste_hotkey: Option<HotKey>,
@@ -205,6 +207,8 @@ impl HotkeyRuntime {
             ),
             manager,
             main_hotkey: None,
+            #[cfg(target_os = "windows")]
+            alt_menu_guard: None,
             settings_hotkey: None,
             clipboard_monitor_hotkey: None,
             formatted_paste_hotkey: None,
@@ -550,13 +554,7 @@ impl HotkeyRuntime {
                 return Err("全局快捷键管理器不可用".to_owned());
             }
             self.remove_active_command(current.id());
-            let Some(manager) = self.manager.as_ref() else {
-                self.status = RegistrationStatus::Failed;
-                return Err("全局快捷键管理器不可用".to_owned());
-            };
-            manager
-                .unregister(current)
-                .map_err(|error| format!("注销原快捷键失败：{error}"))?;
+            self.unregister(current)?;
             self.main_hotkey = None;
         }
 
@@ -577,7 +575,7 @@ impl HotkeyRuntime {
             .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
 
         self.main_hotkey = Some(next);
-        self.set_active_command(next.id(), Some(HotkeyCommand::ToggleMainWindow));
+        self.set_active_command(next, HotkeyCommand::ToggleMainWindow);
         self.status = RegistrationStatus::Registered;
         Ok(())
     }
@@ -622,7 +620,7 @@ impl HotkeyRuntime {
             .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
 
         self.settings_hotkey = Some(next);
-        self.set_active_command(next.id(), Some(HotkeyCommand::OpenSettings));
+        self.set_active_command(next, HotkeyCommand::OpenSettings);
         self.settings_status = RegistrationStatus::Registered;
         Ok(())
     }
@@ -667,7 +665,7 @@ impl HotkeyRuntime {
             .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
 
         self.clipboard_monitor_hotkey = Some(next);
-        self.set_active_command(next.id(), Some(HotkeyCommand::ToggleClipboardMonitor));
+        self.set_active_command(next, HotkeyCommand::ToggleClipboardMonitor);
         self.clipboard_monitor_status = RegistrationStatus::Registered;
         Ok(())
     }
@@ -712,7 +710,7 @@ impl HotkeyRuntime {
             .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
 
         self.formatted_paste_hotkey = Some(next);
-        self.set_active_command(next.id(), Some(HotkeyCommand::ToggleFormattedPaste));
+        self.set_active_command(next, HotkeyCommand::ToggleFormattedPaste);
         self.formatted_paste_status = RegistrationStatus::Registered;
         Ok(())
     }
@@ -757,7 +755,7 @@ impl HotkeyRuntime {
             .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
 
         self.upload_latest_hotkey = Some(next);
-        self.set_active_command(next.id(), Some(HotkeyCommand::UploadLatest));
+        self.set_active_command(next, HotkeyCommand::UploadLatest);
         self.upload_latest_status = RegistrationStatus::Registered;
         Ok(())
     }
@@ -802,7 +800,7 @@ impl HotkeyRuntime {
             .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
 
         self.pull_latest_hotkey = Some(next);
-        self.set_active_command(next.id(), Some(HotkeyCommand::PullLatest));
+        self.set_active_command(next, HotkeyCommand::PullLatest);
         self.pull_latest_status = RegistrationStatus::Registered;
         Ok(())
     }
@@ -847,7 +845,7 @@ impl HotkeyRuntime {
             .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
 
         self.plain_text_paste_hotkey = Some(next);
-        self.set_active_command(next.id(), Some(HotkeyCommand::PlainTextPaste));
+        self.set_active_command(next, HotkeyCommand::PlainTextPaste);
         self.plain_text_paste_status = RegistrationStatus::Registered;
         Ok(())
     }
@@ -892,7 +890,7 @@ impl HotkeyRuntime {
             .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
 
         self.quick_paste_hotkey = Some(next);
-        self.set_active_command(next.id(), Some(HotkeyCommand::QuickPaste));
+        self.set_active_command(next, HotkeyCommand::QuickPaste);
         self.quick_paste_status = RegistrationStatus::Registered;
         Ok(())
     }
@@ -926,7 +924,7 @@ impl HotkeyRuntime {
                 .register(next)
                 .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
             current = Some(next);
-            self.set_active_command(next.id(), Some(HotkeyCommand::AddFavorite));
+            self.set_active_command(next, HotkeyCommand::AddFavorite);
             Ok(())
         })();
         self.add_favorite_hotkey = current;
@@ -994,10 +992,7 @@ impl HotkeyRuntime {
             }
             match self.manager.as_ref().unwrap().register(hotkey) {
                 Ok(()) => {
-                    self.set_active_command(
-                        hotkey.id(),
-                        Some(HotkeyCommand::QuickPasteIndex(index)),
-                    );
+                    self.set_active_command(hotkey, HotkeyCommand::QuickPasteIndex(index));
                     self.quick_paste_index_hotkeys.insert(hotkey.id(), hotkey);
                 }
                 Err(error) => {
@@ -1055,10 +1050,7 @@ impl HotkeyRuntime {
                     });
                     continue;
                 }
-                self.set_active_command(
-                    hotkey.id(),
-                    Some(HotkeyCommand::QuickPasteNavigation(navigation)),
-                );
+                self.set_active_command(hotkey, HotkeyCommand::QuickPasteNavigation(navigation));
             }
             self.quick_paste_navigation_hotkeys.insert(
                 hotkey.id(),
@@ -1153,7 +1145,7 @@ impl HotkeyRuntime {
                     }
                 }
             } else {
-                self.set_active_command(current.id(), Some(HotkeyCommand::Session(id)));
+                self.set_active_command(current, HotkeyCommand::Session(id));
             }
         }
 
@@ -1182,7 +1174,7 @@ impl HotkeyRuntime {
                 Ok(()) => {
                     self.session_hotkeys.insert(id, next);
                     self.failed_session_hotkeys.remove(&id);
-                    self.set_active_command(next.id(), Some(HotkeyCommand::Session(id)));
+                    self.set_active_command(next, HotkeyCommand::Session(id));
                 }
                 Err(error) => {
                     let error = format!("系统拒绝注册快捷键 {}：{error}", next);
@@ -1199,13 +1191,16 @@ impl HotkeyRuntime {
         }
     }
 
-    fn unregister(&self, hotkey: HotKey) -> Result<(), String> {
+    fn unregister(&mut self, hotkey: HotKey) -> Result<(), String> {
         let Some(manager) = self.manager.as_ref() else {
             return Err("全局快捷键管理器不可用".to_owned());
         };
         manager
             .unregister(hotkey)
-            .map_err(|error| format!("注销快捷键失败：{error}"))
+            .map_err(|error| format!("注销快捷键失败：{error}"))?;
+        #[cfg(target_os = "windows")]
+        crate::platform::input::update_alt_menu_guard(&mut self.alt_menu_guard, hotkey, false);
+        Ok(())
     }
 
     fn unregister_all(&mut self) -> Result<(), String> {
@@ -1422,35 +1417,38 @@ impl HotkeyRuntime {
             .unwrap_or(true)
     }
 
-    fn set_active_command(&mut self, id: u32, command: Option<HotkeyCommand>) {
+    fn set_active_command(&mut self, hotkey: HotKey, command: HotkeyCommand) {
+        let id = hotkey.id();
         match self.active_commands.write() {
-            Ok(mut commands) => match command {
-                Some(command) => {
-                    if commands
-                        .get(&id)
-                        .is_some_and(|active| active.command == command)
-                    {
-                        return;
-                    }
-                    self.next_generation = self.next_generation.wrapping_add(1);
-                    commands.insert(
-                        id,
-                        ActiveHotkey {
-                            command,
-                            generation: self.next_generation,
-                        },
-                    );
+            Ok(mut commands) => {
+                if commands
+                    .get(&id)
+                    .is_some_and(|active| active.command == command)
+                {
+                    return;
                 }
-                None => {
-                    commands.remove(&id);
-                }
-            },
+                self.next_generation = self.next_generation.wrapping_add(1);
+                commands.insert(
+                    id,
+                    ActiveHotkey {
+                        command,
+                        generation: self.next_generation,
+                    },
+                );
+            }
             Err(_) => tracing::error!("更新快捷键分发状态失败：状态锁状态异常"),
         }
+        #[cfg(target_os = "windows")]
+        crate::platform::input::update_alt_menu_guard(&mut self.alt_menu_guard, hotkey, true);
     }
 
     fn remove_active_command(&mut self, id: u32) {
-        self.set_active_command(id, None);
+        match self.active_commands.write() {
+            Ok(mut commands) => {
+                commands.remove(&id);
+            }
+            Err(_) => tracing::error!("更新快捷键分发状态失败：状态锁状态异常"),
+        }
         self.pressed_session_hotkeys.remove(&id);
         self.pressed_quick_paste_navigation.remove(&id);
         if self
@@ -2925,6 +2923,8 @@ mod tests {
             middle_mouse: middle_mouse::runtime_without_subscription(),
             manager,
             main_hotkey: None,
+            #[cfg(target_os = "windows")]
+            alt_menu_guard: None,
             settings_hotkey: None,
             clipboard_monitor_hotkey: None,
             formatted_paste_hotkey: None,
@@ -3159,6 +3159,32 @@ mod tests {
             .expect("清空未注册的快捷键不需要系统管理器");
         assert_eq!(runtime.add_favorite_status, RegistrationStatus::Disabled);
         assert_eq!(runtime.add_favorite_hotkey, None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn alt_menu_guard_is_shared_by_active_hotkeys() {
+        let mut runtime = runtime_for_test(Some(GlobalHotKeyManager::new().unwrap()));
+        let binding = ShortcutBinding {
+            alt: true,
+            control: false,
+            ..ctrl_binding("F20")
+        };
+        runtime.apply_plain_text_paste(Some(&binding)).unwrap();
+        assert!(runtime.alt_menu_guard.is_some());
+        runtime
+            .apply_main(Some(&ShortcutBinding {
+                shift: true,
+                ..binding.clone()
+            }))
+            .unwrap();
+        runtime.apply_plain_text_paste(None).unwrap();
+        assert!(runtime.alt_menu_guard.is_some());
+        runtime.apply_main(Some(&ctrl_binding("F20"))).unwrap();
+        assert!(runtime.alt_menu_guard.is_none());
+        runtime.apply_plain_text_paste(Some(&binding)).unwrap();
+        runtime.suspend().unwrap();
+        assert!(runtime.alt_menu_guard.is_none());
     }
 
     #[cfg(target_os = "windows")]
