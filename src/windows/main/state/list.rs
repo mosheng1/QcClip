@@ -1490,6 +1490,17 @@ impl MainWindow {
                         newly_loaded.push(history_id);
                     }
                 }
+                // 在分页刷新前更新布局，避免新条目沿用占位行高直到下一次交互。
+                if self
+                    .list_layout_cache
+                    .as_ref()
+                    .is_some_and(|cache| !cache.key.horizontal)
+                    && newly_loaded
+                        .iter()
+                        .any(|id| !self.adaptive_item_heights.contains_key(id))
+                {
+                    self.invalidate_list_layout_cache();
+                }
                 if animate_loaded {
                     self.mark_list_items_loaded(newly_loaded);
                 } else {
