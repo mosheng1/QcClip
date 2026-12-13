@@ -435,20 +435,6 @@ impl MainWindow {
         self.list_drag_source_id == Some(history_id)
     }
 
-    pub(crate) fn finish_list_drag_preview(&mut self, cx: &mut Context<Self>) {
-        let entity = cx.entity().clone();
-        cx.defer(move |cx| {
-            let _ = entity.update(cx, |this, cx| {
-                if this.list_reorder_commit_pending {
-                    return;
-                }
-                if this.cancel_reorder_preview() {
-                    cx.notify();
-                }
-            });
-        });
-    }
-
     pub(crate) fn begin_reorder_drag(&mut self, source_id: HistoryItemId) {
         if !self.can_reorder_items() {
             return;
@@ -478,9 +464,6 @@ impl MainWindow {
             return false;
         }
 
-        if self.list_hovered_item_id == Some(target.target_id) {
-            return false;
-        }
         let Some(source_is_pinned) = self
             .loaded_items
             .get(&target.source_id)
@@ -575,7 +558,6 @@ impl MainWindow {
             self.list_reorder_animation = None;
         }
 
-        self.list_hovered_item_id = Some(target.target_id);
         self.list_drop_target = Some(target);
         true
     }
@@ -629,6 +611,9 @@ impl MainWindow {
     }
 
     pub(crate) fn commit_reorder_preview(&mut self, cx: &mut Context<Self>) {
+        if self.list_reorder_commit_pending {
+            return;
+        }
         let Some(drop_target) = self.list_drop_target else {
             if self.cancel_reorder_preview() {
                 cx.notify();

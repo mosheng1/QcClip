@@ -5,6 +5,8 @@ use crate::{
 };
 use gpui::BorrowAppContext as _;
 
+mod pinned_drag;
+
 struct Fixture {
     directory: tempfile::TempDir,
     main: Entity<MainWindow>,
