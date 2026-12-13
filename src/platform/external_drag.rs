@@ -2,10 +2,7 @@ use std::{
     collections::HashSet,
     mem::ManuallyDrop,
     ptr,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -29,11 +26,11 @@ use windows::{
             SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         },
     },
-    core::{BOOL, Error, PCWSTR, Ref, Result as WindowsResult, implement},
+    core::{BOOL, ComObject, Error, PCWSTR, Ref, Result as WindowsResult, implement},
 };
 
 use crate::platform::clipboard::ClipboardPayload;
-use crate::platform::drag_preview::{DragPreviewService, NativeDragPreviewTarget};
+use crate::platform::drag_preview::{DragEnd, DragPreviewService, NativeDragPreviewTarget};
 use crate::platform::image_temp_file::{ImageTempFile, create_image_temp_file, hdrop_bytes};
 use crate::platform::input::pointer_snapshot;
 use crate::platform::window::{PhysicalClientBounds, physical_client_bounds};
@@ -50,6 +47,7 @@ static OLE_INITIALIZED: OnceLock<Result<(), String>> = OnceLock::new();
 #[derive(Default)]
 pub(crate) struct ExternalDragService {
     session: Option<ExternalDragSession>,
+    ole_active: bool,
     retained_image_files: Vec<RetainedImageFile>,
 }
 
@@ -74,6 +72,12 @@ pub(crate) struct ExternalDragCompletion {
 }
 
 impl ExternalDragService {
+    /// 原生拖放会同步派发鼠标消息，期间只由 OLE 决定拖动何时结束。
+    pub(crate) fn ole_active(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|service| service.ole_active)
+    }
+
     pub(crate) fn install(cx: &mut App) {
         cx.set_global(Self::default());
         cx.on_window_closed(|cx, window_id| {
@@ -157,16 +161,17 @@ impl ExternalDragService {
                 return None;
             }
         };
-        let x = pointer.position.x as i32;
-        let y = pointer.position.y as i32;
-        if x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom {
+        if bounds.contains(pointer.position) {
             return None;
         }
 
-        let session = cx.update_global::<Self, _>(|service, _| service.session.take());
-        session.map(|session| ExternalDragRequest {
-            session,
-            source_bounds: bounds,
+        cx.update_global::<Self, _>(|service, _| {
+            let session = service.session.take()?;
+            service.ole_active = true;
+            Some(ExternalDragRequest {
+                session,
+                source_bounds: bounds,
+            })
         })
     }
 
@@ -184,6 +189,7 @@ impl ExternalDragService {
     }
 
     pub(crate) fn finish(completion: ExternalDragCompletion, cx: &mut App) {
+        cx.update_global::<Self, _>(|service, _| service.ole_active = false);
         let ExternalDragCompletion { session, result } = completion;
         match result {
             Ok(DragDropResult {
@@ -194,7 +200,7 @@ impl ExternalDragService {
                 DragPreviewService::refresh(cx);
             }
             Ok(DragDropResult {
-                outcome: DragDropOutcome::Finished,
+                outcome: DragDropOutcome::Finished(end),
                 image_temp_file,
             }) => {
                 let expires_at = Instant::now() + IMAGE_TEMP_FILE_RETENTION;
@@ -209,11 +215,11 @@ impl ExternalDragService {
                             }),
                     );
                 });
-                DragPreviewService::finish(cx);
+                DragPreviewService::finish(end, cx);
             }
             Err(error) => {
                 tracing::error!("外部拖拽失败：{error}");
-                DragPreviewService::finish(cx);
+                DragPreviewService::finish(DragEnd::Cancelled, cx);
             }
         }
     }
@@ -229,9 +235,9 @@ struct DragFormat {
     bytes: Vec<u8>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum DragDropOutcome {
-    Finished,
+    Finished(DragEnd),
     ReenteredSourceWindow,
 }
 
@@ -258,35 +264,21 @@ fn start_drag(
     }
 
     let data_object: IDataObject = DataObject { formats }.into();
-    let reentered_source_window = Arc::new(AtomicBool::new(false));
-    let drop_source: IDropSource = DropSource {
+    let source = ComObject::new(DropSource {
         preview_target,
         source_bounds,
-        reentered_source_window: reentered_source_window.clone(),
-    }
-    .into();
+        outcome: OnceLock::new(),
+    });
+    let drop_source = source.to_interface::<IDropSource>();
     let mut effect = DROPEFFECT::default();
 
     // SAFETY: OLE 已在当前 UI 线程初始化；data_object 和 drop_source 在 DoDragDrop 返回前保持有效。
     let result = unsafe { DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect) };
 
-    if result == DRAGDROP_S_DROP || result == DRAGDROP_S_CANCEL {
-        let outcome = if reentered_source_window.load(Ordering::Acquire) {
-            DragDropOutcome::ReenteredSourceWindow
-        } else {
-            DragDropOutcome::Finished
-        };
-        Ok(DragDropResult {
-            image_temp_file: if outcome == DragDropOutcome::Finished {
-                image_temp_file
-            } else {
-                None
-            },
-            outcome,
-        })
-    } else {
-        Err(format!("外部拖拽未完成：{result:?}"))
-    }
+    Ok(DragDropResult {
+        outcome: source.get().finish(result)?,
+        image_temp_file,
+    })
 }
 
 fn initialize_ole() -> Result<(), String> {
@@ -351,6 +343,9 @@ fn format_id(payload: &ClipboardPayload) -> Result<u16, String> {
         "CF_TEXT" => CF_TEXT.0 as u32,
         "CF_DIB" => CF_DIB.0 as u32,
         "CF_UNICODETEXT" => CF_UNICODETEXT.0 as u32,
+        key if crate::domain::capture::is_custom_text_format(&payload.format_namespace, key) => {
+            CF_UNICODETEXT.0 as u32
+        }
         "CF_HDROP" => CF_HDROP.0 as u32,
         "CF_DIBV5" => CF_DIBV5.0 as u32,
         key if key.starts_with("registered:") => {
@@ -388,7 +383,7 @@ fn format_id(payload: &ClipboardPayload) -> Result<u16, String> {
 struct DropSource {
     preview_target: Option<NativeDragPreviewTarget>,
     source_bounds: PhysicalClientBounds,
-    reentered_source_window: Arc<AtomicBool>,
+    outcome: OnceLock<DragDropOutcome>,
 }
 
 #[allow(non_snake_case)]
@@ -398,44 +393,64 @@ impl IDropSource_Impl for DropSource_Impl {
         escape_pressed: BOOL,
         key_state: MODIFIERKEYS_FLAGS,
     ) -> windows::core::HRESULT {
-        if escape_pressed.as_bool() {
-            DRAGDROP_S_CANCEL
-        } else if (key_state & MK_LBUTTON) == MODIFIERKEYS_FLAGS(0) {
-            DRAGDROP_S_DROP
-        } else if pointer_is_inside(self.source_bounds) {
-            self.reentered_source_window.store(true, Ordering::Release);
-            DRAGDROP_S_CANCEL
-        } else {
-            self.follow_preview();
-            S_OK
-        }
+        self.query(
+            escape_pressed.as_bool(),
+            key_state,
+            pointer_snapshot().map(|p| p.position),
+        )
     }
 
     fn GiveFeedback(&self, _effect: DROPEFFECT) -> windows::core::HRESULT {
-        self.follow_preview();
+        self.follow_preview(pointer_snapshot().map(|p| p.position));
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
 
-impl DropSource_Impl {
-    fn follow_preview(&self) {
-        let Some(target) = self.preview_target else {
-            return;
+impl DropSource {
+    fn query(
+        &self,
+        escape: bool,
+        keys: MODIFIERKEYS_FLAGS,
+        position: Option<gpui::Point<f32>>,
+    ) -> windows::core::HRESULT {
+        let (outcome, action) = if escape {
+            (
+                DragDropOutcome::Finished(DragEnd::Cancelled),
+                DRAGDROP_S_CANCEL,
+            )
+        } else if (keys & MK_LBUTTON) == MODIFIERKEYS_FLAGS(0) {
+            // 在目标应用处理 Drop 之前锁定松手位置。
+            (
+                DragDropOutcome::Finished(DragEnd::Released(position)),
+                DRAGDROP_S_DROP,
+            )
+        } else if position.is_some_and(|p| self.source_bounds.contains(p)) {
+            (DragDropOutcome::ReenteredSourceWindow, DRAGDROP_S_CANCEL)
+        } else {
+            self.follow_preview(position);
+            return S_OK;
         };
-        let Some(pointer) = pointer_snapshot() else {
-            return;
-        };
-        move_native_preview(target, pointer.position);
+        let _ = self.outcome.set(outcome);
+        action
     }
-}
 
-fn pointer_is_inside(bounds: PhysicalClientBounds) -> bool {
-    let Some(pointer) = pointer_snapshot() else {
-        return false;
-    };
-    let x = pointer.position.x as i32;
-    let y = pointer.position.y as i32;
-    x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom
+    fn finish(&self, result: windows::core::HRESULT) -> Result<DragDropOutcome, String> {
+        // 桌面拒收、按 Esc、按住鼠标回窗均可返回 CANCEL，必须以拖动源的记录为准。
+        if result != DRAGDROP_S_DROP && result != DRAGDROP_S_CANCEL {
+            return Err(format!("外部拖拽未完成：{result:?}"));
+        }
+        Ok(self
+            .outcome
+            .get()
+            .copied()
+            .unwrap_or(DragDropOutcome::Finished(DragEnd::Cancelled)))
+    }
+
+    fn follow_preview(&self, position: Option<gpui::Point<f32>>) {
+        if let (Some(target), Some(position)) = (self.preview_target, position) {
+            move_native_preview(target, position);
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -686,6 +701,73 @@ mod tests {
             bytes: vec![0, 0],
         };
         assert_eq!(format_id(&payload).expect("格式 ID 应有效"), 13);
+    }
+
+    #[test]
+    fn manual_text_can_be_dragged_without_a_native_format_id() {
+        let mut payload = ClipboardPayload {
+            format_kind: "text".to_owned(),
+            format_namespace: "qcclip".to_owned(),
+            format_key: "custom-text".to_owned(),
+            format_name: "自定义文本".to_owned(),
+            native_format_id: None,
+            bytes: vec![b'1', 0, 0, 0],
+        };
+        let formats = build_formats(std::slice::from_ref(&payload), None).unwrap();
+        assert_eq!(formats.len(), 1);
+        assert_eq!(formats[0].format_id, CF_UNICODETEXT.0);
+        assert_eq!(formats[0].bytes, payload.bytes);
+
+        payload.format_namespace = "other".to_owned();
+        assert!(format_id(&payload).is_err());
+    }
+
+    #[test]
+    fn release_over_a_rejecting_target_is_distinct_from_escape_and_reentry() {
+        let source = || DropSource {
+            preview_target: None,
+            source_bounds: PhysicalClientBounds {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 100,
+            },
+            outcome: OnceLock::new(),
+        };
+        let outside = Some(gpui::point(200., 80.));
+        let drag = source();
+        assert_eq!(drag.query(false, MK_LBUTTON, outside), S_OK);
+        assert_eq!(
+            drag.query(false, MODIFIERKEYS_FLAGS(0), outside),
+            DRAGDROP_S_DROP
+        );
+        for result in [DRAGDROP_S_DROP, DRAGDROP_S_CANCEL] {
+            assert_eq!(
+                drag.finish(result).unwrap(),
+                DragDropOutcome::Finished(DragEnd::Released(outside))
+            );
+        }
+        assert!(drag.finish(E_FAIL).is_err());
+
+        let drag = source();
+        assert_eq!(
+            drag.query(true, MODIFIERKEYS_FLAGS(0), outside),
+            DRAGDROP_S_CANCEL
+        );
+        assert_eq!(
+            drag.finish(DRAGDROP_S_CANCEL).unwrap(),
+            DragDropOutcome::Finished(DragEnd::Cancelled)
+        );
+
+        let drag = source();
+        assert_eq!(
+            drag.query(false, MK_LBUTTON, Some(gpui::point(30., 40.))),
+            DRAGDROP_S_CANCEL
+        );
+        assert_eq!(
+            drag.finish(DRAGDROP_S_CANCEL).unwrap(),
+            DragDropOutcome::ReenteredSourceWindow
+        );
     }
 
     #[test]
