@@ -41,7 +41,7 @@ pub(super) fn render(
     titlebar_size: Rems,
 ) -> Option<Div> {
     let config = SyncService::get(cx).ok()?.config();
-    if !config.dav.enabled {
+    if !config.enabled || !config.dav.enabled {
         return None;
     }
     let theme = cx.theme().colors;
@@ -62,11 +62,9 @@ pub(super) fn render(
         (Action::Upload, "cloud-upload", main.dav_upload_busy),
         (Action::Pull, "cloud-download", main.dav_pull_busy),
     ] {
-        let enabled = config.enabled && !busy;
+        let enabled = !busy;
         let label = t.translate(action.label());
-        let tooltip = if !config.enabled {
-            format!("{label} · {}", t.translate("sync.enable_first"))
-        } else if busy {
+        let tooltip = if busy {
             format!("{label} · {}", t.translate("sync.working"))
         } else {
             label.clone()
