@@ -14,7 +14,7 @@ use gpui_component::{
 
 use super::super::{
     SettingsWindowView,
-    components::{setting_row, settings_dropdown, settings_page_header},
+    components::{clickable_setting_row, setting_row, settings_dropdown, settings_page_header},
 };
 use crate::{
     i18n,
@@ -64,7 +64,15 @@ pub(in crate::windows::settings) struct SyncForm {
     panel: Option<SyncPanel>,
     dav_return_remote: bool,
     local_pin: Entity<InputState>,
+    editing_name: bool,
+    expanded: bool,
+    enter_code: bool,
+    added_remotely: bool,
+    focus_pin: bool,
+    pin_error: Option<String>,
+    _pin_subscription: Subscription,
     busy: bool,
+
     _url_subscription: Subscription,
 }
 
@@ -86,6 +94,27 @@ impl SyncForm {
                 )
                 .placeholder(t.translate("sync.password_placeholder"))
         });
+        let local_pin = cx.new(|cx| InputState::new(window, cx).placeholder("000000"));
+        let pin_subscription =
+            cx.subscribe(
+                &local_pin,
+                |view, input, event: &InputEvent, cx| match event {
+                    InputEvent::Change => {
+                        view.sync_form.pin_error = None;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. }
+                        if !view.sync_form.busy
+                            && view.sync_form.panel == Some(SyncPanel::Nearby) =>
+                    {
+                        if let Some(pin) = pairing_pin(&input.read(cx).value()) {
+                            let view = cx.entity();
+                            cx.defer(move |cx| verify_pin(view, pin, cx));
+                        }
+                    }
+                    _ => {}
+                },
+            );
         let mut input = |value: String, placeholder: &str, cx: &mut Context<SettingsWindowView>| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -170,7 +199,14 @@ impl SyncForm {
             verification: None,
             panel: None,
             dav_return_remote: false,
-            local_pin: input(String::new(), "000000", cx),
+            editing_name: false,
+            expanded: false,
+            enter_code: false,
+            added_remotely: false,
+            focus_pin: false,
+            pin_error: None,
+            local_pin,
+            _pin_subscription: pin_subscription,
             busy: false,
             _url_subscription: url_subscription,
         }
@@ -243,6 +279,22 @@ enum SyncAction {
     LocalCancelled,
 }
 
+fn pairing_pin(value: &str) -> Option<String> {
+    let pin = value.trim().replace(' ', "");
+    (pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())).then_some(pin)
+}
+
+fn verify_pin(view: Entity<SettingsWindowView>, pin: String, cx: &mut App) {
+    run_action(
+        view,
+        move |runtime| {
+            runtime.authenticate_local_pairing(&pin)?;
+            Ok(SyncAction::LocalVerified)
+        },
+        cx,
+    );
+}
+
 fn run_action(
     view: Entity<SettingsWindowView>,
     action: impl FnOnce(
@@ -264,6 +316,7 @@ fn run_action(
     };
     view.update(cx, |view, cx| {
         view.sync_form.busy = true;
+        view.sync_form.pin_error = None;
         cx.notify();
     });
     let task = cx.background_spawn(async move { action(runtime) });
@@ -304,6 +357,10 @@ fn run_action(
                         view.sync_form.verification = verification;
                         if hosting {
                             view.sync_form.invitation = None;
+                            view.sync_form.added_remotely = matches!(
+                                view.sync_form.panel,
+                                Some(SyncPanel::Remote | SyncPanel::Manual)
+                            );
                         }
                         cx.notify();
                     });
@@ -329,12 +386,32 @@ fn run_action(
                         "sync.pull_queued"
                     }
                 }
-                Ok(SyncAction::LocalRequested) => "sync.local_requested",
+                Ok(SyncAction::LocalRequested) => {
+                    view.update(cx, |view, cx| {
+                        view.sync_form.focus_pin = true;
+                        cx.notify();
+                    });
+                    "sync.local_requested"
+                }
                 Ok(SyncAction::LocalVerified) => "sync.local_verified",
                 Ok(SyncAction::LocalAccepted) => "sync.device_added",
                 Ok(SyncAction::LocalCancelled) => "sync.local_rejected",
                 Err(error) => {
-                    feedback(view, Err(error), cx);
+                    if view.read(cx).sync_form.panel == Some(SyncPanel::Nearby)
+                        && SyncService::snapshot(cx)
+                            .local_pairing
+                            .request
+                            .is_some_and(|r| {
+                                !r.incoming && !r.authenticated && !r.added && !r.rejected
+                            })
+                    {
+                        view.update(cx, |view, cx| {
+                            view.sync_form.pin_error = Some(error.to_string());
+                            cx.notify();
+                        });
+                    } else {
+                        feedback(view, Err(error), cx);
+                    }
                     return;
                 }
             };
@@ -380,7 +457,7 @@ fn card(cx: &App) -> gpui::Div {
         .w_full()
         .min_w_0()
         .flex_shrink_0()
-        .rounded(px(10.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
@@ -439,16 +516,7 @@ impl SettingsWindowView {
                 )
                 .into_any_element();
         };
-        let online = config
-            .peers
-            .iter()
-            .filter(|p| {
-                snapshot
-                    .statuses
-                    .get(&p.profile.id)
-                    .is_some_and(|s| s.channel(config, p) == Some("LAN"))
-            })
-            .count();
+        let empty = config.peers.is_empty();
         let enabled = config.enabled;
         let header = settings_page_header(
             theme,
@@ -457,76 +525,20 @@ impl SettingsWindowView {
             Switch::new("sync-enabled").checked(enabled).on_click({
                 let view = view.clone();
                 move |checked, _, cx| {
-                    feedback(
-                        view.clone(),
-                        SyncService::get(cx).and_then(|r| {
-                            r.change(
-                                |c| {
-                                    c.enabled = *checked;
-                                    Ok(())
-                                },
-                                true,
-                            )
-                        }),
-                        cx,
-                    );
+                    feedback(view.clone(), set_sync_enabled(*checked, cx), cx);
                 }
             }),
         );
-        let status =
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap_3()
-                .p_4()
-                .rounded(px(10.0))
-                .bg(if enabled {
-                    theme.primary.opacity(0.08)
-                } else {
-                    theme.muted.opacity(0.3)
-                })
-                .child(crate::ui::icon::icon(
-                    "shield-check",
-                    24.0,
-                    if enabled {
-                        theme.primary
-                    } else {
-                        theme.muted_foreground
-                    },
-                ))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
-                            t.translate(if enabled {
-                                "sync.active"
-                            } else {
-                                "sync.paused"
-                            }),
-                        ))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(t.translate("sync.online_only")),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{online} / {} {}",
-                            config.peers.len(),
-                            t.translate("sync.online_count")
-                        )),
-                );
-
         let local = &snapshot.local_pairing;
-        let adding =
-            local.active || self.sync_form.invitation.is_some() || self.sync_form.pending.is_some();
+        let waiting_remote = self
+            .sync_form
+            .verification
+            .as_ref()
+            .is_some_and(|(id, _)| config.peers.iter().any(|peer| &peer.profile.id == id));
+        let adding = waiting_remote
+            || (local.active && !local.request.as_ref().is_some_and(|r| r.added))
+            || self.sync_form.invitation.is_some()
+            || self.sync_form.pending.is_some();
         let add_help = local
             .request
             .as_ref()
@@ -538,7 +550,15 @@ impl SettingsWindowView {
                     t.translate("sync.pairing_in_progress")
                 )
             })
-            .unwrap_or_else(|| t.translate("sync.add_overview_help"));
+            .unwrap_or_else(|| {
+                t.translate(if waiting_remote {
+                    "sync.waiting_confirmation"
+                } else if adding {
+                    "sync.pairing_in_progress"
+                } else {
+                    "sync.add_overview_help"
+                })
+            });
         let channels = format!(
             "{} · {}",
             t.translate(if config.lan_enabled {
@@ -552,66 +572,147 @@ impl SettingsWindowView {
                 "sync.dav_off"
             })
         );
-        let actions = card(cx)
-            .child(setting_row(
-                theme,
-                t.translate("sync.add_device"),
-                Some(add_help.into()),
-                Button::new("sync-add-device")
-                    .small()
-                    .primary()
-                    .label(t.translate(if adding {
-                        "sync.continue_adding"
+        let add = Button::new("sync-add-device")
+            .small()
+            .primary()
+            .label(t.translate(if adding {
+                "sync.continue_adding"
+            } else {
+                "sync.add_device"
+            }))
+            .on_click({
+                let view = view.clone();
+                move |_, window, cx| {
+                    let local_pending = SyncService::snapshot(cx)
+                        .local_pairing
+                        .request
+                        .is_some_and(|request| !request.added && !request.rejected);
+                    let form = &view.read(cx).sync_form;
+                    let panel = if local_pending {
+                        SyncPanel::Nearby
+                    } else if form.pending.as_ref().is_some_and(|p| !p.remote()) {
+                        SyncPanel::Manual
+                    } else if waiting_remote || form.invitation.is_some() || form.pending.is_some()
+                    {
+                        SyncPanel::Remote
                     } else {
-                        "sync.add_device"
-                    }))
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            let local_pending = SyncService::snapshot(cx)
-                                .local_pairing
-                                .request
-                                .is_some_and(|request| !request.added && !request.rejected);
-                            let form = &view.read(cx).sync_form;
-                            let panel = if local_pending {
-                                SyncPanel::Nearby
-                            } else if form.pending.as_ref().is_some_and(|p| !p.remote()) {
-                                SyncPanel::Manual
-                            } else if form.invitation.is_some()
-                                || form.pending.is_some()
-                                || form.verification.is_some()
-                            {
-                                SyncPanel::Remote
-                            } else {
-                                SyncPanel::Nearby
-                            };
-                            open_sync_panel(view.clone(), panel, window, cx);
-                        }
-                    }),
-            ))
-            .child(setting_row(
+                        SyncPanel::Nearby
+                    };
+                    open_sync_panel(view.clone(), panel, window, cx);
+                }
+            });
+        let devices =
+            if empty {
+                card(cx)
+                    .items_center()
+                    .py_6()
+                    .px_4()
+                    .gap_3()
+                    .child(crate::ui::icon::icon("devices", 36., theme.primary))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t.translate("sync.no_devices")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_center()
+                            .text_color(theme.muted_foreground)
+                            .child(add_help.clone()),
+                    )
+                    .child(add)
+                    .when(!adding, |v| {
+                        v.child(
+                            Button::new("sync-direct-remote")
+                                .small()
+                                .ghost()
+                                .label(t.translate("sync.remote_add"))
+                                .on_click({
+                                    let view = view.clone();
+                                    move |_, window, cx| {
+                                        open_sync_panel(view.clone(), SyncPanel::Remote, window, cx)
+                                    }
+                                }),
+                        )
+                    })
+            } else {
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
+                                format!("{}  {}", t.translate("sync.devices"), config.peers.len()),
+                            ))
+                            .child(add),
+                    )
+                    .when(adding, |v| {
+                        v.child(div().text_xs().text_color(theme.primary).child(add_help))
+                    })
+                    .child(self.render_sync_devices(config, &snapshot, cx))
+            };
+        let preferences = card(cx)
+            .when(!empty, |card| {
+                card.child(setting_row(
+                    theme,
+                    t.translate("sync.copy_on_receive"),
+                    Some(t.translate("sync.copy_on_receive_help").into()),
+                    Switch::new("sync-copy-on-receive")
+                        .checked(config.copy_on_receive)
+                        .on_click({
+                            let view = view.clone();
+                            move |checked, _, cx| {
+                                feedback(
+                                    view.clone(),
+                                    SyncService::get(cx).and_then(|runtime| {
+                                        runtime.change(
+                                            |config| {
+                                                config.copy_on_receive = *checked;
+                                                Ok(())
+                                            },
+                                            false,
+                                        )
+                                    }),
+                                    cx,
+                                );
+                            }
+                        }),
+                ))
+            })
+            .child(clickable_setting_row(
+                "sync-connection-settings",
                 theme,
                 t.translate("sync.channels"),
                 Some(channels.into()),
-                Button::new("sync-connection-settings")
-                    .small()
-                    .ghost()
-                    .label(t.translate("sync.configure_connections"))
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            open_sync_panel(view.clone(), SyncPanel::Lan, window, cx)
-                        }
-                    }),
+                {
+                    let view = view.clone();
+                    let panel = if config.dav.enabled && !config.lan_enabled {
+                        SyncPanel::WebDav
+                    } else {
+                        SyncPanel::Lan
+                    };
+                    move |_, window, cx| open_sync_panel(view.clone(), panel.clone(), window, cx)
+                },
             ))
-            .when(config.dav.enabled, |card| {
+            .when(!empty && config.dav.enabled, |card| {
                 card.child(setting_row(
                     theme,
-                    t.translate("sync.pull_now"),
-                    Some(t.translate("sync.pull_now_help").into()),
+                    t.translate("sync.webdav"),
+                    Some(
+                        t.translate(if !enabled {
+                            "sync.disabled"
+                        } else if config.dav.auto_pull {
+                            "sync.auto_fetching"
+                        } else {
+                            "sync.manual_pull_help"
+                        })
+                        .into(),
+                    ),
                     Button::new("sync-pull-now")
                         .small()
-                        .primary()
                         .disabled(!config.enabled || self.sync_form.busy)
                         .label(t.translate(if self.sync_form.busy {
                             "sync.working"
@@ -629,19 +730,6 @@ impl SettingsWindowView {
                             }
                         }),
                 ))
-            })
-            .when(config.dav.enabled, |card| {
-                card.child(
-                    div()
-                        .px_4()
-                        .pb_3()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t.translate_with_args(
-                            "sync.request_count",
-                            &[("count", snapshot.dav_requests.to_string())],
-                        )),
-                )
             });
         section
             .child(header)
@@ -651,7 +739,6 @@ impl SettingsWindowView {
                     .min_w_0()
                     .gap_4()
                     .p_4()
-                    .child(status)
                     .when(!snapshot.message.is_empty(), |v| {
                         v.child(
                             div()
@@ -660,52 +747,89 @@ impl SettingsWindowView {
                                 .child(snapshot.message.clone()),
                         )
                     })
-                    .child(self.render_sync_identity(cx))
-                    .child(actions)
-                    .child(
-                        card(cx).child(setting_row(
-                            theme,
-                            t.translate("sync.copy_on_receive"),
-                            Some(t.translate("sync.copy_on_receive_help").into()),
-                            Switch::new("sync-copy-on-receive")
-                                .checked(config.copy_on_receive)
-                                .on_click({
-                                    let view = view.clone();
-                                    move |checked, _, cx| {
-                                        feedback(
-                                            view.clone(),
-                                            SyncService::get(cx).and_then(|runtime| {
-                                                runtime.change(
-                                                    |config| {
-                                                        config.copy_on_receive = *checked;
-                                                        Ok(())
-                                                    },
-                                                    false,
-                                                )
-                                            }),
-                                            cx,
-                                        );
-                                    }
-                                }),
-                        )),
-                    )
-                    .child(self.render_sync_devices(config, &snapshot, cx))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t.translate("sync.limits_help")),
-                    ),
+                    .children({
+                        let identity = self.render_sync_identity(config, cx);
+                        let devices = devices.into_any_element();
+                        if empty {
+                            [devices, identity]
+                        } else {
+                            [identity, devices]
+                        }
+                    })
+                    .when(!empty, |v| {
+                        v.child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t.translate("sync.preferences")),
+                        )
+                    })
+                    .child(preferences)
+                    .when(!empty, |v| {
+                        v.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(t.translate("sync.limits_help")),
+                        )
+                    }),
             )
             .into_any_element()
     }
 }
 
+fn set_sync_enabled(enabled: bool, cx: &App) -> crate::services::sync::Result<()> {
+    SyncService::get(cx)?.change(
+        |c| {
+            c.enabled = enabled;
+            Ok(())
+        },
+        true,
+    )
+}
+
 impl SettingsWindowView {
-    fn render_sync_identity(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sync_identity(
+        &self,
+        config: &crate::services::sync::config::Config,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().colors;
         let t = i18n::translator(cx);
         let view = cx.entity();
+        if !self.sync_form.editing_name {
+            let status = if config.peers.is_empty() {
+                "sync.device_name_help"
+            } else if !config.enabled {
+                "sync.paused"
+            } else if !config.lan_enabled && !config.dav.enabled {
+                "sync.no_channel"
+            } else {
+                "sync.active"
+            };
+            let name = config.profile.name.clone();
+            return card(cx)
+                .child(setting_row(
+                    theme,
+                    format!("{} · {}", name, t.translate("sync.identity")),
+                    Some(t.translate(status).into()),
+                    Button::new("sync-rename")
+                        .small()
+                        .ghost()
+                        .label(t.translate("sync.rename"))
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |view, cx| {
+                                view.sync_form.editing_name = true;
+                                view.sync_form.name.update(cx, |input, cx| {
+                                    input.set_value(name.clone(), window, cx);
+                                    input.focus(window, cx);
+                                });
+                                cx.notify();
+                            });
+                        }),
+                ))
+                .into_any_element();
+        }
         let identity = card(cx).child(setting_row(
             theme,
             t.translate("sync.device_name"),
@@ -722,25 +846,56 @@ impl SettingsWindowView {
                             let input = self.sync_form.name.clone();
                             move |_, _, cx| {
                                 let name = clean_name(&input.read(cx).value());
-                                feedback(
-                                    view.clone(),
-                                    SyncService::get(cx).and_then(|r| {
-                                        r.change(
-                                            |c| {
-                                                c.profile.name = name;
-                                                Ok(())
-                                            },
-                                            false,
-                                        )
-                                    }),
-                                    cx,
-                                );
+                                let result = SyncService::get(cx).and_then(|r| {
+                                    r.change(
+                                        |c| {
+                                            c.profile.name = name;
+                                            Ok(())
+                                        },
+                                        false,
+                                    )
+                                });
+                                if result.is_ok() {
+                                    view.update(cx, |view, _| view.sync_form.editing_name = false);
+                                }
+                                feedback(view.clone(), result, cx);
                             }
+                        }),
+                )
+                .child(
+                    Button::new("sync-rename-cancel")
+                        .small()
+                        .ghost()
+                        .label(t.translate("sync.cancel"))
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |view, cx| {
+                                view.sync_form.editing_name = false;
+                                cx.notify();
+                            })
                         }),
                 ),
         ));
 
         identity.into_any_element()
+    }
+    fn disclosure(&self, key: &str, cx: &mut Context<Self>) -> Button {
+        let t = i18n::translator(cx);
+        let label = t.translate(key);
+        let view = cx.entity();
+        Button::new("sync-disclosure")
+            .small()
+            .ghost()
+            .label(format!(
+                "{} {}",
+                label,
+                if self.sync_form.expanded { "−" } else { "+" }
+            ))
+            .on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.sync_form.expanded = !view.sync_form.expanded;
+                    cx.notify();
+                })
+            })
     }
     fn render_sync_lan(
         &self,
@@ -752,15 +907,10 @@ impl SettingsWindowView {
         let t = i18n::translator(cx);
         let view = cx.entity();
         let mut lan = card(cx)
-            .child(heading(
-                t.translate("sync.lan_title"),
-                t.translate("sync.lan_description"),
-                cx,
-            ))
             .child(setting_row(
                 theme,
-                t.translate("sync.lan_enabled"),
-                None,
+                t.translate("sync.lan_title"),
+                Some(t.translate("sync.lan_description").into()),
                 Switch::new("sync-lan-enabled")
                     .checked(config.lan_enabled)
                     .on_click({
@@ -782,6 +932,11 @@ impl SettingsWindowView {
                         }
                     }),
             ))
+            .child(self.disclosure("sync.advanced", cx));
+        if !self.sync_form.expanded {
+            return lan.into_any_element();
+        }
+        lan = lan
             .child(setting_row(
                 theme,
                 t.translate("sync.listen_port"),
@@ -886,7 +1041,6 @@ impl SettingsWindowView {
     fn render_remote_pairing(
         &self,
         config: &crate::services::sync::config::Config,
-        snapshot: &crate::services::sync::Snapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().colors;
@@ -894,20 +1048,38 @@ impl SettingsWindowView {
         let view = cx.entity();
         let busy = self.sync_form.busy;
         let manual = self.sync_form.panel == Some(SyncPanel::Manual);
-        let mut pairing = card(cx).child(heading(
-            t.translate(if manual {
-                "sync.manual_mode"
-            } else {
-                "sync.pair_device"
-            }),
-            t.translate(if manual {
-                "sync.pair_help"
-            } else {
-                "sync.add_help"
-            }),
-            cx,
-        ));
+        // WebDAV 可用不代表另一台电脑已确认，核对数字由用户确认看完后收起。
+        if !manual
+            && let Some((peer_id, verification)) = &self.sync_form.verification
+            && config.peers.iter().any(|peer| &peer.profile.id == peer_id)
+        {
+            return card(cx)
+                .child(heading(
+                    t.translate("sync.waiting_confirmation"),
+                    format!("{} {verification}", t.translate("sync.verification")),
+                    cx,
+                ))
+                .child(
+                    Button::new("sync-finish-verification")
+                        .small()
+                        .label(t.translate("sync.done"))
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |view, cx| {
+                                view.sync_form.verification = None;
+                                cx.notify();
+                            });
+                            window.close_sheet(cx);
+                        }),
+                )
+                .into_any_element();
+        }
+        let mut pairing = card(cx);
         if manual {
+            pairing = pairing.child(heading(
+                t.translate("sync.manual_mode"),
+                t.translate("sync.pair_help"),
+                cx,
+            ));
             pairing = pairing
                 .child(
                     v_flex()
@@ -983,75 +1155,106 @@ impl SettingsWindowView {
                         ),
                 );
         } else {
-            pairing = pairing.child(
-                v_flex()
-                    .gap_3()
-                    .p_4()
-                    .child(div().text_sm().child(t.translate("sync.short_help")))
-                    .child(
-                        Button::new("sync-create-invite")
-                            .small()
-                            .primary()
-                            .disabled(
-                                busy || config.dav.url.is_empty()
-                                    || self.sync_form.invitation.is_some(),
-                            )
-                            .label(t.translate("sync.create_invite"))
-                            .on_click({
-                                let view = view.clone();
-                                move |_, _, cx| {
-                                    if let Err(error) = save_dav(&view, None, cx) {
-                                        feedback(view.clone(), Err(error), cx);
-                                        return;
-                                    }
-                                    run_action(
-                                        view.clone(),
-                                        |runtime| {
-                                            runtime.create_invitation().map(SyncAction::Invited)
-                                        },
-                                        cx,
-                                    );
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t.translate("sync.enter_invite")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Input::new(&self.sync_form.short_code).small().flex_1())
-                            .child(
-                                Button::new("sync-join-invite")
-                                    .small()
-                                    .label(t.translate("sync.find_device"))
-                                    .disabled(busy || config.dav.url.is_empty())
-                                    .on_click({
-                                        let view = view.clone();
-                                        let input = self.sync_form.short_code.clone();
-                                        move |_, _, cx| {
-                                            let code = input.read(cx).value().trim().to_owned();
-                                            if let Err(error) = save_dav(&view, None, cx) {
-                                                feedback(view.clone(), Err(error), cx);
-                                                return;
+            if !config.dav.url.is_empty()
+                && self.sync_form.invitation.is_none()
+                && self.sync_form.pending.is_none()
+            {
+                pairing = pairing.child(
+                    v_flex()
+                        .gap_3()
+                        .p_4()
+                        .when(!self.sync_form.enter_code, |v| {
+                            v.child(div().text_sm().child(t.translate("sync.short_help")))
+                                .child(
+                                    Button::new("sync-create-invite")
+                                        .small()
+                                        .primary()
+                                        .disabled(
+                                            busy || config.dav.url.is_empty()
+                                                || self.sync_form.invitation.is_some(),
+                                        )
+                                        .label(t.translate("sync.create_invite"))
+                                        .on_click({
+                                            let view = view.clone();
+                                            move |_, _, cx| {
+                                                if let Err(error) = save_dav(&view, None, cx) {
+                                                    feedback(view.clone(), Err(error), cx);
+                                                    return;
+                                                }
+                                                run_action(
+                                                    view.clone(),
+                                                    |runtime| {
+                                                        runtime
+                                                            .create_invitation()
+                                                            .map(SyncAction::Invited)
+                                                    },
+                                                    cx,
+                                                );
                                             }
-                                            run_action(
-                                                view.clone(),
-                                                move |runtime| {
-                                                    runtime
-                                                        .lookup_invitation(&code)
-                                                        .map(SyncAction::Reviewed)
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    }),
-                            ),
-                    ),
-            );
+                                        }),
+                                )
+                        })
+                        .child(
+                            Button::new("sync-enter-code")
+                                .small()
+                                .ghost()
+                                .label(t.translate(if self.sync_form.enter_code {
+                                    "sync.back_to_remote"
+                                } else {
+                                    "sync.have_code"
+                                }))
+                                .on_click({
+                                    let view = view.clone();
+                                    move |_, _, cx| {
+                                        view.update(cx, |view, cx| {
+                                            view.sync_form.enter_code = !view.sync_form.enter_code;
+                                            cx.notify();
+                                        })
+                                    }
+                                }),
+                        )
+                        .when(self.sync_form.enter_code, |v| {
+                            v.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t.translate("sync.enter_invite")),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(Input::new(&self.sync_form.short_code).small().flex_1())
+                                    .child(
+                                        Button::new("sync-join-invite")
+                                            .small()
+                                            .label(t.translate("sync.find_device"))
+                                            .disabled(busy || config.dav.url.is_empty())
+                                            .on_click({
+                                                let view = view.clone();
+                                                let input = self.sync_form.short_code.clone();
+                                                move |_, _, cx| {
+                                                    let code =
+                                                        input.read(cx).value().trim().to_owned();
+                                                    if let Err(error) = save_dav(&view, None, cx) {
+                                                        feedback(view.clone(), Err(error), cx);
+                                                        return;
+                                                    }
+                                                    run_action(
+                                                        view.clone(),
+                                                        move |runtime| {
+                                                            runtime
+                                                                .lookup_invitation(&code)
+                                                                .map(SyncAction::Reviewed)
+                                                        },
+                                                        cx,
+                                                    );
+                                                }
+                                            }),
+                                    ),
+                            )
+                        }),
+                );
+            }
             if let Some(invitation) = &self.sync_form.invitation {
                 let remaining = invitation
                     .expires
@@ -1142,21 +1345,6 @@ impl SettingsWindowView {
                 );
             }
         }
-        if let Some((peer_id, verification)) = &self.sync_form.verification
-            && config.peers.iter().any(|peer| {
-                &peer.profile.id == peer_id
-                    && snapshot
-                        .statuses
-                        .get(peer_id)
-                        .is_none_or(|status| status.channel(config, peer).is_none())
-            })
-        {
-            pairing = pairing.child(heading(
-                t.translate("sync.waiting_confirmation"),
-                format!("{} {verification}", t.translate("sync.verification")),
-                cx,
-            ));
-        }
         if let Some(pending) = &self.sync_form.pending {
             let verification = pending.verification(&config.profile);
             pairing =
@@ -1243,35 +1431,38 @@ impl SettingsWindowView {
                         ),
                 );
         }
-        pairing = pairing.child(
-            Button::new("sync-pairing-alternative")
-                .small()
-                .ghost()
-                .label(t.translate(if manual {
-                    "sync.use_remote_code"
-                } else {
-                    "sync.manual_advanced"
-                }))
-                .disabled(busy)
-                .on_click({
-                    let view = view.clone();
-                    move |_, _, cx| {
-                        view.update(cx, |view, cx| {
-                            view.sync_form.panel = Some(if manual {
-                                SyncPanel::Remote
-                            } else {
-                                SyncPanel::Manual
-                            });
-                            cx.notify();
-                        })
-                    }
-                }),
-        );
+        if self.sync_form.pending.is_none() && (manual || self.sync_form.invitation.is_none()) {
+            pairing = pairing.child(
+                Button::new("sync-pairing-alternative")
+                    .small()
+                    .ghost()
+                    .label(t.translate(if manual {
+                        "sync.use_remote_code"
+                    } else {
+                        "sync.manual_advanced"
+                    }))
+                    .disabled(busy)
+                    .on_click({
+                        let view = view.clone();
+                        move |_, _, cx| {
+                            view.update(cx, |view, cx| {
+                                view.sync_form.panel = Some(if manual {
+                                    SyncPanel::Remote
+                                } else {
+                                    SyncPanel::Manual
+                                });
+                                cx.notify();
+                            })
+                        }
+                    }),
+            );
+        }
         pairing.into_any_element()
     }
     fn render_sync_dav(
         &self,
         config: &crate::services::sync::config::Config,
+        requests: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().colors;
@@ -1287,15 +1478,10 @@ impl SettingsWindowView {
             .to_ascii_lowercase()
             .starts_with("http://");
         let dav = card(cx)
-            .child(heading(
-                t.translate("sync.webdav"),
-                t.translate("sync.dav_help"),
-                cx,
-            ))
             .child(setting_row(
                 theme,
                 t.translate("sync.dav_enabled"),
-                None,
+                Some(t.translate("sync.dav_help").into()),
                 Switch::new("sync-dav-enabled")
                     .checked(config.dav.enabled)
                     .disabled(busy)
@@ -1320,6 +1506,198 @@ impl SettingsWindowView {
                         }
                     }),
             ))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .p_4()
+                    .child(div().text_xs().child(t.translate("sync.server_address")))
+                    .child(Input::new(&self.sync_form.url).small().w_full())
+                    .when(uses_http, |section| {
+                        section.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.warning)
+                                .child(t.translate("sync.dav_http_warning")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t.translate("sync.dav_url_help")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Input::new(&self.sync_form.username).small().flex_1())
+                            .child(
+                                Input::new(&self.sync_form.password)
+                                    .small()
+                                    .mask_toggle()
+                                    .flex_1(),
+                            ),
+                    )
+                    .child(self.disclosure("sync.cache_settings", cx))
+                    .when(self.sync_form.expanded, |v| {
+                        v.child(div().text_xs().child(t.translate("sync.pull_presets")))
+                            .child(
+                                h_flex().gap_2().children(
+                                    [
+                                        ("sync-economical", "sync.preset_economical", Some(60u64)),
+                                        ("sync-fast", "sync.preset_fast", Some(2u64)),
+                                        ("sync-manual-pull", "sync.preset_manual", None),
+                                    ]
+                                    .into_iter()
+                                    .map(
+                                        |(id, label, seconds)| {
+                                            let view = view.clone();
+                                            Button::new(id)
+                                                .small()
+                                                .disabled(busy)
+                                                .label(t.translate(label))
+                                                .on_click(move |_, window, cx| {
+                                                    if let Some(seconds) = seconds {
+                                                        let input =
+                                                            view.read(cx).sync_form.poll.clone();
+                                                        input.update(cx, |input, cx| {
+                                                            input.set_value(
+                                                                seconds.to_string(),
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        });
+                                                    }
+                                                    feedback(
+                                                        view.clone(),
+                                                        SyncService::get(cx).and_then(|runtime| {
+                                                            runtime.change(
+                                                                |c| {
+                                                                    c.dav.auto_pull =
+                                                                        seconds.is_some();
+                                                                    if let Some(seconds) = seconds {
+                                                                        c.dav.poll_seconds =
+                                                                            seconds;
+                                                                    }
+                                                                    Ok(())
+                                                                },
+                                                                true,
+                                                            )
+                                                        }),
+                                                        cx,
+                                                    );
+                                                })
+                                        },
+                                    ),
+                                ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().text_xs().child(t.translate("sync.cache_entries")))
+                                    .child(
+                                        Input::new(&self.sync_form.cache_entries)
+                                            .small()
+                                            .w(ui_rem(70.0)),
+                                    )
+                                    .child(div().text_xs().child(t.translate("sync.cache_mb")))
+                                    .child(
+                                        Input::new(&self.sync_form.cache_mb)
+                                            .small()
+                                            .w(ui_rem(70.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t.translate("sync.cache_help")),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                if config.dav.auto_pull {
+                                    let peers = config
+                                        .peers
+                                        .iter()
+                                        .filter(|peer| config.dav_allowed(peer))
+                                        .count();
+                                    t.translate_with_args(
+                                        "sync.request_estimate",
+                                        &[(
+                                            "count",
+                                            ((1800 * peers as u64)
+                                                .div_ceil(config.dav.poll_seconds.max(1)))
+                                            .to_string(),
+                                        )],
+                                    )
+                                } else {
+                                    t.translate("sync.manual_pull_help")
+                                },
+                            ))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().text_xs().child(t.translate("sync.poll")))
+                                    .child(
+                                        Input::new(&self.sync_form.poll).small().w(ui_rem(65.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px_4()
+                                    .pb_3()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t.translate_with_args(
+                                        "sync.request_count",
+                                        &[("count", requests.to_string())],
+                                    )),
+                            )
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                Button::new("sync-save-dav")
+                                    .small()
+                                    .disabled(busy)
+                                    .primary()
+                                    .label(t.translate("sync.save"))
+                                    .on_click({
+                                        let view = view.clone();
+                                        move |_, _, cx| {
+                                            let result = save_dav(&view, None, cx);
+                                            feedback(view.clone(), result, cx);
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("sync-test-dav")
+                                    .small()
+                                    .disabled(busy)
+                                    .label(t.translate("sync.test"))
+                                    .on_click({
+                                        let view = view.clone();
+                                        move |_, _, cx| {
+                                            let result = save_dav(&view, None, cx);
+                                            if let Err(e) = result {
+                                                feedback(view.clone(), Err(e), cx);
+                                                return;
+                                            }
+                                            run_action(
+                                                view.clone(),
+                                                |runtime| {
+                                                    runtime.test_dav()?;
+                                                    Ok(SyncAction::Tested)
+                                                },
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                            ),
+                    ),
+            )
             .child(setting_row(
                 theme,
                 t.translate("sync.auto_upload"),
@@ -1371,165 +1749,7 @@ impl SettingsWindowView {
                             );
                         }
                     }),
-            ))
-            .child(
-                v_flex()
-                    .gap_3()
-                    .p_4()
-                    .child(div().text_xs().child(t.translate("sync.server_address")))
-                    .child(Input::new(&self.sync_form.url).small().w_full())
-                    .when(uses_http, |section| {
-                        section.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.warning)
-                                .child(t.translate("sync.dav_http_warning")),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t.translate("sync.dav_url_help")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Input::new(&self.sync_form.username).small().flex_1())
-                            .child(
-                                Input::new(&self.sync_form.password)
-                                    .small()
-                                    .mask_toggle()
-                                    .flex_1(),
-                            ),
-                    )
-                    .child(div().text_xs().child(t.translate("sync.pull_presets")))
-                    .child(
-                        h_flex().gap_2().children(
-                            [
-                                ("sync-economical", "sync.preset_economical", Some(60u64)),
-                                ("sync-fast", "sync.preset_fast", Some(2u64)),
-                                ("sync-manual-pull", "sync.preset_manual", None),
-                            ]
-                            .into_iter()
-                            .map(|(id, label, seconds)| {
-                                let view = view.clone();
-                                Button::new(id)
-                                    .small()
-                                    .disabled(busy)
-                                    .label(t.translate(label))
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(seconds) = seconds {
-                                            let input = view.read(cx).sync_form.poll.clone();
-                                            input.update(cx, |input, cx| {
-                                                input.set_value(seconds.to_string(), window, cx)
-                                            });
-                                        }
-                                        feedback(
-                                            view.clone(),
-                                            SyncService::get(cx).and_then(|runtime| {
-                                                runtime.change(
-                                                    |c| {
-                                                        c.dav.auto_pull = seconds.is_some();
-                                                        if let Some(seconds) = seconds {
-                                                            c.dav.poll_seconds = seconds;
-                                                        }
-                                                        Ok(())
-                                                    },
-                                                    true,
-                                                )
-                                            }),
-                                            cx,
-                                        );
-                                    })
-                            }),
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().text_xs().child(t.translate("sync.cache_entries")))
-                            .child(
-                                Input::new(&self.sync_form.cache_entries)
-                                    .small()
-                                    .w(ui_rem(70.0)),
-                            )
-                            .child(div().text_xs().child(t.translate("sync.cache_mb")))
-                            .child(Input::new(&self.sync_form.cache_mb).small().w(ui_rem(70.0))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t.translate("sync.cache_help")),
-                    )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        if config.dav.auto_pull {
-                            let peers = config
-                                .peers
-                                .iter()
-                                .filter(|peer| config.dav_allowed(peer))
-                                .count();
-                            t.translate_with_args(
-                                "sync.request_estimate",
-                                &[(
-                                    "count",
-                                    ((1800 * peers as u64)
-                                        .div_ceil(config.dav.poll_seconds.max(1)))
-                                    .to_string(),
-                                )],
-                            )
-                        } else {
-                            t.translate("sync.manual_pull_help")
-                        },
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().text_xs().child(t.translate("sync.poll")))
-                            .child(Input::new(&self.sync_form.poll).small().w(ui_rem(65.0)))
-                            .child(
-                                Button::new("sync-save-dav")
-                                    .small()
-                                    .disabled(busy)
-                                    .primary()
-                                    .label(t.translate("sync.save"))
-                                    .on_click({
-                                        let view = view.clone();
-                                        move |_, _, cx| {
-                                            let result = save_dav(&view, None, cx);
-                                            feedback(view.clone(), result, cx);
-                                        }
-                                    }),
-                            )
-                            .child(
-                                Button::new("sync-test-dav")
-                                    .small()
-                                    .disabled(busy)
-                                    .label(t.translate("sync.test"))
-                                    .on_click({
-                                        let view = view.clone();
-                                        move |_, _, cx| {
-                                            let result = save_dav(&view, None, cx);
-                                            if let Err(e) = result {
-                                                feedback(view.clone(), Err(e), cx);
-                                                return;
-                                            }
-                                            run_action(
-                                                view.clone(),
-                                                |runtime| {
-                                                    runtime.test_dav()?;
-                                                    Ok(SyncAction::Tested)
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    }),
-                            ),
-                    ),
-            );
+            ));
 
         dav.into_any_element()
     }
@@ -1542,19 +1762,8 @@ impl SettingsWindowView {
         let theme = cx.theme().colors;
         let t = i18n::translator(cx);
         let view = cx.entity();
-        let mut devices = v_flex().w_full().gap_3().child(heading(
-            t.translate("sync.devices"),
-            t.translate("sync.devices_help"),
-            cx,
-        ));
-        if config.peers.is_empty() {
-            devices = devices.child(card(cx).child(heading(
-                t.translate("sync.no_devices"),
-                t.translate("sync.no_devices_help"),
-                cx,
-            )));
-        }
-        for peer in &config.peers {
+        let mut devices = card(cx);
+        for (index, peer) in config.peers.iter().enumerate() {
             let status = snapshot.statuses.get(&peer.profile.id);
             let channel = if config.enabled {
                 status.cloned().unwrap_or_default().channel(config, peer)
@@ -1565,66 +1774,79 @@ impl SettingsWindowView {
                 t.translate("sync.blocked")
             } else if !config.enabled {
                 t.translate("sync.disabled")
+            } else if !config.lan_allowed(peer) && !config.dav_allowed(peer) {
+                t.translate("sync.no_route")
             } else {
-                channel
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| t.translate("sync.offline"))
+                t.translate(match channel {
+                    Some("LAN") => "sync.connected",
+                    Some("WebDAV") => "sync.dav_on",
+                    _ => "sync.offline",
+                })
             };
-            let mut device = card(cx).child(
-                h_flex()
-                    .gap_3()
-                    .p_4()
-                    .items_center()
-                    .child(div().size(px(8.0)).rounded_full().bg(if channel.is_some() {
-                        theme.success
-                    } else {
-                        theme.muted_foreground
-                    }))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(peer.profile.label()),
-                            )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                if config.lan_enabled && !peer.address.is_empty() {
-                                    format!("{state} · {}", peer.address)
-                                } else {
-                                    state.clone()
-                                },
-                            )),
-                    )
-                    .child(policy_switch(
-                        &format!("peer-enable-{}", peer.profile.id),
-                        peer.policy.enabled,
-                        &peer.profile.id,
-                        |p| &mut p.enabled,
-                        view.clone(),
-                    ))
-                    .child(
-                        Button::new(format!("peer-details-{}", peer.profile.id))
-                            .small()
-                            .ghost()
-                            .label(t.translate("sync.device_settings"))
-                            .on_click({
-                                let view = view.clone();
-                                let id = peer.profile.id.clone();
-                                move |_, window, cx| {
-                                    open_sync_panel(
-                                        view.clone(),
-                                        SyncPanel::Device(id.clone()),
-                                        window,
-                                        cx,
-                                    )
-                                }
-                            }),
-                    ),
-            );
+            let mut device = v_flex()
+                .when(index > 0, |v| v.border_t_1().border_color(theme.border))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .p_4()
+                        .items_center()
+                        .child(crate::ui::icon::icon(
+                            if channel == Some("WebDAV") {
+                                "cloud-download"
+                            } else {
+                                "devices"
+                            },
+                            20.,
+                            match channel {
+                                Some("LAN") => theme.success,
+                                Some("WebDAV") => theme.primary,
+                                _ => theme.muted_foreground,
+                            },
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(peer.profile.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(state),
+                                ),
+                        )
+                        .child(policy_switch(
+                            &format!("peer-enable-{}", peer.profile.id),
+                            peer.policy.enabled,
+                            &peer.profile.id,
+                            |p| &mut p.enabled,
+                            view.clone(),
+                        ))
+                        .child(
+                            Button::new(format!("peer-details-{}", peer.profile.id))
+                                .small()
+                                .ghost()
+                                .label(t.translate("sync.device_settings"))
+                                .on_click({
+                                    let view = view.clone();
+                                    let id = peer.profile.id.clone();
+                                    move |_, window, cx| {
+                                        open_sync_panel(
+                                            view.clone(),
+                                            SyncPanel::Device(id.clone()),
+                                            window,
+                                            cx,
+                                        )
+                                    }
+                                }),
+                        ),
+                );
             // 未连接时显示最近一次局域网握手失败的原因，便于排查。
             if channel.is_none()
                 && config.lan_allowed(peer)
@@ -1666,35 +1888,52 @@ impl SettingsWindowView {
         let theme = cx.theme().colors;
         let t = i18n::translator(cx);
         let view = cx.entity();
-        let mut device = card(cx).child(heading(
-            t.translate("sync.verification"),
-            Candidate::manual(PairingCode {
-                profile: peer.profile.clone(),
-                address: String::new(),
-            })
-            .verification(&config.profile),
-            cx,
-        ));
+        let mut device = card(cx);
         type Toggle = (&'static str, bool, fn(&mut Policy) -> &mut bool);
-        let toggles: [Toggle; 12] = [
+        let toggles: [Toggle; 13] = [
+            ("connection", peer.policy.enabled, |p| &mut p.enabled),
             ("history", peer.policy.history, |p| &mut p.history),
             ("favorites", peer.policy.favorites, |p| &mut p.favorites),
             ("touches", peer.policy.touches, |p| &mut p.touches),
-            ("lan", peer.policy.lan, |p| &mut p.lan),
-            ("dav_channel", peer.policy.webdav, |p| &mut p.webdav),
             ("text", peer.policy.text, |p| &mut p.text),
             ("rich_text", peer.policy.rich_text, |p| &mut p.rich_text),
             ("images", peer.policy.images, |p| &mut p.images),
-            ("custom", peer.policy.custom, |p| &mut p.custom),
-            ("file_paths", peer.policy.file_paths, |p| &mut p.file_paths),
             ("file_contents", peer.policy.file_contents, |p| {
                 &mut p.file_contents
             }),
+            ("lan", peer.policy.lan, |p| &mut p.lan),
+            ("dav_channel", peer.policy.webdav, |p| &mut p.webdav),
+            ("custom", peer.policy.custom, |p| &mut p.custom),
+            ("file_paths", peer.policy.file_paths, |p| &mut p.file_paths),
             ("common_only", peer.policy.common_only, |p| {
                 &mut p.common_only
             }),
         ];
         for (key, value, field) in toggles {
+            match key {
+                "history" | "text" => {
+                    device = device.child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .bg(theme.muted.opacity(0.3))
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t.translate(if key == "history" {
+                                "sync.send_group"
+                            } else {
+                                "sync.format_group"
+                            })),
+                    );
+                }
+                "lan" => {
+                    device = device.child(self.disclosure("sync.more_settings", cx));
+                    if !self.sync_form.expanded {
+                        break;
+                    }
+                }
+                _ => {}
+            }
             device = device.child(setting_row(
                 theme,
                 t.translate(&format!("sync.{key}")),
@@ -1708,67 +1947,67 @@ impl SettingsWindowView {
                 ),
             ));
         }
-        for (key, value) in [
-            ("image_limit", peer.policy.image_limit_mb),
-            ("file_limit", peer.policy.file_limit_mb),
-            ("files_limit", peer.policy.files_limit_mb),
-        ] {
-            let choices = [8u32, 16, 32, 64, 128]
-                .into_iter()
-                .map(|n| {
-                    DropdownItem::option(DropdownItemId::new(n.to_string()), format!("{n} MB"))
-                })
-                .collect();
-            let id = peer.profile.id.clone();
-            let view = view.clone();
-            device = device.child(setting_row(
-                theme,
-                t.translate(&format!("sync.{key}")),
-                None,
-                settings_dropdown(
-                    key,
-                    value.to_string(),
-                    choices,
-                    move |selected, cx| {
-                        let value = selected.as_str().parse::<u32>().unwrap_or(32);
-                        let result = SyncService::get(cx).and_then(|r| {
-                            r.change(
-                                |c| {
-                                    if let Some(p) = c.peers.iter_mut().find(|p| p.profile.id == id)
-                                    {
-                                        match key {
-                                            "image_limit" => p.policy.image_limit_mb = value,
-                                            "file_limit" => p.policy.file_limit_mb = value,
-                                            _ => p.policy.files_limit_mb = value,
+        if self.sync_form.expanded {
+            for (key, value) in [
+                ("image_limit", peer.policy.image_limit_mb),
+                ("file_limit", peer.policy.file_limit_mb),
+                ("files_limit", peer.policy.files_limit_mb),
+            ] {
+                let choices = [8u32, 16, 32, 64, 128]
+                    .into_iter()
+                    .map(|n| {
+                        DropdownItem::option(DropdownItemId::new(n.to_string()), format!("{n} MB"))
+                    })
+                    .collect();
+                let id = peer.profile.id.clone();
+                let view = view.clone();
+                device = device.child(setting_row(
+                    theme,
+                    t.translate(&format!("sync.{key}")),
+                    None,
+                    settings_dropdown(
+                        key,
+                        value.to_string(),
+                        choices,
+                        move |selected, cx| {
+                            let value = selected.as_str().parse::<u32>().unwrap_or(32);
+                            let result = SyncService::get(cx).and_then(|r| {
+                                r.change(
+                                    |c| {
+                                        if let Some(p) =
+                                            c.peers.iter_mut().find(|p| p.profile.id == id)
+                                        {
+                                            match key {
+                                                "image_limit" => p.policy.image_limit_mb = value,
+                                                "file_limit" => p.policy.file_limit_mb = value,
+                                                _ => p.policy.files_limit_mb = value,
+                                            }
                                         }
-                                    }
-                                    Ok(())
-                                },
-                                true,
-                            )
-                        });
-                        feedback(view.clone(), result, cx);
-                    },
-                    cx,
-                ),
-            ));
-        }
-        device = device.child(
-            v_flex()
-                .gap_2()
-                .p_4()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t.translate("sync.address_and_exclusions")),
-                )
-                .child(Input::new(&self.sync_form.peer_address).small().w_full())
-                .child(Input::new(&self.sync_form.exclusions).small().w_full())
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
+                                        Ok(())
+                                    },
+                                    true,
+                                )
+                            });
+                            feedback(view.clone(), result, cx);
+                        },
+                        cx,
+                    ),
+                ));
+            }
+            device = device.child(
+                v_flex()
+                    .gap_2()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t.translate("sync.address_and_exclusions")),
+                    )
+                    .child(Input::new(&self.sync_form.peer_address).small().w_full())
+                    .child(Input::new(&self.sync_form.exclusions).small().w_full())
+                    .child(
+                        h_flex().gap_2().child(
                             Button::new("sync-peer-save")
                                 .small()
                                 .label(t.translate("sync.save"))
@@ -1807,51 +2046,57 @@ impl SettingsWindowView {
                                         feedback(view.clone(), result, cx);
                                     }
                                 }),
-                        )
-                        .child(
-                            Button::new("sync-revoke")
-                                .small()
-                                .danger()
-                                .label(t.translate("sync.revoke"))
-                                .on_click({
-                                    let view = view.clone();
-                                    let id = peer.profile.id.clone();
-                                    move |_, window, cx| {
-                                        let t = i18n::translator(cx);
-                                        let answer = window.prompt(
-                                            gpui::PromptLevel::Warning,
-                                            &t.translate("sync.revoke"),
-                                            Some(&t.translate("sync.revoke_help")),
-                                            &[
-                                                gpui::PromptButton::cancel(
-                                                    t.translate("sync.cancel"),
-                                                ),
-                                                gpui::PromptButton::ok(t.translate("sync.revoke")),
-                                            ],
-                                            cx,
-                                        );
-                                        let view = view.clone();
-                                        let id = id.clone();
-                                        cx.spawn(async move |cx| {
-                                            if answer.await.unwrap_or(0) == 1 {
-                                                cx.update(|cx| {
-                                                    let result = SyncService::get(cx)
-                                                        .and_then(|r| r.revoke(&id));
-                                                    feedback_as(
-                                                        view,
-                                                        result,
-                                                        "sync.device_removed",
-                                                        cx,
-                                                    );
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                    }
-                                }),
                         ),
+                    ),
+            );
+        }
+        device = device
+            .child(heading(
+                t.translate("sync.verification"),
+                Candidate::manual(PairingCode {
+                    profile: peer.profile.clone(),
+                    address: String::new(),
+                })
+                .verification(&config.profile),
+                cx,
+            ))
+            .child(
+                h_flex().px_4().pb_3().child(
+                    Button::new("sync-revoke")
+                        .small()
+                        .danger()
+                        .label(t.translate("sync.revoke"))
+                        .on_click({
+                            let view = view.clone();
+                            let id = peer.profile.id.clone();
+                            move |_, window, cx| {
+                                let t = i18n::translator(cx);
+                                let answer = window.prompt(
+                                    gpui::PromptLevel::Warning,
+                                    &t.translate("sync.revoke"),
+                                    Some(&t.translate("sync.revoke_help")),
+                                    &[
+                                        gpui::PromptButton::cancel(t.translate("sync.cancel")),
+                                        gpui::PromptButton::ok(t.translate("sync.revoke")),
+                                    ],
+                                    cx,
+                                );
+                                let view = view.clone();
+                                let id = id.clone();
+                                cx.spawn(async move |cx| {
+                                    if answer.await.unwrap_or(0) == 1 {
+                                        cx.update(|cx| {
+                                            let result =
+                                                SyncService::get(cx).and_then(|r| r.revoke(&id));
+                                            feedback_as(view, result, "sync.device_removed", cx);
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }
+                        }),
                 ),
-        );
+            );
         device.into_any_element()
     }
 }
@@ -1867,111 +2112,117 @@ impl SettingsWindowView {
         let view = cx.entity();
         let busy = self.sync_form.busy;
 
-        let mut nearby = card(cx)
-            .child(heading(
-                t.translate("sync.nearby_tab"),
-                t.translate("sync.nearby_help"),
-                cx,
-            ))
-            .child(
-                h_flex().gap_2().px_4().pb_3().child(
-                    Button::new("sync-add-nearby")
-                        .small()
-                        .primary()
-                        .label(t.translate(if local.active {
-                            "sync.stop_search"
-                        } else {
-                            "sync.start_search"
-                        }))
-                        .disabled(
-                            busy || (local.active
-                                && local
-                                    .request
-                                    .as_ref()
-                                    .is_some_and(|r| !r.added && !r.rejected)),
-                        )
-                        .on_click({
-                            let view = view.clone();
-                            let active = local.active;
-                            move |_, _, cx| {
-                                let result = SyncService::get(cx).and_then(|runtime| {
-                                    if active {
-                                        runtime.close_local_pairing();
-                                        Ok(())
-                                    } else {
-                                        runtime.begin_local_pairing()
-                                    }
-                                });
-                                feedback_as(
-                                    view.clone(),
-                                    result,
-                                    if active {
-                                        "sync.search_stopped"
-                                    } else {
-                                        "sync.local_started"
-                                    },
-                                    cx,
-                                );
-                            }
-                        }),
-                ),
-            );
-        if local.active
-            && local
-                .request
-                .as_ref()
-                .is_none_or(|request| request.added || request.rejected)
-        {
-            nearby = nearby.child(
-                div()
-                    .px_4()
-                    .pb_3()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t.translate(if local.nearby.is_empty() {
-                        "sync.searching"
-                    } else {
-                        "sync.nearby_found"
-                    })),
-            );
-            for target in &local.nearby {
-                nearby = nearby.child(setting_row(
-                    theme,
-                    target.profile.label(),
-                    Some(t.translate("sync.nearby_unverified").into()),
-                    Button::new(format!("pair-{}", target.profile.id))
-                        .small()
-                        .label(t.translate("sync.request_pair"))
-                        .disabled(
-                            busy || local
-                                .request
-                                .as_ref()
-                                .is_some_and(|r| !r.added && !r.rejected),
-                        )
-                        .on_click({
-                            let view = view.clone();
-                            let target = target.clone();
-                            move |_, window, cx| {
-                                view.update(cx, |view, cx| {
-                                    view.sync_form
-                                        .local_pin
-                                        .update(cx, |input, cx| input.set_value("", window, cx))
-                                });
+        let mut nearby = card(cx);
+        let pending = local
+            .request
+            .as_ref()
+            .is_some_and(|r| !r.added && !r.rejected);
+        if !pending {
+            nearby = nearby
+                .when(local.active, |v| {
+                    v.child(
+                        h_flex()
+                            .p_4()
+                            .gap_2()
+                            .child(gpui_component::spinner::Spinner::new().small())
+                            .child(div().flex_1().text_sm().child(t.translate(
+                                if local.nearby.is_empty() {
+                                    "sync.searching"
+                                } else {
+                                    "sync.nearby_found"
+                                },
+                            ))),
+                    )
+                })
+                .when(!local.active, |v| {
+                    v.child(div().p_4().text_sm().child(t.translate("sync.nearby_help")))
+                })
+                .child(
+                    h_flex().gap_2().px_4().pb_3().child(
+                        Button::new("sync-add-nearby")
+                            .small()
+                            .when(local.active, |b| b.ghost())
+                            .when(!local.active, |b| b.primary())
+                            .label(t.translate(if local.active {
+                                "sync.stop_search"
+                            } else {
+                                "sync.start_search"
+                            }))
+                            .disabled(busy)
+                            .on_click({
+                                let view = view.clone();
+                                let active = local.active;
+                                move |_, _, cx| {
+                                    let result = SyncService::get(cx).and_then(|runtime| {
+                                        if active {
+                                            runtime.close_local_pairing();
+                                            Ok(())
+                                        } else {
+                                            runtime.begin_local_pairing()
+                                        }
+                                    });
+                                    feedback_as(
+                                        view.clone(),
+                                        result,
+                                        if active {
+                                            "sync.search_stopped"
+                                        } else {
+                                            "sync.local_started"
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }),
+                    ),
+                );
+            if local.active {
+                for target in &local.nearby {
+                    nearby = nearby.child(setting_row(
+                        theme,
+                        target.profile.label(),
+                        Some(t.translate("sync.nearby_unverified").into()),
+                        Button::new(format!("pair-{}", target.profile.id))
+                            .small()
+                            .label(t.translate("sync.request_pair"))
+                            .disabled(busy)
+                            .on_click({
+                                let view = view.clone();
                                 let target = target.clone();
-                                run_action(
-                                    view.clone(),
-                                    move |runtime| {
-                                        runtime.request_local_pairing(target)?;
-                                        Ok(SyncAction::LocalRequested)
-                                    },
-                                    cx,
-                                );
-                            }
-                        }),
-                ));
+                                move |_, window, cx| {
+                                    view.update(cx, |view, cx| {
+                                        view.sync_form
+                                            .local_pin
+                                            .update(cx, |input, cx| input.set_value("", window, cx))
+                                    });
+                                    let target = target.clone();
+                                    run_action(
+                                        view.clone(),
+                                        move |runtime| {
+                                            runtime.request_local_pairing(target)?;
+                                            Ok(SyncAction::LocalRequested)
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }),
+                    ));
+                }
             }
+            nearby = nearby.child(self.disclosure("sync.troubleshoot", cx)).when(
+                self.sync_form.expanded,
+                |v| {
+                    v.child(
+                        div()
+                            .px_4()
+                            .py_3()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t.translate("sync.troubleshoot_help")),
+                    )
+                },
+            );
         }
-        if let Some(request) = &local.request {
+        if let Some(request) = local.request.as_ref().filter(|r| !r.added) {
             let mut detail = v_flex()
                 .gap_3()
                 .p_4()
@@ -1984,12 +2235,8 @@ impl SettingsWindowView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(request.profile.label()),
                 );
-            if request.added || request.rejected {
-                detail = detail.child(div().text_sm().child(t.translate(if request.added {
-                    "sync.device_added"
-                } else {
-                    "sync.local_rejected"
-                })));
+            if request.rejected {
+                detail = detail.child(div().text_sm().child(t.translate("sync.local_rejected")));
             } else if request.incoming {
                 if let Some(pin) = &request.pin {
                     detail = detail
@@ -2067,25 +2314,27 @@ impl SettingsWindowView {
                                     .small()
                                     .primary()
                                     .label(t.translate("sync.verify_pin"))
-                                    .disabled(busy)
+                                    .disabled(
+                                        busy || pairing_pin(
+                                            &self.sync_form.local_pin.read(cx).value(),
+                                        )
+                                        .is_none(),
+                                    )
                                     .on_click({
                                         let view = view.clone();
                                         let input = self.sync_form.local_pin.clone();
                                         move |_, _, cx| {
-                                            let pin =
-                                                input.read(cx).value().trim().replace(' ', "");
-                                            run_action(
-                                                view.clone(),
-                                                move |runtime| {
-                                                    runtime.authenticate_local_pairing(&pin)?;
-                                                    Ok(SyncAction::LocalVerified)
-                                                },
-                                                cx,
-                                            );
+                                            if let Some(pin) = pairing_pin(&input.read(cx).value())
+                                            {
+                                                verify_pin(view.clone(), pin, cx);
+                                            }
                                         }
                                     }),
                             ),
-                    );
+                    )
+                    .when_some(self.sync_form.pin_error.clone(), |v, error| {
+                        v.child(div().text_xs().text_color(theme.danger).child(error))
+                    });
             } else {
                 detail = detail.child(div().text_sm().child(t.translate("sync.wait_local_accept")));
             }
@@ -2134,11 +2383,23 @@ fn select_sync_panel(
     cx: &mut App,
 ) {
     if panel == SyncPanel::Nearby
+        && let Ok(runtime) = SyncService::get(cx)
+        && SyncService::snapshot(cx)
+            .local_pairing
+            .request
+            .is_some_and(|r| r.added)
+    {
+        runtime.close_local_pairing();
+    }
+    if panel == SyncPanel::Nearby
         && let Err(error) = SyncService::get(cx).and_then(|runtime| runtime.begin_local_pairing())
     {
         feedback(view.clone(), Err(error), cx);
     }
     view.update(cx, |view, cx| {
+        view.sync_form.added_remotely = false;
+        view.sync_form.expanded = false;
+        view.sync_form.enter_code = false;
         if let SyncPanel::Device(id) = &panel
             && let Some(peer) = SyncService::snapshot(cx)
                 .config
@@ -2164,7 +2425,7 @@ fn open_sync_panel(
 ) {
     view.update(cx, |view, _| view.sync_form.dav_return_remote = false);
     select_sync_panel(&view, panel, window, cx);
-    window.open_sheet(cx, move |sheet, _, cx| {
+    window.open_sheet(cx, move |sheet, window, cx| {
         let t = i18n::translator(cx);
         let snapshot = SyncService::snapshot(cx);
         let title = match view.read(cx).sync_form.panel.as_ref() {
@@ -2177,7 +2438,22 @@ fn open_sync_panel(
             Some(SyncPanel::Lan | SyncPanel::WebDav) => t.translate("sync.channels"),
             _ => t.translate("sync.add_device"),
         };
-        let content = view.update(cx, |view, cx| view.render_sync_panel(&snapshot, cx));
+        let content = view.update(cx, |view, cx| {
+            if view.sync_form.focus_pin
+                && view.sync_form.panel == Some(SyncPanel::Nearby)
+                && snapshot
+                    .local_pairing
+                    .request
+                    .as_ref()
+                    .is_some_and(|r| !r.incoming && !r.authenticated && !r.added && !r.rejected)
+            {
+                view.sync_form.focus_pin = false;
+                view.sync_form
+                    .local_pin
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            view.render_sync_panel(&snapshot, cx)
+        });
         sheet
             .title(title)
             .size(ui_rem(520.0))
@@ -2212,6 +2488,59 @@ impl SettingsWindowView {
         };
         let panel = self.sync_form.panel.clone().unwrap_or(SyncPanel::Nearby);
         let mut content = v_flex().size_full().min_h_0().gap_3();
+        let added_nearby = panel == SyncPanel::Nearby
+            && snapshot
+                .local_pairing
+                .request
+                .as_ref()
+                .is_some_and(|r| r.added)
+            && snapshot.local_pairing.active;
+        if added_nearby || self.sync_form.added_remotely {
+            let enabled = config.enabled;
+            return card(cx)
+                .p_4()
+                .gap_3()
+                .items_center()
+                .child(crate::ui::icon::icon("devices", 32., theme.success))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t.translate("sync.device_added")),
+                )
+                .when(!enabled, |v| {
+                    v.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t.translate("sync.enable_help")),
+                    )
+                    .child(
+                        Button::new("sync-enable-after-add")
+                            .primary()
+                            .label(t.translate("sync.enable"))
+                            .on_click({
+                                let view = view.clone();
+                                move |_, _, cx| {
+                                    feedback(view.clone(), set_sync_enabled(true, cx), cx)
+                                }
+                            }),
+                    )
+                })
+                .child(
+                    Button::new("sync-finish")
+                        .when(enabled, |b| b.primary())
+                        .when(!enabled, |b| b.ghost())
+                        .label(t.translate(if enabled { "sync.done" } else { "sync.later" }))
+                        .on_click(move |_, window, cx| {
+                            if added_nearby && let Ok(runtime) = SyncService::get(cx) {
+                                runtime.close_local_pairing();
+                            }
+                            window.close_sheet(cx);
+                        }),
+                )
+                .into_any_element();
+        }
         if matches!(panel, SyncPanel::Nearby | SyncPanel::Remote) {
             content = content.child(self.sync_panel_tabs(
                 &panel,
@@ -2263,10 +2592,11 @@ impl SettingsWindowView {
         }
         let body = match &panel {
             SyncPanel::Nearby => self.render_nearby_pairing(&snapshot.local_pairing, cx),
-            SyncPanel::Remote => self.render_sync_remote_panel(config, snapshot, cx),
-            SyncPanel::Manual => self.render_remote_pairing(config, snapshot, cx),
+            SyncPanel::Remote => self.render_sync_remote_panel(config, cx),
+            SyncPanel::Manual => self.render_remote_pairing(config, cx),
             SyncPanel::Lan => self.render_sync_lan(config, snapshot, cx),
-            SyncPanel::WebDav => self.render_sync_dav(config, cx),
+            SyncPanel::WebDav => self.render_sync_dav(config, snapshot.dav_requests, cx),
+
             SyncPanel::Device(id) => config
                 .peers
                 .iter()
@@ -2333,7 +2663,6 @@ impl SettingsWindowView {
     fn render_sync_remote_panel(
         &self,
         config: &crate::services::sync::config::Config,
-        snapshot: &crate::services::sync::Snapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = i18n::translator(cx);
@@ -2367,7 +2696,7 @@ impl SettingsWindowView {
                         }),
                 )),
             )
-            .child(self.render_remote_pairing(config, snapshot, cx))
+            .child(self.render_remote_pairing(config, cx))
             .into_any_element()
     }
 }
@@ -2431,6 +2760,13 @@ mod tests {
         AppContext, Context, Entity, IntoElement, Render, Subscription, TestAppContext, Window, div,
     };
     use gpui_component::input::{InputEvent, InputState};
+
+    #[test]
+    fn pairing_pin_requires_six_digits_and_keeps_leading_zeroes() {
+        assert_eq!(super::pairing_pin(" 012 345 ").as_deref(), Some("012345"));
+        assert_eq!(super::pairing_pin("12345"), None);
+        assert_eq!(super::pairing_pin("12345a"), None);
+    }
 
     struct UrlRefreshProbe {
         url: Entity<InputState>,
