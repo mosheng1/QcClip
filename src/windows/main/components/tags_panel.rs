@@ -835,7 +835,9 @@ fn render_panel(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
                 #[cfg(target_os = "windows")]
-                DragPreviewService::hide(cx);
+                if this.tag_drag_source_id.is_some() {
+                    DragPreviewService::hide(cx);
+                }
                 if this.cancel_tag_reorder_preview() {
                     cx.notify();
                 }

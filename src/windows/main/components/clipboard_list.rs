@@ -75,6 +75,7 @@ mod context_menu;
 mod heat_scrollbar;
 mod info_row;
 mod metrics;
+mod reorder;
 
 pub(crate) use context_menu::confirm_remove_from_favorites;
 use context_menu::{
@@ -858,7 +859,8 @@ fn render_rows(
                                     .map(|index| index + 1);
                                 render_cached_row(
                                     ClipboardRowContent {
-                                        focused: selected_item_id == Some(item_history_id),
+                                        focused: this.list_drag_source_id.is_none()
+                                            && selected_item_id == Some(item_history_id),
                                         item,
                                         can_reorder,
                                         selection_number,
@@ -1008,34 +1010,51 @@ fn render_rows(
         .flex_grow_1()
         .min_h_0()
         .w_full()
-        .on_drop(cx.listener(|this, drag: &ListItemDrag, _, cx| {
-            if drag.source_tab != this.active_tab {
-                return;
+        .on_drop(cx.listener(reorder::drop_item))
+        .on_mouse_up_all({
+            let main = cx.entity().downgrade();
+            move |event, phase, _, window, cx| {
+                if phase != gpui::DispatchPhase::Capture || event.button != MouseButton::Left {
+                    return;
+                }
+                #[cfg(target_os = "windows")]
+                if !Bounds::new(Point::default(), window.viewport_size()).contains(&event.position)
+                    && !ExternalDragService::ole_active(cx)
+                    && let Some(position) = logical_to_physical_desktop(window, event.position)
+                {
+                    DragPreviewService::track(position, cx);
+                }
+                let _ = main.update(cx, |this, cx| {
+                    if this.list_drag_source_id.is_none() || this.list_reorder_commit_pending {
+                        return;
+                    }
+                    #[cfg(target_os = "windows")]
+                    if ExternalDragService::ole_active(cx) {
+                        // 原生拖放会在返回时统一决定提交或取消。
+                        cx.stop_active_drag(window);
+                        return;
+                    }
+                    // 另一窗口可能先收到 MouseUp，GPUI 此时不会再派发 Drop。
+                    if !cx.has_active_drag() {
+                        reorder::release(this, cx);
+                    }
+                });
             }
-            #[cfg(target_os = "windows")]
-            DragPreviewService::hide(cx);
-            #[cfg(target_os = "windows")]
-            ExternalDragService::cancel(cx);
-            if this
-                .list_drop_target
-                .is_some_and(|target| target.source_id == drag.history_id)
-            {
-                cx.stop_propagation();
-                this.commit_reorder_preview(cx);
-            } else if this.cancel_reorder_preview() {
-                cx.notify();
-            }
-        }))
+        })
         .on_mouse_up_out(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 #[cfg(target_os = "windows")]
-                DragPreviewService::hide(cx);
-                #[cfg(target_os = "windows")]
-                ExternalDragService::cancel(cx);
-                if this.cancel_reorder_preview() {
-                    cx.notify();
+                if ExternalDragService::ole_active(cx) {
+                    return;
                 }
+                if this.list_drag_source_id.is_none() || this.list_reorder_commit_pending {
+                    return;
+                }
+                if this.list_drop_target.is_some() {
+                    cx.stop_active_drag(window);
+                }
+                reorder::release(this, cx);
             }),
         )
         .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
@@ -3182,42 +3201,35 @@ fn render_row(
                             render_preview: true,
                         });
                     };
-                    #[cfg(not(target_os = "windows"))]
-                    let cursor_offset_physical = {
-                        let _ = cursor_offset;
-                        point(0.0, 0.0)
-                    };
-                    let source_preview = cx.new(|_| ListItemDragPreview {
-                        drag: drag.clone(),
-                        html_images: html_images.clone(),
-                        render_preview: cfg!(not(target_os = "windows")),
-                    });
                     #[cfg(target_os = "windows")]
                     {
                         let popup_preview = cx.new(|_| ListItemDragPreview {
                             drag: drag.clone(),
-                            html_images,
+                            html_images: html_images.clone(),
                             render_preview: true,
                         });
                         let source_window = window.window_handle();
-                        if let Err(error) = DragPreviewService::start(
+                        if let Err(error) = DragPreviewService::start_with_callbacks(
                             source_window,
                             popup_preview,
                             initial_bounds,
                             display_id,
                             cursor_offset_physical,
                             drag.metrics.rem_size,
-                            {
-                                let drag_window = drag_window.clone();
-                                move |cx| {
-                                    let _ = drag_window.update(cx, |this, cx| {
-                                        this.finish_list_drag_preview(cx);
-                                    });
-                                }
-                            },
+                            reorder::callbacks(
+                                &drag_window,
+                                drag,
+                                crate::platform::window::physical_client_bounds(window).ok(),
+                                window.scale_factor(),
+                            ),
                             cx,
                         ) {
                             tracing::error!("启动拖拽预览失败：{error}");
+                            return cx.new(|_| ListItemDragPreview {
+                                drag: drag.clone(),
+                                html_images,
+                                render_preview: true,
+                            });
                         }
                         if drag.is_multi() {
                             match drag_window.read(cx).load_multi_drag_payloads() {
@@ -3259,10 +3271,11 @@ fn render_row(
                             }
                         }
                     }
-                    #[cfg(target_os = "windows")]
-                    return source_preview;
-                    #[cfg(not(target_os = "windows"))]
-                    source_preview
+                    cx.new(|_| ListItemDragPreview {
+                        drag: drag.clone(),
+                        html_images,
+                        render_preview: cfg!(not(target_os = "windows")),
+                    })
                 },
             )
             .on_drag_move(cx.listener(
@@ -3277,66 +3290,32 @@ fn render_row(
                         this.clear_list_drag_hover(row_id);
                         return;
                     }
-                    if drag.history_id == row_id || drag.is_pinned != target_is_pinned {
-                        return;
-                    }
-                    let target = ListDropTarget {
-                        source_id: drag.history_id,
-                        target_id: row_id,
-                    };
-                    let current_visual_offsets = this
-                        .list_reorder_animation
-                        .as_ref()
-                        .map(current_reorder_animation_offsets)
-                        .unwrap_or_default();
-                    if this.set_reorder_target(
-                        target,
-                        if metrics.horizontal {
-                            metrics.horizontal_item_width()
-                        } else {
-                            metrics.row_height
-                        },
-                        &current_visual_offsets,
-                    ) {
-                        cx.notify();
-                    }
+                    reorder::hover(
+                        this,
+                        drag,
+                        row_id,
+                        target_is_pinned,
+                        window.mouse_position(),
+                        cx,
+                    );
                 },
             ))
-            .on_drop(cx.listener(move |this, drag: &ListItemDrag, _, cx| {
-                if drag.source_tab != this.active_tab {
-                    return;
-                }
-                #[cfg(target_os = "windows")]
-                DragPreviewService::hide(cx);
-                #[cfg(target_os = "windows")]
-                ExternalDragService::cancel(cx);
-                if drag.is_multi() {
-                    return;
-                }
-                if drag.history_id != row_id && drag.is_pinned == target_is_pinned {
-                    let target = ListDropTarget {
-                        source_id: drag.history_id,
-                        target_id: row_id,
-                    };
-                    let current_visual_offsets = this
-                        .list_reorder_animation
-                        .as_ref()
-                        .map(current_reorder_animation_offsets)
-                        .unwrap_or_default();
-                    if this.set_reorder_target(target, metrics.row_height, &current_visual_offsets)
-                    {
-                        cx.notify();
-                    }
-                }
-                if this
-                    .list_drop_target
-                    .is_some_and(|target| target.source_id == drag.history_id)
+            .on_drop(cx.listener(move |this, drag: &ListItemDrag, window, cx| {
+                // 快速拖放可能只有 Drop。已有预览时以蓝框为准。
+                if this.list_drop_target.is_none()
+                    && this.active_tab == drag.source_tab
+                    && this.is_list_drag_source(drag.history_id)
                 {
-                    cx.stop_propagation();
-                    this.commit_reorder_preview(cx);
-                } else if this.cancel_reorder_preview() {
-                    cx.notify();
+                    reorder::hover(
+                        this,
+                        drag,
+                        row_id,
+                        target_is_pinned,
+                        window.mouse_position(),
+                        cx,
+                    );
                 }
+                reorder::drop_item(this, drag, window, cx);
             }));
     }
     let menu_window = main_window.clone();
@@ -4055,24 +4034,10 @@ fn render_placeholder_row(
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
     let surface = div()
-        .on_drop(cx.listener(|this, drag: &ListItemDrag, _, cx| {
-            if drag.source_tab != this.active_tab {
-                return;
-            }
-            cx.stop_propagation();
-            #[cfg(target_os = "windows")]
-            DragPreviewService::hide(cx);
-            #[cfg(target_os = "windows")]
-            ExternalDragService::cancel(cx);
-            if this
-                .list_drop_target
-                .is_some_and(|target| target.source_id == drag.history_id)
-            {
-                this.commit_reorder_preview(cx);
-            } else if this.cancel_reorder_preview() {
-                cx.notify();
-            }
-        }))
+        .border(px(CARD_BORDER_WIDTH))
+        .border_color(cx.theme().list_active_border)
+        .rounded(px(CARD_RADIUS))
+        .on_drop(cx.listener(reorder::drop_item))
         .h(metrics.content_height)
         .w_full()
         .flex_none();
@@ -4097,7 +4062,7 @@ fn render_placeholder_row(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::windows::main) mod tests {
     use super::{
         ADAPTIVE_IMAGE_PREVIEW_LINES, ListItemMetrics, estimate_text_lines, file_list_meta_label,
         image_meta_byte_length, image_meta_label, resolve_row_height,
@@ -4107,6 +4072,22 @@ mod tests {
     use crate::i18n::{Locale, Translator};
     use gpui::px;
     use std::collections::HashMap;
+
+    #[cfg(target_os = "windows")]
+    pub(in crate::windows::main) fn active_drag_callbacks(
+        owner: &gpui::Entity<super::MainWindow>,
+        bounds: crate::platform::window::PhysicalClientBounds,
+        scale: f32,
+        cx: &gpui::App,
+    ) -> crate::platform::drag_preview::DragCallbacks {
+        let drag = cx
+            .active_drag()
+            .unwrap()
+            .value
+            .downcast_ref::<super::ListItemDrag>()
+            .unwrap();
+        super::reorder::callbacks(owner, drag, Some(bounds), scale)
+    }
 
     #[test]
     fn card_border_normal_and_selected_colors_are_solid() {

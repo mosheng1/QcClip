@@ -802,10 +802,9 @@ fn favorite_order_between(
             )
             .optional()?;
         let Some(next_order) = next_order else {
-            let Some(previous_order) = target_order.checked_sub(LIST_ORDER_GAP) else {
-                return Ok(None);
-            };
-            return Ok(Some(previous_order));
+            return Ok(target_order
+                .checked_sub(LIST_ORDER_GAP)
+                .filter(|order| *order >= 0));
         };
         (next_order, target_order)
     };
@@ -1027,6 +1026,49 @@ mod tests {
                 4 * LIST_ORDER_GAP - 1,
                 3 * LIST_ORDER_GAP - 1,
                 2 * LIST_ORDER_GAP - 1
+            ]
+        );
+    }
+
+    #[test]
+    fn reorder_moves_first_pinned_favorite_to_end_of_fresh_partition() {
+        let directory = tempfile::tempdir().expect("无法创建临时目录");
+        let database =
+            Database::open(directory.path().join("test.sqlite3")).expect("无法创建测试数据库");
+        let store = RawBlobStore::new(directory.path()).expect("无法创建测试文件存储");
+        let capture = CaptureService::new(database.clone(), store);
+        let repository = FavoriteRepository::new(database);
+        let [ordinary, third, second, first] = ["普通项", "3", "2", "1"].map(|text| {
+            let item = capture
+                .store_captured_clipboard_with_status(&MockClipboardSource::text(text).capture())
+                .expect("无法保存测试内容");
+            assert!(repository.add_to_favorites(item.item_id).expect("收藏失败"));
+            repository
+                .favorite_id_for_item(item.item_id)
+                .expect("无法查询收藏 ID")
+                .expect("收藏不存在")
+        });
+        for id in [third, second, first] {
+            assert!(repository.set_pinned(id, true).expect("收藏置顶失败"));
+        }
+
+        assert!(
+            repository
+                .reorder(first, third)
+                .expect("置顶收藏移至末尾失败")
+        );
+        let rows = repository
+            .query(&HistoryQuery::default())
+            .expect("查询收藏失败");
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.history_id, row.is_pinned))
+                .collect::<Vec<_>>(),
+            [
+                (second, true),
+                (third, true),
+                (first, true),
+                (ordinary, false)
             ]
         );
     }

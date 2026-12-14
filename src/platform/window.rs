@@ -1250,6 +1250,13 @@ pub(crate) struct PhysicalClientBounds {
     pub(crate) bottom: i32,
 }
 
+impl PhysicalClientBounds {
+    pub(crate) fn contains(self, position: Point<f32>) -> bool {
+        (self.left..self.right).contains(&(position.x as i32))
+            && (self.top..self.bottom).contains(&(position.y as i32))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LogicalDisplayBounds {
     pub(crate) x: f32,
