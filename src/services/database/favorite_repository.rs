@@ -295,7 +295,7 @@ impl FavoriteRepository {
         &self,
         item_id: ClipboardItemId,
     ) -> Result<Option<i64>, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         connection
             .query_row(
                 "SELECT id FROM favorites WHERE item_id = ?1",
@@ -306,8 +306,9 @@ impl FavoriteRepository {
             .map_err(HistoryQueryError::from)
     }
 
+    #[cfg(test)]
     pub fn count(&self, query: &HistoryQuery) -> Result<usize, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
         if let Some(search) = query
@@ -369,7 +370,7 @@ impl FavoriteRepository {
     }
 
     pub fn pinned_count(&self, query: &HistoryQuery) -> Result<usize, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut conditions = vec![
             "i.capture_state = 'ready'".to_owned(),
             "f.is_pinned = 1".to_owned(),
@@ -425,7 +426,7 @@ impl FavoriteRepository {
         &self,
         favorite_ids: &[i64],
     ) -> Result<HashMap<i64, ClipboardItemId>, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut statement = connection.prepare("SELECT item_id FROM favorites WHERE id = ?1")?;
         let mut item_ids = HashMap::with_capacity(favorite_ids.len());
         for favorite_id in favorite_ids {
@@ -471,7 +472,7 @@ impl FavoriteRepository {
         include_heat: bool,
     ) -> Result<ListOrderSnapshot, HistoryQueryError> {
         // 只读取排序和热度元数据，避免加载完整预览文本及原始内容。
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
 
@@ -548,6 +549,8 @@ impl FavoriteRepository {
             return Ok(Vec::new());
         }
         let connection = self.database.connect_read()?;
+        // 主记录和整页格式必须来自同一份只读快照。
+        let connection = connection.unchecked_transaction()?;
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
         if let Some(search) = query
@@ -603,6 +606,7 @@ impl FavoriteRepository {
         parameters.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
         let preview_text = preview_text_expression("i.preview_text", query.preview_char_limit);
 
+        // 先按列表主键取页，避免缺少统计信息时先遍历所有 ready 内容。
         let sql = format!(
             "SELECT
                 f.id,
@@ -627,7 +631,7 @@ impl FavoriteRepository {
                 COALESCE(n.note_text, ''),
                 CASE WHEN COALESCE(h.capture_count, 0) > 0 THEN NULL ELSE s.device_name END
              FROM favorites AS f
-             JOIN clipboard_items AS i ON i.id = f.item_id
+             CROSS JOIN clipboard_items AS i ON i.id = f.item_id
              LEFT JOIN clipboard_history AS h ON h.item_id = f.item_id
              LEFT JOIN application_icon_assets AS a ON a.id = h.last_source_app_icon_id
              LEFT JOIN clipboard_item_notes AS n ON n.item_id = i.id
@@ -661,7 +665,11 @@ impl FavoriteRepository {
                 row.get::<_, Option<String>>(15)?,
             ))
         })?;
-        let mut records = Vec::new();
+        let rows = rows.collect::<Result<Vec<_>, _>>()?;
+        let item_ids = rows.iter().map(|row| row.1).collect::<Vec<_>>();
+        let mut previews =
+            load_preview_options(&connection, &item_ids, query, self.blob_store.as_ref())?;
+        let mut records = Vec::with_capacity(rows.len());
         for row in rows {
             let (
                 favorite_id,
@@ -680,16 +688,8 @@ impl FavoriteRepository {
                 tag_ids,
                 note_text,
                 source_device_name,
-            ) = row?;
-            let loaded_preview_options = load_preview_options(
-                &connection,
-                item_id,
-                query.preview_char_limit,
-                query.load_image_sources,
-                query.load_html_content,
-                query.html_content_char_limit,
-                self.blob_store.as_ref(),
-            )?;
+            ) = row;
+            let loaded_preview_options = previews.remove(&item_id).unwrap_or_default();
             let selected_preview = loaded_preview_options.visible.first();
             records.push(HistoryListRecord {
                 history_id: favorite_id,

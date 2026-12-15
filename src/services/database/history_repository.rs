@@ -98,7 +98,7 @@ impl HistoryRepository {
         &self,
         item_id: ClipboardItemId,
     ) -> Result<Option<HistoryItemId>, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         connection
             .query_row(
                 "SELECT id FROM clipboard_history WHERE item_id = ?1",
@@ -245,7 +245,7 @@ impl HistoryRepository {
         include_heat: bool,
     ) -> Result<ListOrderSnapshot, HistoryQueryError> {
         // 只读取排序和热度元数据，避免加载完整预览文本及原始内容。
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let needs_item_join = query
             .search
             .as_deref()
@@ -329,20 +329,13 @@ impl HistoryRepository {
         self.count_with_policy(query, None)
     }
 
-    pub fn count_scoped(
-        &self,
-        query: &HistoryQuery,
-        policy: &HistoryConfig,
-    ) -> Result<usize, HistoryQueryError> {
-        self.count_with_policy(query, Some(policy))
-    }
-
+    #[cfg(test)]
     fn count_with_policy(
         &self,
         query: &HistoryQuery,
         policy: Option<&HistoryConfig>,
     ) -> Result<usize, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
 
@@ -423,7 +416,7 @@ impl HistoryRepository {
     }
 
     pub fn pinned_count(&self, query: &HistoryQuery) -> Result<usize, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut conditions = vec![
             "i.capture_state = 'ready'".to_owned(),
             "h.is_pinned = 1".to_owned(),
@@ -479,7 +472,7 @@ impl HistoryRepository {
         item_id: ClipboardItemId,
         query: &HistoryQuery,
     ) -> Result<Option<(ContentKind, Vec<FormatPreview>)>, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let content_kind = connection
             .query_row(
                 "SELECT content_kind
@@ -492,15 +485,10 @@ impl HistoryRepository {
         let Some(content_kind) = content_kind else {
             return Ok(None);
         };
-        let previews = load_preview_options(
-            &connection,
-            item_id,
-            query.preview_char_limit,
-            query.load_image_sources,
-            query.load_html_content,
-            query.html_content_char_limit,
-            Some(&self.blob_store),
-        )?;
+        let previews =
+            load_preview_options(&connection, &[item_id], query, Some(&self.blob_store))?
+                .remove(&item_id)
+                .unwrap_or_default();
         Ok(Some((parse_content_kind(&content_kind)?, previews.visible)))
     }
 
@@ -508,7 +496,7 @@ impl HistoryRepository {
         &self,
         history_ids: &[HistoryItemId],
     ) -> Result<HashMap<HistoryItemId, ClipboardItemId>, HistoryQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut statement =
             connection.prepare("SELECT item_id FROM clipboard_history WHERE id = ?1")?;
         let mut item_ids = HashMap::with_capacity(history_ids.len());
@@ -792,7 +780,7 @@ impl HistoryRepository {
         &self,
         policy: &HistoryConfig,
     ) -> Result<HistoryRetentionCounts, HistoryCleanupError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let total: i64 = connection.query_row(
             "SELECT COUNT(*)
              FROM clipboard_history AS h
@@ -841,18 +829,10 @@ impl HistoryRepository {
         };
         let over_limit: i64 = if let Some(limit) = policy.max_items {
             connection.query_row(
-                "SELECT COUNT(*)
-                 FROM (
-                    SELECT ROW_NUMBER() OVER (
-                        ORDER BY h.sort_order DESC,
-                                 h.last_seen_at DESC,
-                                 h.id DESC
-                    ) AS retention_rank
-                    FROM clipboard_history AS h
-                    JOIN clipboard_items AS i ON i.id = h.item_id
-                    WHERE i.capture_state = 'ready' AND h.is_pinned = 0
-                 )
-                 WHERE retention_rank > ?1",
+                "SELECT MAX(COUNT(*) - ?1, 0)
+                 FROM clipboard_history AS h
+                 JOIN clipboard_items AS i ON i.id = h.item_id
+                 WHERE i.capture_state = 'ready' AND h.is_pinned = 0",
                 [i64::from(limit)],
                 |row| row.get(0),
             )?
@@ -930,6 +910,8 @@ impl HistoryRepository {
             return Ok(Vec::new());
         }
         let connection = self.database.connect_read()?;
+        // 主记录和整页格式必须来自同一份只读快照。
+        let connection = connection.unchecked_transaction()?;
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
 
@@ -989,6 +971,7 @@ impl HistoryRepository {
         parameters.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
         let preview_text = preview_text_expression("i.preview_text", query.preview_char_limit);
 
+        // 先按列表主键取页，避免缺少统计信息时先遍历所有 ready 内容。
         let sql = format!(
             "SELECT
                 h.id,
@@ -1014,7 +997,7 @@ impl HistoryRepository {
                 COALESCE(n.note_text, ''),
                 CASE WHEN h.capture_count > 0 THEN NULL ELSE s.device_name END
              FROM clipboard_history AS h
-             JOIN clipboard_items AS i ON i.id = h.item_id
+             CROSS JOIN clipboard_items AS i ON i.id = h.item_id
              LEFT JOIN favorites AS f ON f.item_id = h.item_id
              LEFT JOIN clipboard_item_notes AS n ON n.item_id = i.id
              LEFT JOIN sync_sources AS s ON s.item_id = i.id
@@ -1049,7 +1032,11 @@ impl HistoryRepository {
                 row.get::<_, Option<String>>(16)?,
             ))
         })?;
-        let mut records = Vec::new();
+        let rows = rows.collect::<Result<Vec<_>, _>>()?;
+        let item_ids = rows.iter().map(|row| row.1).collect::<Vec<_>>();
+        let mut previews =
+            load_preview_options(&connection, &item_ids, query, Some(&self.blob_store))?;
+        let mut records = Vec::with_capacity(rows.len());
         for row in rows {
             let (
                 history_id,
@@ -1069,16 +1056,8 @@ impl HistoryRepository {
                 tag_ids,
                 note_text,
                 source_device_name,
-            ) = row?;
-            let loaded_preview_options = load_preview_options(
-                &connection,
-                item_id,
-                query.preview_char_limit,
-                query.load_image_sources,
-                query.load_html_content,
-                query.html_content_char_limit,
-                Some(&self.blob_store),
-            )?;
+            ) = row;
+            let loaded_preview_options = previews.remove(&item_id).unwrap_or_default();
             let selected_preview = loaded_preview_options.visible.first();
             records.push(HistoryListRecord {
                 history_id,
@@ -1147,21 +1126,12 @@ fn history_scope_condition(policy: &HistoryConfig) -> Option<(String, Vec<Value>
     if let Some(limit) = policy.max_items {
         active_conditions.push(format!(
             "h.id IN (
-                SELECT ranked.id
-                FROM (
-                    SELECT candidate.id,
-                           ROW_NUMBER() OVER (
-                               ORDER BY candidate.sort_order DESC,
-                                        candidate.last_seen_at DESC,
-                                        candidate.id DESC
-                           ) AS retention_rank
-                    FROM clipboard_history AS candidate
-                    JOIN clipboard_items AS candidate_item
-                      ON candidate_item.id = candidate.item_id
-                    WHERE candidate.is_pinned = 0
-                      AND candidate_item.capture_state = 'ready'
-                ) AS ranked
-                WHERE ranked.retention_rank <= ?
+                SELECT candidate.id
+                FROM clipboard_history AS candidate
+                JOIN clipboard_items AS candidate_item ON candidate_item.id = candidate.item_id
+                WHERE candidate.is_pinned = 0 AND candidate_item.capture_state = 'ready'
+                ORDER BY candidate.sort_order DESC, candidate.last_seen_at DESC, candidate.id DESC
+                LIMIT ?
             )"
         ));
         parameters.push(Value::Integer(i64::from(limit)));
@@ -2448,6 +2418,20 @@ mod tests {
                 .ordered_ids(&HistoryQuery::default())
                 .expect("历史 ID 排序失败"),
             vec![first, third, second]
+        );
+        let policy = HistoryConfig {
+            max_items: Some(1),
+            ..Default::default()
+        };
+        let page = services
+            .repository
+            .query_by_ids_scoped(&HistoryQuery::default(), &[second, third, first], &policy)
+            .unwrap();
+        assert_eq!(
+            page.iter()
+                .map(|row| (row.history_id, row.preview_text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(first, "第一条"), (third, "第三条")]
         );
         connection
             .execute(

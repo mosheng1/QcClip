@@ -99,6 +99,59 @@ fn measure(mut operation: impl FnMut(usize), count: usize) -> Value {
 }
 
 #[test]
+#[ignore = "手动评估列表分页耗时，只使用临时数据库"]
+fn list_page_latency() {
+    use crate::services::database::{FavoriteRepository, HistoryRepository, query::HistoryQuery};
+
+    let directory = tempfile::tempdir().unwrap();
+    let database = Database::open(directory.path().join("list.sqlite3")).unwrap();
+    let blobs = RawBlobStore::new(directory.path()).unwrap();
+    seed(&database, 50_000);
+    database
+        .connect_write()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO favorites(uuid,item_id,sort_order,added_at,updated_at)
+         SELECT uuid,item_id,sort_order,1,1 FROM clipboard_history WHERE id % 5 = 0;",
+        )
+        .unwrap();
+    let history = HistoryRepository::new(database.clone(), blobs.clone());
+    let favorites = FavoriteRepository::with_blob_store(database, blobs);
+    let query = HistoryQuery {
+        preview_char_limit: Some(300),
+        load_image_sources: true,
+        load_html_content: true,
+        html_content_char_limit: Some(300),
+        ..Default::default()
+    };
+    let policy = crate::config::HistoryConfig::default();
+    let history_ids = history.ordered_ids_scoped(&query, &policy).unwrap();
+    let favorite_ids = favorites.ordered_ids(&query).unwrap();
+    for (name, ids) in [("历史", &history_ids[..16]), ("收藏", &favorite_ids[..16])] {
+        let timings = measure(
+            |_| {
+                let rows = if name == "历史" {
+                    history.query_by_ids_scoped(&query, ids, &policy).unwrap()
+                } else {
+                    favorites.query_by_ids(&query, ids).unwrap()
+                };
+                assert!(
+                    rows.iter()
+                        .map(|row| row.history_id)
+                        .eq(ids.iter().copied())
+                );
+                assert!(rows.iter().all(|row| {
+                    row.preview_text
+                        .starts_with(&format!("基准历史{:08} ", row.item_id - 1))
+                }));
+            },
+            20,
+        );
+        println!("{name}分页耗时（毫秒）{timings}");
+    }
+}
+
+#[test]
 #[ignore = "手动评估入库耗时，创建临时数据库，不操作真实历史"]
 fn capture_storage_latency() {
     let sizes = std::env::var("QCCLIP_CAPTURE_BENCH_SIZES")

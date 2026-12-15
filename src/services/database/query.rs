@@ -1,4 +1,7 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use rusqlite::{Connection, types::Value};
 use thiserror::Error;
@@ -253,6 +256,7 @@ pub struct HistoryListRecord {
     pub source_app_icon: Option<ApplicationIconSource>,
 }
 
+#[derive(Default)]
 pub(super) struct LoadedPreviewOptions {
     pub(super) visible: Vec<FormatPreview>,
     pub(super) all: Vec<FormatPreview>,
@@ -351,14 +355,17 @@ pub(super) fn parse_format_kind(value: &str) -> Result<FormatKind, HistoryQueryE
 
 pub(super) fn load_preview_options(
     connection: &Connection,
-    item_id: ClipboardItemId,
-    preview_char_limit: Option<usize>,
-    load_image_sources: bool,
-    load_html_content: bool,
-    html_content_char_limit: Option<usize>,
+    item_ids: &[ClipboardItemId],
+    query: &HistoryQuery,
     blob_store: Option<&RawBlobStore>,
-) -> Result<LoadedPreviewOptions, HistoryQueryError> {
-    let preview_text = preview_text_expression("preview_text", preview_char_limit);
+) -> Result<HashMap<ClipboardItemId, LoadedPreviewOptions>, HistoryQueryError> {
+    if item_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let preview_text = preview_text_expression("preview_text", query.preview_char_limit);
+    let placeholders = vec!["?"; item_ids.len()].join(", ");
+    let load_html = u8::from(query.load_html_content);
+    let load_images = u8::from(query.load_image_sources);
     let mut statement = connection.prepare(&format!(
         "SELECT
             format_namespace,
@@ -374,18 +381,19 @@ pub(super) fn load_preview_options(
             restore_state,
             f.storage_kind,
             CASE
-                WHEN f.format_kind IN ('html', 'image', 'file_list') THEN f.inline_data
+                WHEN {load_html} AND f.format_kind = 'html' THEN f.inline_data
+                WHEN {load_images} AND f.format_kind IN ('image', 'file_list') THEN f.inline_data
                 ELSE NULL
             END,
             b.sha256,
             b.byte_length,
-            b.relative_path
+            b.relative_path, f.item_id
          FROM clipboard_formats AS f
          LEFT JOIN binary_blobs AS b ON b.id = f.blob_id
-         WHERE f.item_id = ?1
-         ORDER BY format_order"
+         WHERE f.item_id IN ({placeholders})
+         ORDER BY f.item_id, f.format_order"
     ))?;
-    let rows = statement.query_map([item_id], |row| {
+    let rows = statement.query_map(rusqlite::params_from_iter(item_ids), |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -403,10 +411,10 @@ pub(super) fn load_preview_options(
             row.get::<_, Option<Vec<u8>>>(13)?,
             row.get::<_, Option<i64>>(14)?,
             row.get::<_, Option<String>>(15)?,
+            row.get::<_, i64>(16)?,
         ))
     })?;
-    let mut previews = Vec::new();
-    let mut image_sources = Vec::<Option<ImagePreviewSource>>::new();
+    let mut groups = HashMap::<_, (Vec<FormatPreview>, Vec<Option<ImagePreviewSource>>)>::new();
     for row in rows {
         let (
             format_namespace,
@@ -425,7 +433,9 @@ pub(super) fn load_preview_options(
             blob_sha256,
             blob_byte_length,
             blob_relative_path,
+            item_id,
         ) = row?;
+        let (previews, image_sources) = groups.entry(item_id).or_default();
         let char_count = char_count.unwrap_or(0);
         let content_kind = content_kind.unwrap_or_else(|| "unknown".to_owned());
         let known_format = FormatKind::from_str(&format_kind).is_some();
@@ -461,12 +471,12 @@ pub(super) fn load_preview_options(
             blob_byte_length,
             blob_relative_path,
         );
-        if supported_storage && load_html_content && preview.role() == FormatRole::Html {
+        if supported_storage && query.load_html_content && preview.role() == FormatRole::Html {
             preview.html_content =
-                load_html_content_source(source, html_content_char_limit, blob_store)?;
+                load_html_content_source(source, query.html_content_char_limit, blob_store)?;
             image_sources.push(None);
         } else if supported_storage
-            && load_image_sources
+            && query.load_image_sources
             && matches!(
                 preview.format_kind,
                 FormatKind::Image | FormatKind::FileList
@@ -478,6 +488,22 @@ pub(super) fn load_preview_options(
         }
         previews.push(preview);
     }
+    Ok(groups
+        .into_iter()
+        .map(|(id, (previews, sources))| {
+            (
+                id,
+                select_preview_options(previews, sources, query.load_image_sources),
+            )
+        })
+        .collect())
+}
+
+fn select_preview_options(
+    mut previews: Vec<FormatPreview>,
+    image_sources: Vec<Option<ImagePreviewSource>>,
+    load_image_sources: bool,
+) -> LoadedPreviewOptions {
     if load_image_sources {
         let all = previews.clone();
         for (preview, image_source) in previews.iter_mut().zip(image_sources) {
@@ -504,15 +530,15 @@ pub(super) fn load_preview_options(
             .collect::<Vec<_>>();
         image_fallbacks.sort_by_key(image_fallback_priority);
         visible_previews.extend(image_fallbacks);
-        return Ok(LoadedPreviewOptions {
+        return LoadedPreviewOptions {
             visible: visible_previews,
             all,
-        });
+        };
     }
-    Ok(LoadedPreviewOptions {
+    LoadedPreviewOptions {
         visible: select_user_visible_previews(&previews),
         all: previews,
-    })
+    }
 }
 
 fn parse_image_dimensions(

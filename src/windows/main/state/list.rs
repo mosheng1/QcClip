@@ -1319,25 +1319,19 @@ impl MainWindow {
         let repository = self.history_repository.clone();
         let favorite_repository = self.favorite_repository.clone();
         let query_task = cx.background_spawn(async move {
-            let (record, total) = if active_tab == TabId::Favorites {
-                (
-                    favorite_repository.find_by_id(list_item_id, &query)?,
-                    favorite_repository.count(&query)?,
-                )
+            let record = if active_tab == TabId::Favorites {
+                favorite_repository.find_by_id(list_item_id, &query)?
             } else {
-                (
-                    repository.find_by_id_scoped(list_item_id, &query, &policy)?,
-                    repository.count_scoped(&query, &policy)?,
-                )
+                repository.find_by_id_scoped(list_item_id, &query, &policy)?
             };
             let snapshot = if active_tab == TabId::Favorites {
                 favorite_repository.ordered_snapshot(&query)?
             } else {
                 repository.ordered_snapshot_scoped(&query, &policy)?
             };
-            Result::<(Option<HistoryListRecord>, usize, ListOrderSnapshot), HistoryQueryError>::Ok(
-                (record, total, snapshot),
-            )
+            Result::<(Option<HistoryListRecord>, ListOrderSnapshot), HistoryQueryError>::Ok((
+                record, snapshot,
+            ))
         });
         cx.spawn(async move |this, cx| {
             let result = query_task.await;
@@ -1347,8 +1341,8 @@ impl MainWindow {
                         return;
                     }
                     match result {
-                        Ok((record, total, snapshot)) => {
-                            this.apply_list_record(list_item_id, record, total, snapshot)
+                        Ok((record, snapshot)) => {
+                            this.apply_list_record(list_item_id, record, snapshot)
                         }
                         Err(error) => tracing::error!("列表增量更新失败：{error}"),
                     }
@@ -1525,12 +1519,12 @@ impl MainWindow {
         &mut self,
         list_item_id: HistoryItemId,
         record: Option<HistoryListRecord>,
-        total: usize,
         snapshot: ListOrderSnapshot,
     ) {
         if self.list_drag_source_id.is_some() {
             return;
         }
+        let total = snapshot.ids.len();
         let was_loaded = self.loaded_items.contains_key(&list_item_id);
         let has_record = record.is_some();
         self.list_heatmap.replace(snapshot.paste_counts);
