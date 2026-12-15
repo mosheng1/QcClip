@@ -889,6 +889,7 @@ fn appearance_requires_global_refresh(
 
 fn background_image_needs_refresh(current: &AppearanceConfig, next: &AppearanceConfig) -> bool {
     current.background_image_path != next.background_image_path
+        || current.background_image_blur != next.background_image_blur
         || (current.window_material != WindowMaterial::CustomImage
             && next.window_material == WindowMaterial::CustomImage)
 }

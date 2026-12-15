@@ -122,7 +122,10 @@ impl ThemeRegistry {
         // Load theme in the background.
         cx.spawn(async move |cx| {
             _ = cx.update(|cx| {
-                if let Err(err) = Self::_watch_themes_dir(themes_dir, cx) {
+                // 确定性调度器只允许同线程唤醒，测试时仍加载主题，原生监听由集成测试覆盖。
+                if !cx.is_test()
+                    && let Err(err) = Self::_watch_themes_dir(themes_dir, cx)
+                {
                     tracing::error!("Failed to watch themes directory: {}", err);
                 }
 

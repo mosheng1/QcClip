@@ -211,14 +211,14 @@ impl SettingsWindowView {
             .when(section == TabBarSection::Tags, |style| {
                 style.w(ui_rem(72.0)).flex_none()
             })
-            .on_prepaint(move |prepaint, _, _| measured_size.set(prepaint.bounds.size))
+            .on_prepaint_bounds(move |prepaint, _, _| measured_size.set(prepaint.size))
             .when(dragging, |style| style.invisible())
             .on_drop(cx.listener(move |view, drag: &SectionDrag, _, cx| {
                 cx.stop_propagation();
                 hide_drag_preview(cx);
                 save_layout(view, |layout| layout.move_section(drag.0, section), cx);
             }))
-            .on_drag_over::<SectionDrag>(move |style, drag, _, _| {
+            .drag_over::<SectionDrag>(move |style, drag, _, _| {
                 if drag.0 != section {
                     style.bg(theme.secondary_hover)
                 } else {
@@ -260,7 +260,7 @@ impl SettingsWindowView {
                     theme.secondary_hover
                 })
             })
-            .on_prepaint(move |prepaint, _, _| measured_size.set(prepaint.bounds.size))
+            .on_prepaint_bounds(move |prepaint, _, _| measured_size.set(prepaint.size))
             .when(dragging, |style| style.invisible())
             .managed_tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -287,7 +287,7 @@ impl SettingsWindowView {
                     hide_drag_preview(cx);
                     save_layout(view, |layout| layout.move_button(drag.0, button), cx);
                 }))
-                .on_drag_over::<ButtonDrag>(move |style, drag, _, _| {
+                .drag_over::<ButtonDrag>(move |style, drag, _, _| {
                     if drag.0 != button && drag.0.group() == button.group() {
                         style.bg(theme.secondary_hover).border_color(theme.primary)
                     } else {

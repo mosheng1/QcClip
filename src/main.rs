@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+extern crate gpui_kit as gpui;
+
 mod app;
 mod app_paths;
 mod assets;

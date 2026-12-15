@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, DisplayId, ElementId, Entity, FontWeight,
-    IntoElement, KeyDownEvent, PromptButton, PromptLevel, Render, ScrollWheelEvent, Subscription,
+    IntoElement, KeyDownEvent, PromptButton, PromptLevel, Render, ScrollEvent, Subscription,
     TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
     WindowDecorations, WindowHandle, WindowKind, WindowOptions, div, px, relative, rgb, size,
 };
@@ -114,7 +114,7 @@ fn open_with_title(
 ) -> Result<WindowHandle<Root>, String> {
     let title = i18n::translator(cx).translate(title_key);
     let window = cx
-        .open_window(
+        .open_window_sync(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     display_id,
@@ -248,7 +248,7 @@ impl CustomTextEditor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().colors;
-        let material_enabled = theme.background.alpha < 0.999;
+        let material_enabled = theme.background.a < 0.999;
         let tag_chip_surface = material_surface(theme.background, material_enabled, 0.68);
         let translator = i18n::translator(cx);
         let selected_names = self
@@ -444,7 +444,7 @@ impl CustomTextEditor {
 impl Render for CustomTextEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().colors;
-        let material_enabled = theme.background.alpha < 0.999;
+        let material_enabled = theme.background.a < 0.999;
         let editor_surface = material_surface(theme.background, material_enabled, 0.88);
         let editor_border = material_surface(theme.input, material_enabled, 0.82);
         let translator = i18n::translator(cx);
@@ -470,7 +470,7 @@ impl Render for CustomTextEditor {
             |_, _, _| (),
             move |bounds, _, window, _| {
                 let editor_view = editor_view.clone();
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture
                         && bounds.contains(&event.position)
                         && event.modifiers.control
@@ -751,14 +751,14 @@ fn parse_tag_color(color: &str, fallback: gpui::Hsla) -> gpui::Hsla {
         && value.chars().all(|character| character.is_ascii_hexdigit())
         && let Ok(value) = u32::from_str_radix(value, 16)
     {
-        return gpui::rgb_to_hsla(rgb(value));
+        return gpui::Hsla::from(rgb(value));
     }
     fallback
 }
 
 fn material_surface(color: gpui::Hsla, material_enabled: bool, opacity: f32) -> gpui::Hsla {
     if material_enabled {
-        gpui::ColorExt::opacity(&color, opacity)
+        gpui::Hsla::opacity(&color, opacity)
     } else {
         color
     }
@@ -913,7 +913,7 @@ mod tests {
             editor.read_with(cx, |editor, _| editor.line_height().unwrap()) > initial_line_height
         );
         let offset = editor.read_with(cx, |editor, _| editor.scroll_offset());
-        visual.simulate_event(ScrollWheelEvent {
+        visual.simulate_event(ScrollEvent {
             position: point(px(200.0), px(200.0)),
             delta: ScrollDelta::Lines(point(0.0, -1.0)),
             modifiers: Modifiers {

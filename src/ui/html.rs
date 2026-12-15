@@ -1568,23 +1568,23 @@ fn parse_font_weight(value: &str) -> Option<FontWeight> {
 fn parse_color(value: &str) -> Option<Hsla> {
     let color = csscolorparser::Color::from_html(value).ok()?;
     let [r, g, b, a] = color.to_array();
-    Some(gpui::rgb_to_hsla(Rgba::new(r, g, b, a)))
+    Some(gpui::Hsla::from(Rgba { r, g, b, a }))
 }
 
 fn code_background() -> Hsla {
-    gpui::rgb_to_hsla(rgba(0x00000018))
+    gpui::Hsla::from(rgba(0x00000018))
 }
 
 fn mark_background() -> Hsla {
-    gpui::rgb_to_hsla(rgba(0xFDE68AFF))
+    gpui::Hsla::from(rgba(0xFDE68AFF))
 }
 
 fn link_color() -> Hsla {
-    gpui::rgb_to_hsla(rgba(0x2563EBFF))
+    gpui::Hsla::from(rgba(0x2563EBFF))
 }
 
 fn table_border() -> Hsla {
-    gpui::rgb_to_hsla(rgba(0x64748B99))
+    gpui::Hsla::from(rgba(0x64748B99))
 }
 
 #[cfg(test)]

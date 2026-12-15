@@ -399,7 +399,7 @@ pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Si
         let trigger = Rc::new(RefCell::new(TooltipTrigger::default()));
         let trigger_writer = trigger.clone();
 
-        self.on_prepaint(move |bounds, window, cx| {
+        self.on_prepaint_bounds(move |bounds, window, cx| {
             if cx.has_global::<WindowTooltipHost>() {
                 let bounds = bounds.intersect(&window.content_mask().bounds);
                 let state = window.use_keyed_state("window-tooltip-trigger", cx, |_, _| {

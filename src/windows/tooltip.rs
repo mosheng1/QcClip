@@ -6,7 +6,7 @@ use std::{
 use gpui::prelude::*;
 use gpui::{
     AnyView, AnyWindowHandle, App, AvailableSpace, Bounds, Context, DispatchPhase, EntityId,
-    Global, MouseDownEvent, PathBuilder, Pixels, Point, Render, Role, ScrollWheelEvent, Size, Task,
+    Global, MouseDownEvent, PathBuilder, Pixels, Point, Render, Role, ScrollEvent, Size, Task,
     WeakEntity, Window, WindowHandle, canvas, div, point, px, size,
 };
 use gpui_component::{
@@ -133,7 +133,7 @@ impl TooltipService {
                             Self::dismiss(cx);
                         }
                     });
-                    window.on_mouse_event(|_: &ScrollWheelEvent, phase, _, cx| {
+                    window.on_mouse_event(|_: &ScrollEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
                             Self::dismiss(cx);
                         }
@@ -610,7 +610,7 @@ impl Render for TooltipWindow {
         // 新承载区尚未提交时沿用当前坐标系，避免旧交换链上的气泡提前跳位。
         let bounds = self.last_bounds.unwrap_or(bounds);
         let mut background = cx.theme().popover;
-        background.alpha = 1.0;
+        background.a = 1.0;
         let dark = cx.theme().mode.is_dark();
         let border = if dark {
             gpui::hsla(0.0, 0.0, 1.0, 0.2)
@@ -1341,11 +1341,12 @@ mod tests {
                     gpui::MouseButton::Left,
                     gpui::Modifiers::default(),
                 ),
-                _ => visual.simulate_event(ScrollWheelEvent {
+                _ => visual.simulate_event(ScrollEvent {
                     position: point(px(10.0), px(10.0)),
                     delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(20.0))),
                     modifiers: gpui::Modifiers::default(),
                     touch_phase: gpui::TouchPhase::Moved,
+                    source: gpui::ScrollSource::Pointer,
                 }),
             }
             visual.update(|_, cx| assert!(cx.global::<TooltipService>().request.is_none()));
@@ -1534,7 +1535,7 @@ mod tests {
         let result = succeeded.clone();
         let diagnostics = Rc::new(Cell::new((false, false, false, false, false, false)));
         let test_diagnostics = diagnostics.clone();
-        gpui_platform::application().run(move |cx| {
+        gpui::application().run(move |cx| {
             gpui_component::init(cx);
             crate::config_runtime::ConfigRuntime::install(directory.path().join("config.json"), cx);
             crate::window_material::install(cx);

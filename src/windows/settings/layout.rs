@@ -16,7 +16,6 @@ use super::{SETTINGS_TITLE_BAR_HEIGHT, SettingsPage, SettingsWindowView};
 use crate::ui::common::window_title_bar;
 use crate::ui::hover_icon_path;
 use crate::{config_runtime, i18n};
-use gpui::ColorExt as _;
 
 const SETTINGS_NAV_BUTTON_HEIGHT: f32 = 34.0;
 const SETTINGS_NAV_GAP: f32 = 4.0;

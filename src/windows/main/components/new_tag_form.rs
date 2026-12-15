@@ -175,11 +175,11 @@ impl NewTagForm {
         let color = self
             .selected_color
             .and_then(|index| Self::color_options(theme).get(index).copied())
-            .map(gpui::hsla_to_rgba)
+            .map(gpui::Rgba::from)
             .map(|color| {
-                (color.color.red * 255.0).round() as u32 * 0x010000
-                    + (color.color.green * 255.0).round() as u32 * 0x000100
-                    + (color.color.blue * 255.0).round() as u32
+                (color.r * 255.0).round() as u32 * 0x010000
+                    + (color.g * 255.0).round() as u32 * 0x000100
+                    + (color.b * 255.0).round() as u32
             })
             .unwrap_or(self.custom_color);
         format!("#{color:06X}")

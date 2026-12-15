@@ -32,6 +32,10 @@ impl Assets {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        // Kit 内置控件使用独立的图标路径，应用图标仍由下方的内嵌资源提供。
+        if path.starts_with("icons/") {
+            return gpui::assets::Assets.load(path);
+        }
         let Some(asset_path) = path.strip_prefix("assets/") else {
             // 非内嵌 assets/ 路径按本地文件系统读取（如数据目录里的搜索引擎图标）。
             return match std::fs::read(path) {

@@ -1,10 +1,9 @@
-use std::time::Duration;
-
+use super::hover_transition;
 use gpui::{
-    App, DurationWithEasing, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, px, svg,
+    App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, px, svg,
 };
-use gpui_component::{ButtonAnimationConfig, Icon};
+use gpui_component::Icon;
 
 use crate::ui::scale::ui_rem;
 
@@ -50,7 +49,6 @@ struct HoverIcon {
 
 impl RenderOnce for HoverIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let config = ButtonAnimationConfig::current(cx);
         let icon_size = px(self.size * crate::ui::scale::theme_scale(cx));
         let icon = svg()
             .path(self.path)
@@ -62,18 +60,22 @@ impl RenderOnce for HoverIcon {
         // 避免过渡任务持续刷新整个应用。
         let icon = if window.is_window_hovered()
             && crate::windows::menu::MenuService::hover_animation_allowed(cx)
-            && config.icon_hover_enabled
             && crate::config_runtime::animation_enabled(
                 cx,
                 crate::config::AnimationKind::IconHoverScale,
             ) {
-            let motion =
-                Duration::from_millis(config.icon_hover_duration_ms).with_easing(gpui::ease_in_out);
             icon.id(format!("{}-icon", self.group))
-                .transitions(|transitions| transitions.size(motion))
-                .group_hover(self.group, |style| {
-                    style.size(icon_size * config.icon_hover_scale)
+                .animate_layout(move |style, window, cx| {
+                    let target = if style.size.width == icon_size.into() {
+                        1.0
+                    } else {
+                        1.12
+                    };
+                    let scale = hover_transition(target, 140, window, cx);
+                    let side = (icon_size * scale).into();
+                    style.size = gpui::size(side, side);
                 })
+                .group_hover(self.group, |style| style.size(icon_size * 1.12))
                 .into_any_element()
         } else {
             icon.into_any_element()

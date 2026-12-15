@@ -133,9 +133,10 @@ pub(crate) fn open_settings_window(cx: &mut App) {
         appears_transparent: true,
         ..Default::default()
     };
-    let result = cx.open_window(
+    let result = cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::centered(
+                None,
                 size(px(SETTINGS_WINDOW_WIDTH), px(SETTINGS_WINDOW_HEIGHT)),
                 cx,
             )),

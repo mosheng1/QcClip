@@ -13,8 +13,7 @@ use gpui_component::input::NumberInput;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{
-    Colorize as _, Disableable as _, Selectable as _, Sizable as _, h_flex, tooltip::Tooltip,
-    v_flex,
+    Disableable as _, Selectable as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex,
 };
 
 use super::super::{DataStatsScope, SettingsWindowView, components, parse_optional_limit};

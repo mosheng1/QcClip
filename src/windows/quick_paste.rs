@@ -18,8 +18,8 @@ use crate::{
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, DisplayId, Global, IsZero as _, ObjectFit, Pixels, Point, Render,
-    RenderImage, ScrollWheelEvent, SharedString, Window, WindowHandle, div, img, point, px,
-    relative, size,
+    RenderImage, ScrollEvent, SharedString, Window, WindowHandle, div, img, point, px, relative,
+    size,
 };
 use gpui_component::{Icon, IconNamed, Sizable as _};
 
@@ -967,7 +967,7 @@ impl QuickPasteWindowView {
         self.apply_reveal_clip(window);
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent, window: &Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
         let delta = crate::ui::smooth_scroll::vertical_wheel_delta(
             event.delta.pixel_delta(window.line_height()),
             event.modifiers.shift,
@@ -1591,7 +1591,7 @@ impl Render for QuickPasteWindowView {
                             }
                         })),
                 )
-                .on_scroll_wheel(cx.listener(|view, event: &ScrollWheelEvent, window, cx| {
+                .on_scroll(cx.listener(|view, event: &ScrollEvent, window, cx| {
                     window.prevent_default();
                     view.scroll(event, window, cx);
                 }))
@@ -1605,7 +1605,7 @@ impl Render for QuickPasteWindowView {
                     (start..(start + self.visible_row_count()).min(self.list_ids.len()))
                         .map(|index| self.render_record(index, cx)),
                 )
-                .on_scroll_wheel(cx.listener(|view, event: &ScrollWheelEvent, window, cx| {
+                .on_scroll(cx.listener(|view, event: &ScrollEvent, window, cx| {
                     window.prevent_default();
                     view.scroll(event, window, cx);
                 }))

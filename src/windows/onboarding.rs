@@ -139,9 +139,10 @@ pub(crate) fn open_onboarding_window(cx: &mut App) {
     }
 
     let title = i18n::translator(cx).translate("onboarding.window.title");
-    let result = cx.open_window(
+    let result = cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::centered(
+                None,
                 size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
                 cx,
             )),

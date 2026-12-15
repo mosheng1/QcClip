@@ -1,8 +1,8 @@
+use gpui::init;
 use gpui::{
     App, AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowKind,
     WindowOptions, px, size,
 };
-use gpui_component::init;
 
 use crate::{
     app_paths::AppPaths,
@@ -144,7 +144,7 @@ pub fn run() {
     let mut clipboard_monitor = clipboard_monitor;
     let mut clipboard_events = clipboard_events;
     let state_path = app_paths.state_path();
-    gpui_platform::application()
+    gpui::application()
         .with_assets(Assets::new())
         .run(move |cx: &mut App| {
             init(cx);
@@ -282,7 +282,7 @@ pub fn run() {
             let initial_logical_size = bounds.size;
 
             let main_window = cx
-                .open_window(
+                .open_window_sync(
                     main_window_options(bounds, display_id),
                     {
                         let history_repository = history_repository.clone();

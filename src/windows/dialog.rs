@@ -132,7 +132,7 @@ pub(crate) fn dialog_footer(actions: Vec<AnyElement>, theme: ThemeColor) -> impl
             div()
                 .h(px(1.0))
                 .w_full()
-                .bg(gpui::ColorExt::opacity(&theme.border, 0.72)),
+                .bg(gpui::Hsla::opacity(&theme.border, 0.72)),
         )
         .child(div().flex().justify_end().gap(px(6.0)).children(actions))
 }

@@ -56,17 +56,21 @@ enum Event {
 }
 
 fn run(job: InstallJob, directory: PathBuf) {
-    gpui_platform::application()
+    gpui::application()
         .with_assets(crate::assets::Assets::new())
         .run(move |cx: &mut App| {
-            gpui_component::init(cx);
+            gpui::init(cx);
             cx.on_window_closed(|cx, _| {
                 cx.quit();
             })
             .detach();
-            let result = cx.open_window(
+            let result = cx.open_window_sync(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::centered(size(px(480.0), px(240.0)), cx)),
+                    window_bounds: Some(WindowBounds::centered(
+                        None,
+                        size(px(480.0), px(240.0)),
+                        cx,
+                    )),
                     titlebar: Some(gpui::TitlebarOptions {
                         title: Some("QcClip 自动更新".into()),
                         ..Default::default()
@@ -139,7 +143,6 @@ fn run(job: InstallJob, directory: PathBuf) {
             );
             if let Ok(handle) = &result {
                 let _ = handle.update(cx, |_, window, _| {
-                    window.set_visible(true);
                     window.activate_window();
                 });
             }

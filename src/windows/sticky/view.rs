@@ -3,13 +3,12 @@ use gpui_component::tooltip::ManagedTooltipExt as _;
 
 use std::{collections::HashMap, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
-use gpui::ColorExt as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight, ListAlignment,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, Render,
-    RenderImage, ScrollWheelEvent, SharedString, Stateful, Subscription, Task,
-    UniformListScrollHandle, Window, div, img, list, px, size, uniform_list,
+    RenderImage, ScrollEvent, SharedString, Stateful, Subscription, Task, UniformListScrollHandle,
+    Window, div, img, list, px, size, uniform_list,
 };
 use gpui_component::{
     ActiveTheme as _,
@@ -1343,7 +1342,7 @@ impl StickyNote {
         );
         let mut hint_background = paper.background.opacity(0.62);
         if material == WindowMaterial::Disabled {
-            hint_background.alpha = 1.0;
+            hint_background.a = 1.0;
         }
         let hint = {
             let text = if zoomed {
@@ -1367,7 +1366,6 @@ impl StickyNote {
                 .py(px(5.0))
                 .rounded(px(8.0))
                 .bg(hint_background)
-                .map(|this| crate::window_material::with_backdrop_blur(this, cx))
                 .border_1()
                 .border_color(paper.border.opacity(0.6))
                 .shadow_sm()
@@ -1395,16 +1393,16 @@ impl StickyNote {
                     gpui::CursorStyle::OpenHand
                 })
             })
-            .on_prepaint(move |prepaint, window, _| {
+            .on_prepaint_bounds(move |prepaint, window, _| {
                 // 视口尺寸在布局后才知道；变化时补绘一帧，让放大后的图片按新尺寸定位。
-                if viewport.get() != prepaint.bounds {
-                    viewport.set(prepaint.bounds);
+                if viewport.get() != prepaint {
+                    viewport.set(prepaint);
                     if zoomed {
                         window.refresh();
                     }
                 }
             })
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 cx.stop_propagation();
                 let delta = f32::from(event.delta.pixel_delta(window.line_height()).y);
                 if event.modifiers.control {
@@ -2041,7 +2039,7 @@ impl Render for StickyNote {
             );
             let mut background = paper.foreground.opacity(0.85);
             if material == WindowMaterial::Disabled {
-                background.alpha = 1.0;
+                background.a = 1.0;
             }
             div()
                 .absolute()
@@ -2057,7 +2055,7 @@ impl Render for StickyNote {
                         .rounded_full()
                         .bg(background)
                         .text_color(gpui::Hsla {
-                            alpha: 1.0,
+                            a: 1.0,
                             ..paper.background
                         })
                         .text_size(ui_rem(12.0))

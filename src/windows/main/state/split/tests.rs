@@ -1006,11 +1006,12 @@ fn all_screen_edges_render_split_panes_with_the_correct_scroll_axis_and_shared_f
                 .as_ref()
                 .set_offset(gpui::point(px(0.0), px(0.0)));
         });
-        visual.simulate_event(ScrollWheelEvent {
+        visual.simulate_event(ScrollEvent {
             position: bounds[0].center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-80.0))),
             modifiers: Modifiers::default(),
             touch_phase: gpui::TouchPhase::Started,
+            source: gpui::ScrollSource::Pointer,
         });
         panes[0].read_with(cx, |pane, _| {
             let offset = pane.list_scroll_handle.offset();

@@ -113,6 +113,8 @@ tray-icon = "=0.24.1"
 [patch.crates-io]
 # 统一裁剪 GPUI 等依赖启用的默认图片格式。
 image = { path = "vendor/image" }
+# 在官方实现上保留同步建窗、跨窗口拖放、命中边界和布局动画接口。
+gpui = { path = "vendor/gpui" }
 # 保留不可激活窗口、浏览器图片拖放等 Windows 原生行为。
 gpui_platform_windows = { path = "vendor/gpui-windows" }
 gpui_renderer_d3d11 = { path = "vendor/gpui-renderer-d3d11" }

@@ -4,7 +4,7 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, Pixels, ScrollWheelEvent, Window, div, px, size,
+    AnyElement, Context, FontWeight, IntoElement, Pixels, ScrollEvent, Window, div, px, size,
 };
 use gpui_component::{
     ActiveTheme as _, VirtualListScrollHandle, scroll::Scrollbar, v_virtual_list,
@@ -85,7 +85,7 @@ pub(crate) fn render_virtual_list<C, F>(
     list_id: &'static str,
     rows: Rc<Vec<ListRow<C>>>,
     scroll_handle: VirtualListScrollHandle,
-    on_scroll_wheel: fn(&mut MainWindow, &ScrollWheelEvent, &mut Window, &mut Context<MainWindow>),
+    on_scroll_wheel: fn(&mut MainWindow, &ScrollEvent, &mut Window, &mut Context<MainWindow>),
     render_items: F,
     cx: &mut Context<MainWindow>,
 ) -> AnyElement
@@ -130,7 +130,7 @@ pub(crate) fn render_sized_virtual_list<F>(
     list_id: &'static str,
     item_sizes: Rc<Vec<gpui::Size<Pixels>>>,
     scroll_handle: VirtualListScrollHandle,
-    on_scroll_wheel: fn(&mut MainWindow, &ScrollWheelEvent, &mut Window, &mut Context<MainWindow>),
+    on_scroll_wheel: fn(&mut MainWindow, &ScrollEvent, &mut Window, &mut Context<MainWindow>),
     render_range: F,
     cx: &mut Context<MainWindow>,
 ) -> AnyElement
@@ -157,7 +157,7 @@ where
         .min_h_0()
         .w_full()
         .overflow_hidden()
-        .on_scroll_wheel(cx.listener(move |this, event, window, cx| {
+        .on_scroll(cx.listener(move |this, event, window, cx| {
             on_scroll_wheel(this, event, window, cx);
         }))
         .child(list)

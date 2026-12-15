@@ -18,10 +18,10 @@ use gpui::Bounds;
 use gpui::prelude::*;
 use gpui::{
     Along as _, Animation, AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, Context,
-    DragMoveEvent, DurationWithEasing, Element, ElementId, Entity, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, MouseButton, ObjectFit, Pixels, Point, PromptLevel,
-    Render, RenderImage, ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement, Window,
-    canvas, div, img, linear_color_stop, linear_gradient, point, px, size,
+    DragMoveEvent, Element, ElementId, Entity, GlobalElementId, InspectorElementId, IntoElement,
+    LayoutId, MouseButton, ObjectFit, Pixels, Point, PromptLevel, Render, RenderImage, ScrollEvent,
+    SharedString, Size, StatefulInteractiveElement, Window, canvas, div, img, linear_color_stop,
+    linear_gradient, point, px, size,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
@@ -1054,7 +1054,7 @@ fn render_rows(
                 reorder::release(this, cx);
             }),
         )
-        .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
             if !event.modifiers.control {
                 PreviewWindowService::hide(cx);
             }
@@ -1225,7 +1225,7 @@ fn render_tag_row(
         highlights.push((
             start..label.len(),
             gpui::HighlightStyle {
-                color: Some(gpui::rgb_to_hsla(gpui::rgb(tag_color_value(&tag.color)))),
+                color: Some(gpui::Hsla::from(gpui::rgb(tag_color_value(&tag.color)))),
                 ..Default::default()
             },
         ));
@@ -1338,7 +1338,6 @@ fn render_hover_actions(
     let visible = display.actions_visibility.is_visible(false);
     let animations_enabled =
         crate::config_runtime::animation_enabled(cx, crate::config::AnimationKind::ListActions);
-    let motion = Duration::from_millis(160).with_easing(gpui::ease_in_out);
     let row_id = item.history_id;
     let item = item.clone();
     let main_window = cx.entity();
@@ -1376,7 +1375,12 @@ fn render_hover_actions(
             .flex_none()
             .overflow_hidden()
             .when(hover_allowed && animations_enabled, |this| {
-                this.transitions(|transitions| transitions.w(motion.clone()).opacity(motion))
+                this.animate_layout(move |style, window, cx| {
+                    let progress =
+                        crate::ui::hover_transition(style.opacity.unwrap_or(1.), 160, window, cx);
+                    style.size.width = (expanded_width * progress).into();
+                    style.opacity = Some(progress);
+                })
             })
             .when(
                 hover_allowed && display.actions_visibility == ItemRegionVisibility::Hover,
@@ -1874,7 +1878,7 @@ fn preview_color(preview: Option<&FormatPreview>) -> Option<gpui::Rgba> {
     if preview.text.graphemes(true).count() != preview.char_count {
         return None;
     }
-    Some(gpui::Rgba::new(r, g, b, a))
+    Some(gpui::Rgba { r, g, b, a })
 }
 
 fn color_swatch(color: gpui::Rgba, size: Pixels, border: gpui::Hsla) -> gpui::Div {
@@ -1885,7 +1889,7 @@ fn color_swatch(color: gpui::Rgba, size: Pixels, border: gpui::Hsla) -> gpui::Di
         .flex_shrink_0()
         .rounded(radius)
         .bg(gpui::rgb(0xffffff))
-        .when(color.alpha < 1.0, |this| {
+        .when(color.a < 1.0, |this| {
             this.child(
                 div()
                     .absolute()
@@ -1992,7 +1996,7 @@ fn render_item_surface<T>(
         gpui::transparent_black()
     } else if !metrics.horizontal {
         let mut background = theme.popover;
-        background.alpha = 1.0;
+        background.a = 1.0;
         crate::window_material::overlay_surface_color(cx, background)
     } else {
         theme.popover
@@ -2060,9 +2064,6 @@ fn render_item_surface<T>(
         .border_color(theme.border)
         .bg(info_bar_background)
         .rounded_bl(px(6.0))
-        .when(!metrics.horizontal, |this| {
-            crate::window_material::with_backdrop_blur(this, cx)
-        })
         .children(hover_actions)
         .when(identity_count > 0, |this| this.child(identity));
     let toolbar_visible = (identity_count > 0 && display.toolbar_visibility.is_visible(false))
@@ -2256,12 +2257,12 @@ fn render_item_surface<T>(
         let material = crate::window_material::supported_material(
             config_runtime::appearance_config(cx).window_material,
         );
-        background.alpha = if material == WindowMaterial::Disabled {
+        background.a = if material == WindowMaterial::Disabled {
             1.0
         } else {
             0.5
         };
-        row = crate::window_material::with_backdrop_blur(row.bg(background), cx);
+        row = row.bg(background);
         if has_toolbar {
             row = row.child(
                 div()
@@ -2409,7 +2410,7 @@ fn render_item_surface<T>(
         let hover_color = if metrics.horizontal {
             let surface_theme = crate::window_material::excluded_window_theme(cx);
             let mut color = surface_theme.background;
-            color.alpha = 1.0;
+            color.a = 1.0;
             color
         } else {
             theme.list_hover
@@ -2534,11 +2535,11 @@ fn render_item_border(
         )
     };
 
-    let mut border = div().absolute().inset_0().border_color(color);
+    let mut border = div().absolute().top_0().left_0().bg(color);
     border = if horizontal {
-        border.border_t_3()
+        border.right_0().h(px(3.))
     } else {
-        border.border_l_3()
+        border.bottom_0().w(px(3.))
     };
     if list_item_style == ListItemStyle::Seamless {
         border = if horizontal {
@@ -2558,11 +2559,37 @@ fn paint_card_border(
     horizontal: bool,
 ) {
     let quad = card_border_quad(bounds, border_color, status_color, horizontal);
-    if status_color.is_some() {
-        // 共用几何轮廓，底层保留普通边框，上层只让状态色淡出。
-        window.paint_quad(quad.clone().border_color(border_color));
+    window.paint_quad(quad.clone().border_color(border_color));
+    if let Some(status_color) = status_color {
+        // 官方边框只接受纯色，在圆角范围内分段裁剪，使状态色沿边缘逐渐消失。
+        let radius = f32::from(quad.corner_radii.top_left);
+        let end = radius + 2.;
+        let mut start = 0.;
+        while start < end {
+            let next = if start == 0. {
+                STATUS_BORDER_WIDTH
+            } else {
+                (start + 1.).min(end)
+            };
+            let mut clip = bounds;
+            if horizontal {
+                clip.origin.y += px(start);
+                clip.size.height = px(next - start);
+            } else {
+                clip.origin.x += px(start);
+                clip.size.width = px(next - start);
+            }
+            let color = status_color.opacity(status_border_opacity(start, radius));
+            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                window.paint_quad(quad.clone().border_color(color));
+            });
+            start = next;
+        }
     }
-    window.paint_quad(quad);
+}
+
+fn status_border_opacity(distance: f32, radius: f32) -> f32 {
+    ((radius + 2. - distance) / (radius + 2. - STATUS_BORDER_WIDTH).max(1.)).clamp(0., 1.)
 }
 
 fn card_border_quad(
@@ -2575,26 +2602,14 @@ fn card_border_quad(
         .min(bounds.size.width / 2.0)
         .min(bounds.size.height / 2.0);
     let mut widths = gpui::Edges::all(px(CARD_BORDER_WIDTH));
-    let color = if let Some(status_color) = status_color {
-        let length = if horizontal {
+    if status_color.is_some() {
+        if horizontal {
             widths.top = px(STATUS_BORDER_WIDTH);
-            bounds.size.height
         } else {
             widths.left = px(STATUS_BORDER_WIDTH);
-            bounds.size.width
-        };
-        let length = f32::from(length).max(1.0);
-        let mut transparent_status = status_color;
-        transparent_status.alpha = 0.0;
-        // 保持状态色的色相，仅降低透明度，避免半透明深色边框把接缝染黑。
-        linear_gradient(
-            if horizontal { 180.0 } else { 90.0 },
-            linear_color_stop(status_color, STATUS_BORDER_WIDTH / length),
-            linear_color_stop(transparent_status, (f32::from(radius) + 2.0) / length),
-        )
-    } else {
-        border_color.into()
-    };
+        }
+    }
+    let color = status_color.unwrap_or(border_color);
     gpui::quad(
         bounds,
         radius,
@@ -2635,7 +2650,7 @@ fn render_drag_preview(
     };
     let theme = crate::window_material::excluded_window_theme(cx);
     let preview_background =
-        gpui::ColorExt::opacity(&theme.background, DRAG_PREVIEW_BACKGROUND_OPACITY);
+        gpui::Hsla::opacity(&theme.background, DRAG_PREVIEW_BACKGROUND_OPACITY);
     let mut item = drag.item.clone();
     item.shortcut = shortcut.to_owned();
     let row_width = if drag.list_item_style == ListItemStyle::Card {
@@ -3148,8 +3163,8 @@ fn render_row(
         let drag_window = main_window.clone();
         if list_item_style == ListItemStyle::Seamless {
             let preview_size = preview_size.clone();
-            row = row.on_prepaint(move |prepaint, _, _| {
-                preview_size.set(Some(prepaint.bounds.size));
+            row = row.on_prepaint_bounds(move |prepaint, _, _| {
+                preview_size.set(Some(prepaint.size));
             });
         }
         row = row
@@ -3325,7 +3340,7 @@ fn render_row(
     };
     let left_click_target = middle_click_target.clone();
     let row = row
-        .on_scroll_wheel(cx.listener(move |_, event, window, cx| {
+        .on_scroll(cx.listener(move |_, event, window, cx| {
             PreviewWindowService::handle_wheel(preview_source, event, window, cx);
         }))
         .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -3648,6 +3663,7 @@ fn render_row(
         });
 
     let mut row = div()
+        .id(("clipboard-row-motion", row_id as u64))
         .relative()
         .h(metrics.content_height)
         .w_full()
@@ -3672,9 +3688,16 @@ fn render_row(
     if hover_allowed
         && crate::config_runtime::animation_enabled(cx, crate::config::AnimationKind::ListItemHover)
     {
-        let hover_motion = Duration::from_millis(160).with_easing(gpui::ease_in_out);
         row = row
-            .transitions(|transitions| transitions.top(hover_motion))
+            .animate_layout(|style, window, cx| {
+                let target = if style.inset.top == ui_rem(-2.).into() {
+                    -2.
+                } else {
+                    0.
+                };
+                style.inset.top =
+                    ui_rem(crate::ui::hover_transition(target, 160, window, cx)).into();
+            })
             .group_hover(hover_group.clone(), |this| this.top(ui_rem(-2.0)));
     }
 
@@ -3787,7 +3810,7 @@ fn render_tag_item_drop_overlay(
         .items_center()
         .justify_center()
         .px(ui_rem(8.0))
-        .bg(gpui::ColorExt::opacity(&theme.popover, 0.78))
+        .bg(gpui::Hsla::opacity(&theme.popover, 0.78))
         .text_size(ui_rem(13.0))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.foreground)
@@ -3916,14 +3939,6 @@ fn with_load_animation(
 struct OffsetElement {
     element: Option<AnyElement>,
     offset: Point<Pixels>,
-}
-
-impl IntoElement for OffsetElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for OffsetElement {
@@ -4092,8 +4107,8 @@ pub(in crate::windows::main) mod tests {
             gpui::point(px(12.0), px(24.0)),
             gpui::size(px(320.0), px(80.0)),
         );
-        let normal_color = gpui::rgb_to_hsla(gpui::rgb(0x808080));
-        let selected_color = gpui::rgb_to_hsla(gpui::rgb(0x4080ff));
+        let normal_color = gpui::Hsla::from(gpui::rgb(0x808080));
+        let selected_color = gpui::Hsla::from(gpui::rgb(0x4080ff));
         let normal = super::card_border_quad(bounds, normal_color, None, false);
         for color in [normal_color, selected_color] {
             let quad = super::card_border_quad(bounds, color, None, false);
@@ -4101,15 +4116,14 @@ pub(in crate::windows::main) mod tests {
             assert_eq!(quad.corner_radii, normal.corner_radii);
             assert!(quad.background.is_transparent());
             assert_eq!(quad.border_widths, gpui::Edges::all(px(1.5)));
-            assert!(quad.border_color.as_solid().is_some());
-            assert_eq!(quad.border_color, gpui::Background::from(color));
+            assert_eq!(quad.border_color, color);
         }
     }
 
     #[test]
     fn card_border_corner_transition_keeps_a_fixed_pixel_length() {
-        let normal_color = gpui::rgb_to_hsla(gpui::rgb(0x4080ff));
-        let status_color = gpui::rgb_to_hsla(gpui::rgb(0xf0a000));
+        let normal_color = gpui::Hsla::from(gpui::rgb(0x4080ff));
+        let status_color = gpui::Hsla::from(gpui::rgb(0xf0a000));
         for (width, height) in [(320.0, 80.0), (640.0, 160.0)] {
             for horizontal in [false, true] {
                 let bounds = gpui::Bounds::new(
@@ -4129,53 +4143,19 @@ pub(in crate::windows::main) mod tests {
                     status.border_widths.top,
                     px(if horizontal { 3.0 } else { 1.5 })
                 );
-                let gpui::BackgroundKind::LinearGradient { angle, stops } =
-                    status.border_color.kind()
-                else {
-                    panic!("状态边框应使用渐变衔接普通边框");
-                };
-                let length = if horizontal { height } else { width };
-                assert_eq!(angle, if horizontal { 180.0 } else { 90.0 });
-                assert!((stops[0].percentage * length - 3.0).abs() < 0.001);
-                assert!((stops[1].percentage * length - 10.0).abs() < 0.001);
-                assert_eq!(
-                    status.border_color.interpolation_space(),
-                    gpui::ColorSpace::Oklab
-                );
-                assert_eq!(stops[0].color, status_color.into());
-                let mut transparent_status = status_color;
-                transparent_status.alpha = 0.0;
-                assert_eq!(stops[1].color, transparent_status.into());
+                assert_eq!(status.border_color, status_color);
+                let radius = f32::from(status.corner_radii.top_left);
+                assert_eq!(super::status_border_opacity(3., radius), 1.);
+                assert_eq!(super::status_border_opacity(10., radius), 0.);
             }
         }
     }
 
     #[test]
-    fn card_border_fade_does_not_interpolate_toward_the_dark_translucent_border() {
-        let bounds = gpui::Bounds::new(
-            gpui::point(px(0.0), px(0.0)),
-            gpui::size(px(320.0), px(80.0)),
-        );
-        let border_color = gpui::rgb_to_hsla(gpui::rgba(0x1118271f));
-        let status_color = gpui::rgb_to_hsla(gpui::rgb(0xe48100));
-        for horizontal in [false, true] {
-            let quad =
-                super::card_border_quad(bounds, border_color, Some(status_color), horizontal);
-            let gpui::BackgroundKind::LinearGradient { stops, .. } = quad.border_color.kind()
-            else {
-                panic!("状态边框应使用透明度渐变");
-            };
-            let from: gpui::Hsla = stops[0].color.into();
-            let to: gpui::Hsla = stops[1].color.into();
-            assert_eq!(from.color, to.color);
-            assert_eq!(from.alpha, 1.0);
-            assert_eq!(to.alpha, 0.0);
-            let base = quad.clone().border_color(border_color);
-            assert_eq!(base.bounds, quad.bounds);
-            assert_eq!(base.corner_radii, quad.corner_radii);
-            assert_eq!(base.border_widths, quad.border_widths);
-            assert_eq!(base.border_color, border_color.into());
-        }
+    fn card_border_fade_preserves_the_status_color() {
+        let color = gpui::Hsla::from(gpui::rgb(0xe48100));
+        let faded = color.opacity(super::status_border_opacity(6.5, 8.));
+        assert_eq!(faded, color.alpha(0.5));
     }
 
     #[test]

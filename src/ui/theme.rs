@@ -7,11 +7,11 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Global, Hsla, Lerp as _, SharedString,
-    Subscription, Window, WindowId, px,
+    App, AppContext as _, BorrowAppContext as _, Global, Hsla, SharedString, Subscription, Window,
+    WindowId, px,
 };
 use gpui_component::{
-    Colorize as _, Root, Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeRegistry, try_parse_color,
+    Root, Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeRegistry, try_parse_color,
 };
 use rust_embed::RustEmbed;
 use serde::Deserialize;
@@ -341,7 +341,6 @@ macro_rules! for_each_theme_color_field {
         $callback!(title_bar_border);
         $callback!(status_bar);
         $callback!(status_bar_border);
-        $callback!(tiles);
         $callback!(warning);
         $callback!(warning_active);
         $callback!(warning_hover);
@@ -367,7 +366,7 @@ fn interpolate_theme_colors(from: ThemeColor, to: ThemeColor, progress: f32) -> 
     let mut colors = from;
     macro_rules! interpolate_field {
         ($field:ident) => {
-            colors.$field = from.$field.lerp(&to.$field, progress);
+            colors.$field = gpui_component::Colorize::mix(&from.$field, to.$field, progress);
         };
     }
     for_each_theme_color_field!(interpolate_field);
@@ -848,11 +847,10 @@ mod tests {
             assert_eq!(theme.mono_font_size, base_mono_size * scale);
         }
 
-        theme.dark_theme = std::rc::Rc::new(gpui_component::ThemeConfig {
-            font_size: Some(20.0),
-            mono_font_size: Some(15.0),
-            ..Default::default()
-        });
+        let mut config = gpui_component::ThemeConfig::default();
+        config.font_size = Some(20.0);
+        config.mono_font_size = Some(15.0);
+        theme.dark_theme = std::rc::Rc::new(config);
         theme.mode = ThemeMode::Dark;
         super::apply_ui_scale(&mut theme, 1.5);
         assert_eq!(theme.font_size, gpui::px(30.0));
@@ -865,10 +863,9 @@ mod tests {
     #[test]
     fn app_font_override_and_reset_respect_the_active_theme() {
         let mut theme = gpui_component::Theme::default();
-        theme.light_theme = std::rc::Rc::new(gpui_component::ThemeConfig {
-            font_family: Some("主题字体".into()),
-            ..Default::default()
-        });
+        let mut config = gpui_component::ThemeConfig::default();
+        config.font_family = Some("主题字体".into());
+        theme.light_theme = std::rc::Rc::new(config);
         theme.dark_theme = std::rc::Rc::new(gpui_component::ThemeConfig::default());
         theme.mode = ThemeMode::Light;
         super::apply_app_font(&mut theme, Some("用户字体"));

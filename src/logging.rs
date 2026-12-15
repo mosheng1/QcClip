@@ -546,7 +546,7 @@ mod tests {
             for _ in 0..2 {
                 tracing::error!(target: "gpui::window", "window not found");
                 tracing::error!(target: "gpui::window", "其他窗口错误");
-                tracing::error!(target: "gpui_ce_windows", "渲染设备失败");
+                tracing::error!(target: "gpui_platform_windows", "渲染设备失败");
                 tracing::error!(target: "QcClip", "RefCell already borrowed");
             }
             tracing::debug!(target: "QcClip::app", "应用调试日志");
@@ -763,7 +763,7 @@ mod tests {
             .with_writer(LogMakeWriter { ordinary, files })
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            tracing::error!(target: "gpui_ce_windows", "渲染设备失败");
+            tracing::error!(target: "gpui_platform_windows", "渲染设备失败");
             tracing::warn!(target: "QcClip", "关键警告");
             tracing::error!(target: "QcClip::app", "关键错误");
             tracing::info!(target: "dependency", "不应出现的普通依赖日志");

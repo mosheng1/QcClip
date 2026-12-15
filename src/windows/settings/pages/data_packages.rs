@@ -18,8 +18,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Render, Window, div, prelude::*,
 };
 use gpui_component::{
-    ActiveTheme as _, Colorize as _, Disableable as _, Selectable as _, Sizable as _,
-    WindowExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,

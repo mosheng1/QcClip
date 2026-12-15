@@ -979,7 +979,16 @@ impl Element for VirtualList {
         cx: &mut App,
     ) {
         if let Some(hitbox) = hitbox.as_ref() {
-            self.paint_scroll_claim(hitbox, window);
+            // 隐藏溢出时由应用处理滚轮和缓动，不应提前消费父容器的事件。
+            let overflow = &self.base.style().overflow;
+            let scrolling = if self.axis.is_vertical() {
+                overflow.y
+            } else {
+                overflow.x
+            };
+            if scrolling == Some(gpui::Overflow::Scroll) {
+                self.paint_scroll_claim(hitbox, window);
+            }
             crate::reveal_tab_focus::viewport(
                 window,
                 Rc::new(self.scroll_handle.clone()),

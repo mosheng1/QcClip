@@ -415,6 +415,7 @@ fn wrap_vertical_search_text(text: &str, window: &Window) -> String {
         for boundary in line_wrapper.wrap_line(
             &[LineFragment::text(line)],
             VERTICAL_SEARCH_TEXT_WIDTH * crate::ui::scale::window_scale(window),
+            Default::default(),
         ) {
             if boundary.ix > start {
                 segments.push(line[start..boundary.ix].to_owned());
