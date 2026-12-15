@@ -23,9 +23,8 @@ compression = "lzma"
 async-channel = "2"
 atomic-write-file = "0.3"
 base64 = "0.22"
-gpui = { git = "https://github.com/gpui-ce/gpui-ce", rev = "8e36ac0921443f036bcc41f3f988a8285a734dc0", package = "gpui-ce" }
-gpui_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "8e36ac0921443f036bcc41f3f988a8285a734dc0", package = "gpui_ce_platform" }
-gpui-component = { path = "vendor/gpui-component/crates/ui", package = "gpui_ce_components" }
+gpui-kit = "=1.0.0"
+gpui-component = { version = "=1.0.0", default-features = false }
 html5ever = "0.27.0"
 markup5ever_rcdom = "0.3.0"
 roxmltree = "0.20"
@@ -41,7 +40,7 @@ global-hotkey = "0.8"
 clipboard-rs = { version = "0.3.5", default-features = false, features = ["wayland"] }
 dunce = "1.0"
 unicode-segmentation = "1.12"
-icu_segmenter = { version = "=2.2.0", features = ["compiled_data"] }
+icu_segmenter = { version = "=2.4.0", features = ["compiled_data"] }
 image = "0.25.10"
 zstd = "0.13"
 zip = { version = "2", default-features = false, features = ["deflate"] }
@@ -70,7 +69,7 @@ embed-resource = "3.0.11"
 zstd = "0.13"
 
 [dev-dependencies]
-gpui = { git = "https://github.com/gpui-ce/gpui-ce", rev = "8e36ac0921443f036bcc41f3f988a8285a734dc0", package = "gpui-ce", features = ["test-support"] }
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
@@ -114,10 +113,6 @@ tray-icon = "=0.24.1"
 [patch.crates-io]
 # 统一裁剪 GPUI 等依赖启用的默认图片格式。
 image = { path = "vendor/image" }
-gpui-ce = { git = "https://github.com/gpui-ce/gpui-ce", rev = "8e36ac0921443f036bcc41f3f988a8285a734dc0", package = "gpui-ce" }
-gpui_ce_macros = { git = "https://github.com/gpui-ce/gpui-ce", rev = "8e36ac0921443f036bcc41f3f988a8285a734dc0", package = "gpui_ce_macros" }
-gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "8e36ac0921443f036bcc41f3f988a8285a734dc0", package = "gpui_ce_platform" }
-
-# 扩展 Windows 原生拖放格式，支持浏览器传入的网络图片地址。
-[patch.'https://github.com/gpui-ce/gpui-ce']
-gpui_ce_windows = { path = 'vendor/gpui-windows' }
+# 保留不可激活窗口、浏览器图片拖放等 Windows 原生行为。
+gpui_platform_windows = { path = "vendor/gpui-windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui-renderer-d3d11" }
