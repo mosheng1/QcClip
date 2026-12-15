@@ -750,7 +750,7 @@ impl MainWindow {
             return false;
         }
 
-        refresh_shortcuts_for_order(&mut self.items, &self.list_order_ids);
+        refresh_shortcuts_for_order(&mut self.items, &self.list_order_positions);
         self.sync_loaded_shortcuts();
         self.reconcile_selection();
         true

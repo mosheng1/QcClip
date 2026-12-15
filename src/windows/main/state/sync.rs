@@ -145,8 +145,7 @@ impl MainWindow {
             previous_order: self.list_order_ids.clone(),
             ids: ids.clone(),
         };
-        let mut query = self.page_query(0, MAX_QUERY_PAGE_SIZE);
-        query.limit = MAX_QUERY_PAGE_SIZE as u32;
+        let query = self.page_query(0, MAX_QUERY_PAGE_SIZE);
         let policy = crate::config_runtime::history_config(cx);
         let history = self.history_repository.clone();
         let favorites = self.favorite_repository.clone();
@@ -201,23 +200,27 @@ impl MainWindow {
         snapshot: ListOrderSnapshot,
     ) {
         let changed_ids: HashSet<_> = changed_ids.iter().copied().collect();
-        let visible_ids: HashSet<_> = snapshot.ids.iter().copied().collect();
+        self.list_order_ids = snapshot.ids;
+        self.list_heatmap.replace(snapshot.paste_counts);
+        self.rebuild_list_order_positions();
         let removed_items: Vec<_> = self
             .loaded_items
             .values()
-            .filter(|item| !visible_ids.contains(&item.history_id))
+            .filter(|item| !self.list_order_positions.contains_key(&item.history_id))
             .map(|item| item.item_id)
             .collect();
         for item_id in removed_items {
             self.invalidate_image_cache_item(item_id);
         }
         self.items.retain(|item| {
-            visible_ids.contains(&item.history_id) && !changed_ids.contains(&item.history_id)
+            self.list_order_positions.contains_key(&item.history_id)
+                && !changed_ids.contains(&item.history_id)
         });
-        self.loaded_items
-            .retain(|id, _| visible_ids.contains(id) && !changed_ids.contains(id));
+        self.loaded_items.retain(|id, _| {
+            self.list_order_positions.contains_key(id) && !changed_ids.contains(id)
+        });
         for record in records {
-            if !visible_ids.contains(&record.history_id) {
+            if !self.list_order_positions.contains_key(&record.history_id) {
                 continue;
             }
             let item = record_to_list_item(record);
@@ -226,9 +229,6 @@ impl MainWindow {
             self.loaded_items.insert(item.history_id, item.clone());
             self.items.push(item);
         }
-        self.list_order_ids = snapshot.ids;
-        self.list_heatmap.replace(snapshot.paste_counts);
-        self.rebuild_list_order_positions();
         self.items.sort_by_key(|item| {
             self.list_order_positions
                 .get(&item.history_id)
@@ -237,11 +237,11 @@ impl MainWindow {
         });
         self.total_item_count = self.list_order_ids.len();
         self.adaptive_item_heights
-            .retain(|id, _| visible_ids.contains(id));
+            .retain(|id, _| self.list_order_positions.contains_key(id));
         self.list_item_load_animations
-            .retain(|id, _| visible_ids.contains(id));
+            .retain(|id, _| self.list_order_positions.contains_key(id));
         self.has_more_items = self.loaded_items.len() < self.total_item_count;
-        refresh_shortcuts_for_order(&mut self.items, &self.list_order_ids);
+        refresh_shortcuts_for_order(&mut self.items, &self.list_order_positions);
         self.sync_loaded_shortcuts();
         self.reconcile_selection();
         self.list_status = if self.total_item_count == 0 {

@@ -543,6 +543,28 @@ fn published_records_without_preview_can_merge_and_hash_conflicts_reuse_the_owne
 }
 
 #[test]
+fn reading_plain_text_skips_unrelated_external_html() {
+    let fixture = Fixture::new(4);
+    let id = fixture.store(&rich("hello", "<b>hello</b>"));
+    let connection = fixture.database.connect_write().unwrap();
+    let item_id = connection
+        .query_row(
+            "SELECT item_id FROM clipboard_history WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(connection.execute("UPDATE binary_blobs SET byte_length = byte_length + 1 WHERE id = (SELECT blob_id FROM clipboard_formats WHERE item_id = ?1 AND format_kind = 'html')", [item_id]).unwrap(), 1);
+    drop(connection);
+    let paste = PasteService::new(fixture.database.clone(), fixture.blobs.clone());
+    assert_eq!(
+        paste.item_plain_text(item_id).unwrap().as_deref(),
+        Some("hello")
+    );
+    assert!(paste.load_payloads_for_item(item_id).is_err());
+}
+
+#[test]
 fn user_edited_text_is_not_overwritten_by_captured_content() {
     let fixture = Fixture::new(65536);
     let id = fixture.store(&text("hello"));

@@ -131,7 +131,7 @@ impl HistoryRepository {
         &self,
         query: &HistoryQuery,
     ) -> Result<Vec<HistoryItemId>, HistoryQueryError> {
-        Ok(self.query_order(query, None, false)?.ids)
+        Ok(self.query_order(query, None, false, None)?.ids)
     }
 
     pub fn ordered_ids_scoped(
@@ -139,7 +139,20 @@ impl HistoryRepository {
         query: &HistoryQuery,
         policy: &HistoryConfig,
     ) -> Result<Vec<HistoryItemId>, HistoryQueryError> {
-        Ok(self.query_order(query, Some(policy), false)?.ids)
+        Ok(self.query_order(query, Some(policy), false, None)?.ids)
+    }
+
+    pub fn history_id_at_scoped(
+        &self,
+        query: &HistoryQuery,
+        policy: &HistoryConfig,
+        index: usize,
+    ) -> Result<Option<HistoryItemId>, HistoryQueryError> {
+        Ok(self
+            .query_order(query, Some(policy), false, Some(index))?
+            .ids
+            .into_iter()
+            .next())
     }
 
     pub fn ordered_snapshot_scoped(
@@ -147,7 +160,7 @@ impl HistoryRepository {
         query: &HistoryQuery,
         policy: &HistoryConfig,
     ) -> Result<ListOrderSnapshot, HistoryQueryError> {
-        self.query_order(query, Some(policy), true)
+        self.query_order(query, Some(policy), true, None)
     }
 
     pub fn invalid_file_history_ids(&self) -> Result<Vec<HistoryItemId>, HistoryQueryError> {
@@ -243,14 +256,16 @@ impl HistoryRepository {
         query: &HistoryQuery,
         policy: Option<&HistoryConfig>,
         include_heat: bool,
+        only_index: Option<usize>,
     ) -> Result<ListOrderSnapshot, HistoryQueryError> {
         // 只读取排序和热度元数据，避免加载完整预览文本及原始内容。
         let connection = self.database.connect_read()?;
-        let needs_item_join = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty());
+        let needs_item_join = only_index.is_some()
+            || query
+                .search
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty());
         let mut conditions = vec![if needs_item_join {
             "i.capture_state = 'ready'".to_owned()
         } else {
@@ -299,9 +314,19 @@ impl HistoryRepository {
         append_history_scope_filter(&mut conditions, &mut parameters, policy);
         append_tag_filter_for_item(&mut conditions, &mut parameters, query, "h.item_id");
 
-        let item_join = needs_item_join
-            .then_some("JOIN clipboard_items AS i ON i.id = h.item_id\n             ")
-            .unwrap_or_default();
+        let item_join = if only_index.is_some() {
+            "CROSS JOIN clipboard_items AS i ON i.id = h.item_id "
+        } else if needs_item_join {
+            "JOIN clipboard_items AS i ON i.id = h.item_id "
+        } else {
+            ""
+        };
+        let limit = if let Some(index) = only_index {
+            parameters.push(Value::Integer(i64::try_from(index).unwrap_or(i64::MAX)));
+            " LIMIT 1 OFFSET ?"
+        } else {
+            ""
+        };
         let columns = if include_heat {
             "h.id, h.paste_count"
         } else {
@@ -314,7 +339,7 @@ impl HistoryRepository {
              ORDER BY h.is_pinned DESC,
                       h.sort_order DESC,
                       h.last_seen_at DESC,
-                      h.id DESC",
+                      h.id DESC{limit}",
             conditions.join(" AND ")
         );
         let mut statement = connection.prepare(&sql)?;
@@ -2423,6 +2448,24 @@ mod tests {
             max_items: Some(1),
             ..Default::default()
         };
+        let unpinned = HistoryQuery {
+            include_pinned: false,
+            ..HistoryQuery::default()
+        };
+        assert_eq!(
+            services
+                .repository
+                .history_id_at_scoped(&unpinned, &policy, 0)
+                .unwrap(),
+            Some(third)
+        );
+        assert_eq!(
+            services
+                .repository
+                .history_id_at_scoped(&unpinned, &policy, 1)
+                .unwrap(),
+            None
+        );
         let page = services
             .repository
             .query_by_ids_scoped(&HistoryQuery::default(), &[second, third, first], &policy)

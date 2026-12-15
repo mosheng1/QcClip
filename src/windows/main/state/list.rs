@@ -965,8 +965,13 @@ impl MainWindow {
                 *existing = item.clone();
             }
         }
-        if self.loaded_items.contains_key(&history_id) {
-            self.loaded_items.insert(history_id, item);
+        if let Some(previous) = self.loaded_items.get_mut(&history_id) {
+            if (previous.note_text != item.note_text || previous.tag_ids != item.tag_ids)
+                && let Some(cache) = &mut self.list_layout_cache
+            {
+                cache.dirty_ids.insert(history_id);
+            }
+            *previous = item;
         }
     }
 
@@ -1090,24 +1095,12 @@ impl MainWindow {
         let Some(source_position) = self.list_order_positions.get(&list_item_id).copied() else {
             return false;
         };
-        let item = record_to_list_item(record.clone());
-        let mut order_ids = std::mem::take(&mut self.list_order_ids);
-        order_ids.remove(source_position);
-        let target_position = if item.is_pinned {
+        let target_position = if record.is_pinned {
             0
         } else {
-            pinned_count.min(order_ids.len())
+            pinned_count.min(self.list_order_ids.len().saturating_sub(1))
         };
-        order_ids.insert(target_position, list_item_id);
-        self.list_heatmap
-            .move_item(source_position, target_position);
-        self.list_order_ids = order_ids;
-        self.reindex_list_order_positions(
-            source_position.min(target_position)..source_position.max(target_position) + 1,
-        );
-        if source_position != target_position {
-            self.invalidate_list_layout_cache();
-        }
+        self.move_list_order_item_to_position(list_item_id, target_position);
         self.apply_loaded_list_record(record);
         self.items.sort_by(compare_list_items);
         refresh_shortcuts_after_move_to(
@@ -1223,16 +1216,9 @@ impl MainWindow {
         });
         let destination_position;
         if let Some(source_position) = source_position {
-            self.list_order_ids.remove(source_position);
-            destination_position = target_position.min(self.list_order_ids.len());
-            self.list_order_ids.insert(destination_position, history_id);
+            destination_position = target_position.min(self.list_order_ids.len().saturating_sub(1));
             self.list_heatmap.update(source_position, item.paste_count);
-            self.list_heatmap
-                .move_item(source_position, destination_position);
-            self.reindex_list_order_positions(
-                source_position.min(destination_position)
-                    ..source_position.max(destination_position) + 1,
-            );
+            self.move_list_order_item_to_position(history_id, destination_position);
         } else {
             destination_position = target_position.min(self.list_order_ids.len());
             self.list_order_ids.insert(destination_position, history_id);
@@ -1257,9 +1243,11 @@ impl MainWindow {
             .retain(|existing| existing.history_id != history_id);
         insert_sorted_item(&mut self.items, item.clone());
         self.loaded_items.insert(history_id, item);
-        if presentation_changed || source_position != Some(destination_position) {
+        if presentation_changed {
             self.adaptive_item_heights.remove(&history_id);
-            self.invalidate_list_layout_cache();
+            if let Some(cache) = &mut self.list_layout_cache {
+                cache.dirty_ids.insert(history_id);
+            }
         }
         if let Some(source_position) = source_position {
             refresh_shortcuts_after_move_to(
@@ -1511,6 +1499,9 @@ impl MainWindow {
                     let mut item = record_to_list_item(record);
                     item.shortcut = format!("Ctrl+{}", index + 1);
                     let history_id = item.history_id;
+                    // 重排期间可能只清空了索引，替换仍保留在行数组中的旧记录。
+                    self.items
+                        .retain(|existing| existing.history_id != history_id);
                     self.loaded_items.insert(history_id, item.clone());
                     insert_sorted_item(&mut self.items, item);
                     newly_loaded.push(history_id);
@@ -1627,7 +1618,7 @@ impl MainWindow {
         {
             self.selected_item_id = self.items.first().map(|item| item.history_id);
         }
-        refresh_shortcuts_for_order(&mut self.items, &self.list_order_ids);
+        refresh_shortcuts_for_order(&mut self.items, &self.list_order_positions);
         if loaded_prefix {
             self.loaded_items = self
                 .items

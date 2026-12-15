@@ -747,20 +747,10 @@ fn show_multi_selection_feedback(
     }
 }
 
-fn refresh_shortcuts_for_order(items: &mut [ClipboardListItem], order_ids: &[HistoryItemId]) {
-    if items.len() < 16 {
-        for item in items {
-            if let Some(index) = order_ids.iter().position(|id| *id == item.history_id) {
-                item.shortcut = format!("Ctrl+{}", index + 1);
-            }
-        }
-        return;
-    }
-    let positions = order_ids
-        .iter()
-        .enumerate()
-        .map(|(index, history_id)| (*history_id, index))
-        .collect::<HashMap<_, _>>();
+fn refresh_shortcuts_for_order(
+    items: &mut [ClipboardListItem],
+    positions: &HashMap<HistoryItemId, usize>,
+) {
     for item in items {
         if let Some(index) = positions.get(&item.history_id) {
             item.shortcut = format!("Ctrl+{}", index + 1);
