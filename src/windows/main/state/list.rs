@@ -4,6 +4,29 @@ use super::*;
 #[path = "list_tests.rs"]
 mod tests;
 
+pub(super) struct InitialListPage {
+    snapshot: ListOrderSnapshot,
+    positions: HashMap<HistoryItemId, usize>,
+    records: Vec<HistoryListRecord>,
+}
+
+impl InitialListPage {
+    pub(super) fn new(snapshot: ListOrderSnapshot, records: Vec<HistoryListRecord>) -> Self {
+        // 跟随查询在后台建立位置索引，避免首帧在界面线程逐条插入。
+        let positions = snapshot
+            .ids
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| (id, index))
+            .collect();
+        Self {
+            snapshot,
+            positions,
+            records,
+        }
+    }
+}
+
 fn saved_item_row_id(
     item_id: ClipboardItemId,
     tab: TabId,
@@ -162,7 +185,13 @@ impl MainWindow {
             .list_order_ids
             .get(offset..page_end)
             .unwrap_or_default()
-            .to_vec();
+            .iter()
+            .copied()
+            .filter(|id| !self.loaded_items.contains_key(id))
+            .collect::<Vec<_>>();
+        if requested_ids.is_empty() {
+            return;
+        }
         self.loading_page_range = Some(offset..page_end);
         let generation = self.query_generation;
         let policy = crate::config_runtime::history_config(cx);
@@ -183,7 +212,7 @@ impl MainWindow {
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
                     if let Some((page_loaded, page_range)) =
-                        this.accept_page_result(generation, page_size, animate_loaded, result)
+                        this.accept_page_result(generation, animate_loaded, result)
                     {
                         if page_loaded {
                             this.load_pending_selection(page_range, cx);
@@ -224,25 +253,16 @@ impl MainWindow {
     }
 
     pub(crate) fn trim_loaded_items(&mut self, visible_range: Range<usize>) {
-        let cache_start = visible_range.start.min(self.total_item_count);
-        let cache_end = visible_range.end.min(self.total_item_count);
-        let mut cached_ids = self
-            .list_order_ids
-            .get(cache_start..cache_end)
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .collect::<HashSet<_>>();
-        if let Some(source_id) = self.list_drag_source_id {
-            cached_ids.insert(source_id);
-        }
-        self.loaded_items
-            .retain(|history_id, _| cached_ids.contains(history_id));
-        self.list_item_load_animations
-            .retain(|history_id, _| cached_ids.contains(history_id));
-
-        self.items
-            .retain(|item| cached_ids.contains(&item.history_id));
+        let keep = |id: &HistoryItemId| {
+            Some(*id) == self.list_drag_source_id
+                || self
+                    .list_order_positions
+                    .get(id)
+                    .is_some_and(|index| visible_range.contains(index))
+        };
+        self.loaded_items.retain(|id, _| keep(id));
+        self.list_item_load_animations.retain(|id, _| keep(id));
+        self.items.retain(|item| keep(&item.history_id));
         self.reconcile_selection();
     }
 
@@ -256,14 +276,10 @@ impl MainWindow {
         if self.loaded_items.is_empty() && !self.loaded_images.is_empty() {
             return;
         }
-        let allowed_history_ids = self
+        let allowed_item_ids: HashSet<_> = self
             .list_order_ids
             .get(cache_range)
             .unwrap_or_default()
-            .iter()
-            .copied()
-            .collect::<HashSet<_>>();
-        let allowed_item_ids: HashSet<_> = allowed_history_ids
             .iter()
             .filter_map(|history_id| self.loaded_items.get(history_id))
             .map(|item| item.item_id)
@@ -464,7 +480,6 @@ impl MainWindow {
         key: &ImagePreviewKey,
         dimensions: ImageDimensions,
     ) {
-        self.invalidate_list_layout_cache();
         for item in self
             .loaded_items
             .values_mut()
@@ -478,26 +493,30 @@ impl MainWindow {
                 if preview.format_namespace == key.format_namespace
                     && preview.format_key == key.format_key
                 {
-                    preview.image_dimensions = Some(dimensions);
+                    if preview.image_dimensions != Some(dimensions) {
+                        preview.image_dimensions = Some(dimensions);
+                        if let Some(cache) = &mut self.list_layout_cache {
+                            cache.dirty_ids.insert(item.history_id);
+                        }
+                    }
                 }
             }
         }
     }
 
-    pub(crate) fn ensure_html_images_for_range(
+    pub(crate) fn ensure_cached_html_images(
         &mut self,
-        range: Range<usize>,
         max_size: (u32, u32),
-        display_priority: ClipboardDisplayPriority,
         cx: &mut Context<Self>,
     ) {
-        for path in self.html_image_paths_for_range(range, display_priority) {
-            if self.loaded_html_images.contains_key(&path)
-                || self.html_image_load_failures.contains(&path)
+        for path in &self.html_image_cache_paths {
+            if self.loaded_html_images.contains_key(path)
+                || self.html_image_load_failures.contains(path)
                 || !self.html_image_loading.insert(path.clone())
             {
                 continue;
             }
+            let path = path.clone();
             let service = self.image_preview_service.clone();
             let task_path = path.clone();
             let task =
@@ -511,7 +530,18 @@ impl MainWindow {
                             Ok(image) if this.html_image_cache_paths.contains(&path) => {
                                 this.loaded_html_images.insert(path, image);
                                 // 图文混排的自适应行高依赖图片尺寸，加载完成后需重新估算。
-                                this.invalidate_list_layout_cache();
+                                if let Some(cache) = &mut this.list_layout_cache {
+                                    cache.dirty_ids.extend(
+                                        this.loaded_items
+                                            .values()
+                                            .filter(|item| {
+                                                item.preview_options
+                                                    .iter()
+                                                    .any(|preview| preview.html_content.is_some())
+                                            })
+                                            .map(|item| item.history_id),
+                                    );
+                                }
                                 cx.notify();
                             }
                             Ok(_) => {}
@@ -680,8 +710,15 @@ impl MainWindow {
                             Ok(paths) => {
                                 let paths = Arc::new(paths);
                                 let view = cx.new(|_| FileListView::new(paths));
+                                if let Some(cache) = &mut this.list_layout_cache {
+                                    cache.dirty_ids.extend(
+                                        this.loaded_items
+                                            .values()
+                                            .filter(|item| item.item_id == key.item_id)
+                                            .map(|item| item.history_id),
+                                    );
+                                }
                                 this.file_list_views.insert(key, view);
-                                this.invalidate_list_layout_cache();
                                 cx.notify();
                             }
                             Err(error) => {
@@ -1395,9 +1432,9 @@ impl MainWindow {
     pub(super) fn page_query(&self, offset: usize, page_size: usize) -> HistoryQuery {
         let mut query = self.history_query();
         query.offset = u32::try_from(offset).unwrap_or(u32::MAX);
-        query.limit = u32::try_from(page_size.saturating_add(1))
+        query.limit = u32::try_from(page_size)
             .unwrap_or(u32::MAX)
-            .min((MAX_QUERY_PAGE_SIZE + 1) as u32);
+            .min(MAX_QUERY_PAGE_SIZE as u32);
         query.preview_char_limit = Some(LIST_PREVIEW_CHAR_LIMIT);
         query.load_image_sources = true;
         query.load_html_content = true;
@@ -1408,22 +1445,25 @@ impl MainWindow {
     pub(super) fn accept_query_result(
         &mut self,
         generation: u64,
-        result: Result<(ListOrderSnapshot, Vec<HistoryListRecord>), HistoryQueryError>,
+        result: Result<InitialListPage, HistoryQueryError>,
     ) -> bool {
         if generation != self.query_generation {
             return false;
         }
         match result {
-            Ok((snapshot, records)) => {
+            Ok(InitialListPage {
+                snapshot,
+                positions,
+                records,
+            }) => {
                 self.total_item_count = snapshot.ids.len();
                 self.list_heatmap.replace(snapshot.paste_counts);
                 self.list_order_ids = snapshot.ids;
-                self.rebuild_list_order_positions();
-                let (records, has_more) = split_page(records, INITIAL_PAGE_SIZE);
+                self.list_order_positions = positions;
                 let items = records.into_iter().map(record_to_list_item).collect();
                 self.is_loading_more = false;
                 self.replace_items(items);
-                self.has_more_items = has_more || self.loaded_items.len() < self.total_item_count;
+                self.has_more_items = self.loaded_items.len() < self.total_item_count;
             }
             Err(error) => {
                 self.items.clear();
@@ -1447,7 +1487,6 @@ impl MainWindow {
     pub(super) fn accept_page_result(
         &mut self,
         generation: u64,
-        page_size: usize,
         animate_loaded: bool,
         result: Result<Vec<HistoryListRecord>, HistoryQueryError>,
     ) -> Option<(bool, Range<usize>)> {
@@ -1459,41 +1498,25 @@ impl MainWindow {
         let page_loaded = match result {
             Ok(records) => {
                 let page_loaded = !records.is_empty();
-                let (records, _) = split_page(records, page_size);
                 let mut newly_loaded = Vec::new();
-                for (record_offset, record) in records.into_iter().enumerate() {
-                    if let Some(index) = self.list_order_positions.get(&record.history_id).copied()
-                    {
-                        self.list_heatmap.update(index, record.paste_count);
+                for record in records {
+                    let Some(&index) = self.list_order_positions.get(&record.history_id) else {
+                        continue;
+                    };
+                    // 请求期间可能发生重排或增量刷新，保留已更新的记录和实际位置。
+                    if self.loaded_items.contains_key(&record.history_id) {
+                        continue;
                     }
+                    self.list_heatmap.update(index, record.paste_count);
                     let mut item = record_to_list_item(record);
-                    item.shortcut = format!(
-                        "Ctrl+{}",
-                        page_range
-                            .start
-                            .saturating_add(record_offset)
-                            .saturating_add(1)
-                    );
+                    item.shortcut = format!("Ctrl+{}", index + 1);
                     let history_id = item.history_id;
-                    let was_loaded = self.loaded_items.contains_key(&history_id);
-                    self.loaded_items.insert(item.history_id, item.clone());
-                    self.items
-                        .retain(|existing| existing.history_id != item.history_id);
+                    self.loaded_items.insert(history_id, item.clone());
                     insert_sorted_item(&mut self.items, item);
-                    if !was_loaded {
-                        newly_loaded.push(history_id);
-                    }
+                    newly_loaded.push(history_id);
                 }
-                // 在分页刷新前更新布局，避免新条目沿用占位行高直到下一次交互。
-                if self
-                    .list_layout_cache
-                    .as_ref()
-                    .is_some_and(|cache| !cache.key.horizontal)
-                    && newly_loaded
-                        .iter()
-                        .any(|id| !self.adaptive_item_heights.contains_key(id))
-                {
-                    self.invalidate_list_layout_cache();
+                if let Some(cache) = &mut self.list_layout_cache {
+                    cache.dirty_ids.extend(newly_loaded.iter().copied());
                 }
                 if animate_loaded {
                     self.mark_list_items_loaded(newly_loaded);

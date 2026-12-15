@@ -63,7 +63,7 @@ use crate::{
     windows::preview::{PreviewAnchor, PreviewRect, PreviewSource, PreviewWindowService},
 };
 
-const INITIAL_PAGE_SIZE: usize = 1;
+const INITIAL_PAGE_SIZE: usize = 16;
 const MAX_QUERY_PAGE_SIZE: usize = 499;
 const MAX_GALLERY_IMAGE_LOADS: usize = 2;
 pub(super) const LIST_PREVIEW_CHAR_LIMIT: usize = 300;
@@ -144,6 +144,7 @@ pub(crate) struct ListLayoutCacheKey {
 pub(crate) struct ListLayoutCache {
     pub(crate) key: ListLayoutCacheKey,
     pub(crate) sizes: ReorderableVirtualListSizes,
+    pub(crate) dirty_ids: HashSet<HistoryItemId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -670,15 +671,6 @@ fn reorder_tags_by_ids(tags: &mut [Tag], order_ids: &[i64]) {
     for (index, tag) in tags.iter_mut().enumerate() {
         tag.sort_order = i64::try_from(tag_count - index - 1).unwrap_or(i64::MAX);
     }
-}
-
-fn split_page(
-    mut records: Vec<HistoryListRecord>,
-    page_size: usize,
-) -> (Vec<HistoryListRecord>, bool) {
-    let has_more = records.len() > page_size;
-    records.truncate(page_size);
-    (records, has_more)
 }
 
 fn compare_list_items(left: &ClipboardListItem, right: &ClipboardListItem) -> Ordering {
