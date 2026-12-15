@@ -60,6 +60,12 @@ impl AsRef<ScrollHandle> for VirtualListScrollHandle {
     }
 }
 
+impl VirtualListScrollHandle {
+    pub(crate) fn scroll_key(&self) -> crate::scroll_bounce::ScrollKey {
+        crate::scroll_bounce::ScrollKey(Rc::as_ptr(&self.state) as *const ())
+    }
+}
+
 impl crate::ScrollbarHandle for VirtualListScrollHandle {
     fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.base_handle.bounds()
@@ -625,14 +631,6 @@ fn first_item_ending_after(
     low
 }
 
-impl IntoElement for VirtualList {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for VirtualList {
     type RequestLayoutState = VirtualListFrameState;
     type PrepaintState = Option<Hitbox>;
@@ -727,65 +725,59 @@ impl Element for VirtualList {
                 );
 
                 let axis = self.axis;
-                let layout_id =
-                    match self.sizing_behavior {
-                        ListSizingBehavior::Infer => {
-                            window.with_text_style(style.text_style().cloned(), |window| {
-                                let content_size = size_layout.borrow().content_size;
+                let layout_id = match self.sizing_behavior {
+                    ListSizingBehavior::Infer => {
+                        window.with_text_style(style.text_style().cloned(), |window| {
+                            let content_size = size_layout.borrow().content_size;
 
-                                window.request_measured_layout(style, {
-                                    move |known_dimensions, available_space, _, _| {
-                                        let mut size = Size::default();
-                                        if axis.is_horizontal() {
-                                            size.width = known_dimensions.width.unwrap_or(
-                                                match available_space.width {
-                                                    AvailableSpace::Definite(x) => x,
-                                                    AvailableSpace::MinContent
-                                                    | AvailableSpace::MaxContent => {
-                                                        content_size.width
-                                                    }
-                                                },
-                                            );
-                                            size.height = known_dimensions.width.unwrap_or(
-                                                match available_space.height {
-                                                    AvailableSpace::Definite(x) => x,
-                                                    AvailableSpace::MinContent
-                                                    | AvailableSpace::MaxContent => {
-                                                        content_size.height
-                                                    }
-                                                },
-                                            );
-                                        } else {
-                                            size.width = known_dimensions.width.unwrap_or(
-                                                match available_space.width {
-                                                    AvailableSpace::Definite(x) => x,
-                                                    AvailableSpace::MinContent
-                                                    | AvailableSpace::MaxContent => {
-                                                        content_size.width
-                                                    }
-                                                },
-                                            );
-                                            size.height = known_dimensions.height.unwrap_or(
-                                                match available_space.height {
-                                                    AvailableSpace::Definite(x) => x,
-                                                    AvailableSpace::MinContent
-                                                    | AvailableSpace::MaxContent => {
-                                                        content_size.height
-                                                    }
-                                                },
-                                            );
-                                        }
-
-                                        size
+                            window.request_measured_layout(style, {
+                                move |known_dimensions, available_space, _, _| {
+                                    let mut size = Size::default();
+                                    if axis.is_horizontal() {
+                                        size.width =
+                                            known_dimensions.width.unwrap_or(match available_space
+                                                .width
+                                            {
+                                                AvailableSpace::Definite(x) => x,
+                                                AvailableSpace::MinContent
+                                                | AvailableSpace::MaxContent => content_size.width,
+                                            });
+                                        size.height =
+                                            known_dimensions.width.unwrap_or(match available_space
+                                                .height
+                                            {
+                                                AvailableSpace::Definite(x) => x,
+                                                AvailableSpace::MinContent
+                                                | AvailableSpace::MaxContent => content_size.height,
+                                            });
+                                    } else {
+                                        size.width =
+                                            known_dimensions.width.unwrap_or(match available_space
+                                                .width
+                                            {
+                                                AvailableSpace::Definite(x) => x,
+                                                AvailableSpace::MinContent
+                                                | AvailableSpace::MaxContent => content_size.width,
+                                            });
+                                        size.height = known_dimensions.height.unwrap_or(
+                                            match available_space.height {
+                                                AvailableSpace::Definite(x) => x,
+                                                AvailableSpace::MinContent
+                                                | AvailableSpace::MaxContent => content_size.height,
+                                            },
+                                        );
                                     }
-                                })
+
+                                    size
+                                }
                             })
-                        }
-                        ListSizingBehavior::Auto => window
-                            .with_text_style(style.text_style().cloned(), |window| {
-                                window.request_layout(style, None, cx)
-                            }),
-                    };
+                        })
+                    }
+                    ListSizingBehavior::Auto => window
+                        .with_text_style(style.text_style().cloned(), |window| {
+                            window.request_layout(style, None, cx)
+                        }),
+                };
 
                 layout_id
             },
@@ -854,10 +846,14 @@ impl Element for VirtualList {
 
         let mut scroll_offset = self.scroll_handle.offset();
         if let Some(scroll_to_item) = scroll_state.deferred_scroll_to_item.take() {
-            let index = scroll_to_item.item_index.saturating_add(scroll_to_item.offset);
-            let item_bounds = item_origins.get(index).zip(item_sizes.get(index))
-                .map(|(&origin, &item_size)| {
-                    Bounds {
+            let index = scroll_to_item
+                .item_index
+                .saturating_add(scroll_to_item.offset);
+            let item_bounds =
+                item_origins
+                    .get(index)
+                    .zip(item_sizes.get(index))
+                    .map(|(&origin, &item_size)| Bounds {
                         origin: match self.axis {
                             Axis::Horizontal => point(content_bounds.left() + origin, px(0.)),
                             Axis::Vertical => point(px(0.), content_bounds.top() + origin),
@@ -866,8 +862,7 @@ impl Element for VirtualList {
                             Axis::Horizontal => size(item_size, content_bounds.size.height),
                             Axis::Vertical => size(content_bounds.size.width, item_size),
                         },
-                    }
-                });
+                    });
             scroll_offset = self.scroll_to_deferred_item(
                 scroll_offset,
                 item_bounds,
@@ -926,13 +921,10 @@ impl Element for VirtualList {
                     };
                     let first_visible_element_ix =
                         first_item_ending_after(item_sizes, item_origins, viewport_start);
-                    let last_visible_element_ix = first_item_ending_after(
-                        item_sizes,
-                        item_origins,
-                        viewport_end,
-                    )
-                    .saturating_add(2)
-                    .min(self.items_count);
+                    let last_visible_element_ix =
+                        first_item_ending_after(item_sizes, item_origins, viewport_end)
+                            .saturating_add(2)
+                            .min(self.items_count);
 
                     let visible_range = first_visible_element_ix
                         ..cmp::min(last_visible_element_ix, self.items_count);
@@ -986,6 +978,14 @@ impl Element for VirtualList {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(hitbox) = hitbox.as_ref() {
+            self.paint_scroll_claim(hitbox, window);
+            crate::reveal_tab_focus::viewport(
+                window,
+                Rc::new(self.scroll_handle.clone()),
+                self.axis.into(),
+            );
+        }
         self.base.interactivity().paint(
             global_id,
             inspector_id,
@@ -999,6 +999,59 @@ impl Element for VirtualList {
                 }
             },
         )
+    }
+}
+
+impl VirtualList {
+    /// Keep the wheel from the scroll areas around the list while it can
+    /// scroll along its axis, and stop the event once its own scroll area
+    /// has taken it, so no outer area scrolls with it.
+    ///
+    /// A [`crate::ScrollBounce`] wrapped right around the list scrolls the
+    /// list itself (`List`, `Command`, `MessageScroller`); it keeps the wheel
+    /// and its bounce.
+    fn paint_scroll_claim(&self, hitbox: &Hitbox, window: &mut Window) {
+        let axis = self.axis;
+        let handle = self.scroll_handle.base_handle.clone();
+        let key = self.scroll_handle.scroll_key();
+        let id = hitbox.id;
+        // Registered before the base paints: capture runs before the
+        // children claim, and bubble runs after the base's own handler.
+        window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+            crate::scroll_bounce::observe_scroll(event, phase, window, cx);
+            if !id.should_handle_scroll(window) {
+                return;
+            }
+            if phase.capture() {
+                // Give up a claim this list still holds from an earlier
+                // event, so a packet it declines is not stopped in bubble.
+                let _ = crate::scroll_bounce::claimed_around(id, window, cx);
+                let delta = event.delta.pixel_delta(window.line_height());
+                let along = if axis.is_vertical() {
+                    delta.y.abs() >= delta.x.abs()
+                } else {
+                    delta.x.abs() > delta.y.abs()
+                };
+                // At its edge the list leaves the wheel to the area around
+                // it, as `ScrollBounce` does; a packet that moves on neither
+                // axis (a gesture's start or end) stays with the list.
+                let max = handle.max_offset().along(axis);
+                let offset = handle.offset().along(axis);
+                let moved = delta.along(axis);
+                let has_room = moved == px(0.)
+                    || (moved < px(0.) && offset > -max)
+                    || (moved > px(0.) && offset < px(0.));
+                if along
+                    && max > px(0.)
+                    && has_room
+                    && !crate::scroll_bounce::owner_scrolls(key, cx)
+                {
+                    crate::scroll_bounce::claim_scroll(id, Some(key), false, event, window, cx);
+                }
+            } else if crate::scroll_bounce::take_scroll(id, event, cx).is_some() {
+                cx.stop_propagation();
+            }
+        });
     }
 }
 
@@ -1138,12 +1191,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn viewport_height_skips_measurement_and_preserves_horizontal_scrolling(cx: &mut TestAppContext) {
+    fn viewport_height_skips_measurement_and_preserves_horizontal_scrolling(
+        cx: &mut TestAppContext,
+    ) {
         exercise_axis(cx, Axis::Horizontal, false);
     }
 
     #[gpui::test]
-    fn viewport_resize_keeps_single_item_visible_without_horizontal_overflow(cx: &mut TestAppContext) {
+    fn viewport_resize_keeps_single_item_visible_without_horizontal_overflow(
+        cx: &mut TestAppContext,
+    ) {
         let scroll_handle = VirtualListScrollHandle::new();
         let visible_ranges = Rc::new(RefCell::new(Vec::new()));
         let (view, cx) = cx.add_window_view({
@@ -1167,7 +1224,10 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(*visible_ranges.borrow(), vec![0..1]);
             assert_eq!(scroll_handle.max_offset().x, px(0.));
-            assert_eq!(crate::ScrollbarHandle::content_size(&scroll_handle).width, px(width));
+            assert_eq!(
+                crate::ScrollbarHandle::content_size(&scroll_handle).width,
+                px(width)
+            );
             assert_eq!(scroll_handle.item_offset(1), Some(px(20.)));
         }
     }
@@ -1182,7 +1242,9 @@ mod tests {
                 measure_cross_axis: false,
                 viewport_size: size(px(60.), px(60.)),
                 item_sizes: Rc::new(vec![
-                    size(px(10.), px(20.)), size(px(10.), px(80.)), size(px(10.), px(40.)),
+                    size(px(10.), px(20.)),
+                    size(px(10.), px(80.)),
+                    size(px(10.), px(40.)),
                 ]),
                 scroll_handle,
                 visible_ranges: Rc::default(),
@@ -1203,10 +1265,18 @@ mod tests {
     #[test]
     fn item_offsets_share_variable_height_layout_and_local_reordering() {
         let values = ReorderableVirtualListSizes::new(vec![
-            size(px(10.), px(20.)), size(px(10.), px(80.)), size(px(10.), px(40.)),
+            size(px(10.), px(20.)),
+            size(px(10.), px(80.)),
+            size(px(10.), px(40.)),
         ]);
         let layout = Rc::new(RefCell::new(ItemSizeLayout::default()));
-        update_reorderable_item_size_layout(&mut layout.borrow_mut(), &values, Axis::Vertical, px(3.), 3);
+        update_reorderable_item_size_layout(
+            &mut layout.borrow_mut(),
+            &values,
+            Axis::Vertical,
+            px(3.),
+            3,
+        );
         let handle = VirtualListScrollHandle::new();
         handle.state.borrow_mut().item_layout = Some(layout.clone());
         let shared_handle = handle.clone();
@@ -1215,11 +1285,23 @@ mod tests {
         assert_eq!(handle.item_offset(2), Some(px(106.)));
         assert_eq!(handle.item_offset(3), Some(px(146.)));
         values.move_item(0, 2);
-        update_reorderable_item_size_layout(&mut layout.borrow_mut(), &values, Axis::Vertical, px(3.), 3);
+        update_reorderable_item_size_layout(
+            &mut layout.borrow_mut(),
+            &values,
+            Axis::Vertical,
+            px(3.),
+            3,
+        );
         assert_eq!(shared_handle.item_offset(1), Some(px(83.)));
         assert_eq!(shared_handle.item_offset(2), Some(px(126.)));
         assert_eq!(shared_handle.item_offset(3), Some(px(146.)));
-        rebuild_item_size_layout(&mut layout.borrow_mut(), &[size(px(10.), px(50.))], Axis::Vertical, px(0.), 1);
+        rebuild_item_size_layout(
+            &mut layout.borrow_mut(),
+            &[size(px(10.), px(50.))],
+            Axis::Vertical,
+            px(0.),
+            1,
+        );
         assert_eq!(handle.item_offset(1), Some(px(50.)));
         assert_eq!(handle.item_offset(2), None);
     }

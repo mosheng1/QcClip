@@ -111,24 +111,59 @@ impl CommandItem {
     /// Whether this item matches the search query, ignoring case.
     ///
     /// An empty query matches everything.
+    #[cfg(test)]
     pub(crate) fn matches(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
 
         let query = query.to_lowercase();
+        self.matches_lowercase(&query)
+    }
+
+    /// Whether this item matches a query that has already been lowercased.
+    pub(crate) fn matches_lowercase(&self, query_lower: &str) -> bool {
+        if query_lower.is_empty() {
+            return true;
+        }
 
         self.label
             .as_ref()
-            .is_some_and(|label| label.to_lowercase().contains(&query))
+            .is_some_and(|label| contains_ignore_case(label, query_lower))
             || self
                 .keywords
                 .iter()
-                .any(|keyword| keyword.to_lowercase().contains(&query))
+                .any(|keyword| contains_ignore_case(keyword, query_lower))
     }
 
     pub(crate) fn label_text(&self) -> Option<&SharedString> {
         self.label.as_ref()
+    }
+
+    /// Whether `other` filters and measures exactly like this item, so a
+    /// palette can keep its rows and row sizes when a host re-render rebuilds
+    /// an unchanged model.
+    ///
+    /// An item with a custom child never counts as unchanged, even when it is
+    /// a clone sharing the same closure: the child can read state outside the
+    /// item, so only laying it out again tells whether its height changed.
+    pub(crate) fn same_layout(&self, other: &Self) -> bool {
+        self.content.is_none()
+            && other.content.is_none()
+            && self.label == other.label
+            && self.keywords == other.keywords
+            && match (&self.icon, &other.icon) {
+                (Some(icon), Some(other)) => icon.same_layout(other),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.checked == other.checked
+            && self.disabled == other.disabled
+            && match (&self.action, &other.action) {
+                (Some(action), Some(other)) => action.partial_eq(other.as_ref()),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -139,6 +174,21 @@ impl Default for CommandItem {
 }
 
 pub(crate) type CommandItemContent = dyn Fn(&mut Window, &mut App) -> AnyElement;
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
 
 impl Disableable for CommandItem {
     fn disabled(mut self, disabled: bool) -> Self {
@@ -195,6 +245,16 @@ impl CommandGroup {
     pub fn heading(&self) -> Option<&SharedString> {
         self.heading.as_ref()
     }
+
+    fn same_layout(&self, other: &Self) -> bool {
+        self.heading == other.heading
+            && self.items.len() == other.items.len()
+            && self
+                .items
+                .iter()
+                .zip(&other.items)
+                .all(|(item, other)| item.same_layout(other))
+    }
 }
 
 /// A top-level entry in a [`crate::command::Command`].
@@ -208,6 +268,19 @@ pub enum CommandEntry {
     /// A separator that ends up leading, trailing, or next to another
     /// separator once the query has filtered the list is not rendered.
     Separator,
+}
+
+impl CommandEntry {
+    /// Whether `other` produces the same rows and row sizes as this entry for
+    /// any query. See [`CommandItem::same_layout`].
+    pub(crate) fn same_layout(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Item(item), Self::Item(other)) => item.same_layout(other),
+            (Self::Group(group), Self::Group(other)) => group.same_layout(other),
+            (Self::Separator, Self::Separator) => true,
+            _ => false,
+        }
+    }
 }
 
 impl Clone for CommandEntry {
@@ -266,6 +339,7 @@ mod tests {
             ),
         );
         let cloned = entry.clone();
+        drop(entry);
         let CommandEntry::Group(group) = cloned else {
             panic!("the cloned entry should remain a group");
         };
@@ -301,5 +375,12 @@ mod tests {
         assert!(item.matches("PRO"));
         assert!(item.matches("Account"));
         assert!(!item.matches("billing"));
+
+        let unicode = CommandItem::new()
+            .label("Über Settings")
+            .keywords(["命令面板"]);
+        assert!(unicode.matches("über"));
+        assert!(unicode.matches("命令"));
+        assert!(!unicode.matches("missing"));
     }
 }

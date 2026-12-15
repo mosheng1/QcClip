@@ -116,3 +116,6 @@ image = { path = "vendor/image" }
 # 保留不可激活窗口、浏览器图片拖放等 Windows 原生行为。
 gpui_platform_windows = { path = "vendor/gpui-windows" }
 gpui_renderer_d3d11 = { path = "vendor/gpui-renderer-d3d11" }
+# Kit 的增量虚拟列表、独立气泡和编辑器外观定制。
+gpui-base = { path = "vendor/gpui-component/crates/base" }
+gpui-component = { path = "vendor/gpui-component/crates/ui" }

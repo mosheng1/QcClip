@@ -1,8 +1,5 @@
 use crate::{Icon, Sizable, Size, progress::ProgressCircle, spinner::Spinner};
-use gpui::{
-    App, IntoElement, Motion, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::FluentBuilder,
-};
+use gpui::{App, IntoElement, RenderOnce, Window, prelude::FluentBuilder};
 
 /// Button icon which can be an Icon, Spinner, or Progress use for `icon` method of Button.
 #[doc(hidden)]
@@ -12,7 +9,6 @@ pub struct ButtonIcon {
     loading_icon: Option<Icon>,
     loading: bool,
     size: Size,
-    hover_animation: Option<(SharedString, f32, Motion)>,
 }
 
 impl<T> From<T> for ButtonIcon
@@ -32,7 +28,6 @@ impl ButtonIcon {
             loading_icon: None,
             loading: false,
             size: Size::Medium,
-            hover_animation: None,
         }
     }
 
@@ -43,16 +38,6 @@ impl ButtonIcon {
 
     pub(crate) fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
-        self
-    }
-
-    pub(crate) fn hover_animation(
-        mut self,
-        group: impl Into<SharedString>,
-        scale: f32,
-        motion: Motion,
-    ) -> Self {
-        self.hover_animation = Some((group.into(), scale, motion));
         self
     }
 }
@@ -118,20 +103,6 @@ impl Sizable for ButtonIconVariant {
     }
 }
 
-impl ButtonIconVariant {
-    pub(crate) fn hover_animation(
-        self,
-        group: SharedString,
-        scale: f32,
-        motion: Motion,
-    ) -> Self {
-        match self {
-            Self::Icon(icon) => Self::Icon(icon.with_hover_animation(group, scale, motion)),
-            other => other,
-        }
-    }
-}
-
 impl RenderOnce for ButtonIconVariant {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         match self {
@@ -143,7 +114,7 @@ impl RenderOnce for ButtonIconVariant {
 }
 
 impl RenderOnce for ButtonIcon {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         if self.loading {
             if self.icon.is_spinner() || self.icon.is_progress() {
                 self.icon.with_size(self.size).into_any_element()
@@ -154,26 +125,7 @@ impl RenderOnce for ButtonIcon {
                     .into_any_element()
             }
         } else {
-            let icon = self.icon.with_size(self.size);
-            let icon = if let Some((group, scale, motion)) = self.hover_animation {
-                icon.hover_animation(group, scale, motion)
-            } else {
-                icon
-            };
-            let icon_size = match self.size {
-                Size::Size(value) => value,
-                Size::XSmall => window.rem_size() * 0.75,
-                Size::Small => window.rem_size() * 0.875,
-                Size::Medium => window.rem_size(),
-                Size::Large => window.rem_size() * 1.5,
-            };
-            div()
-                .size(icon_size)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon)
-                .into_any_element()
+            self.icon.with_size(self.size).into_any_element()
         }
     }
 }
@@ -212,5 +164,39 @@ mod tests {
         let progress_variant = ButtonIconVariant::Progress(ProgressCircle::new(75));
         assert!(!progress_variant.is_spinner());
         assert!(progress_variant.is_progress());
+    }
+
+    #[test]
+    fn test_custom_data_icon_converts_through_component_slots() {
+        use crate::{icon::IconSource, menu::PopupMenuItem};
+
+        struct Search;
+        impl From<Search> for Icon {
+            fn from(_: Search) -> Self {
+                Icon::default().data(include_bytes!("../../../assets/assets/icons/search.svg"))
+            }
+        }
+
+        let button = ButtonIcon::from(Search)
+            .loading(true)
+            .loading_icon(Some(Search.into()));
+        let ButtonIconVariant::Icon(icon) = button.icon else {
+            panic!("custom data icons must use the standard icon variant");
+        };
+        assert!(matches!(icon.source_ref(), IconSource::Data(_)));
+        assert!(button.loading);
+        assert!(matches!(
+            button.loading_icon.unwrap().source_ref(),
+            IconSource::Data(_)
+        ));
+
+        let menu = PopupMenuItem::new("Search").icon(Search);
+        let PopupMenuItem::Item {
+            icon: Some(icon), ..
+        } = menu
+        else {
+            panic!("custom data icons must be accepted by menu slots");
+        };
+        assert!(matches!(icon.source_ref(), IconSource::Data(_)));
     }
 }

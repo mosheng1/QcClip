@@ -3180,8 +3180,6 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c7a05a747520b5773fdb405b8b22aec17148831864905274dae850125d58783"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3224,10 +3222,9 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f7120d6584a1008974c4cd47085dc7e3a418db22dc499fa2fac062961300339"
 dependencies = [
  "anyhow",
+ "async-channel",
  "core-text",
  "enum-iterator",
  "gpui",

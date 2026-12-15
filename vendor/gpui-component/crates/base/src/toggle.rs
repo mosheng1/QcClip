@@ -8,7 +8,7 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{StateStyle, StyledExt as _};
+use crate::{StateStyle, StyledExt as _, TestSupportExt as _, a11y_disabled::A11yDisabledExt as _};
 
 type ChangeHandler = Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
 
@@ -169,6 +169,7 @@ impl RenderOnce for Toggle {
         let on_change = self.on_change;
 
         self.base
+            .test_support()
             .role(Role::Button)
             // Match Button's neutral control geometry: a fixed-size toggle
             // centers ordinary content, while callers still own its size,
@@ -185,11 +186,13 @@ impl RenderOnce for Toggle {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
-            .when(!disabled, |this| {
+            // Keep the current focus in the dispatch tree when activation
+            // disables this control, so Tab can still leave in either direction.
+            .when(!disabled || focus_handle.is_focused(window), |this| {
                 this.track_focus(
                     &focus_handle
                         .tab_index(self.tab_index)
-                        .tab_stop(self.tab_stop),
+                        .tab_stop(self.tab_stop && !disabled),
                 )
             })
             .when(disabled, |this| {
@@ -207,6 +210,7 @@ impl RenderOnce for Toggle {
             )
             .children(self.children)
             .refine_style(&style)
+            .a11y_disabled(disabled)
     }
 }
 
@@ -326,22 +330,20 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let root_capture = self.0.clone();
                 let child_capture = self.0.clone();
-                crate::ElementExt::on_prepaint(
-                    Toggle::new("alignment-toggle")
-                        .w(px(120.))
-                        .h(px(40.))
-                        .child(
-                            div()
-                                .w(px(48.))
-                                .h(px(12.))
-                                .on_prepaint(move |bounds, _, _| {
-                                    child_capture.lock().unwrap().1 = Some(bounds);
-                                }),
-                        ),
-                    move |bounds, _, _| {
+                Toggle::new("alignment-toggle")
+                    .w(px(120.))
+                    .h(px(40.))
+                    .child(
+                        div()
+                            .w(px(48.))
+                            .h(px(12.))
+                            .on_prepaint(move |bounds, _, _| {
+                                child_capture.lock().unwrap().1 = Some(bounds);
+                            }),
+                    )
+                    .on_prepaint(move |bounds, _, _| {
                         root_capture.lock().unwrap().0 = Some(bounds);
-                    },
-                )
+                    })
             }
         }
 

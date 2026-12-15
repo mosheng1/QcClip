@@ -5,12 +5,13 @@
 //! tooltips, and menus.
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Display, Element, GlobalElementId, Half as _,
-    InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point, Position, Size, Style,
-    Window, point, px,
+    Anchor, AnyElement, App, Bounds, Decorations, Display, Edges, Element, GlobalElementId,
+    Half as _, HitboxBehavior, InspectorElementId, LayoutId, ParentElement, Pixels, Point,
+    Position, Size, Style, Window, point, px,
 };
 
-use crate::Placement;
+use crate::{LayoutDirection, Placement, beyond_window::beyond_window_area};
+use std::{cell::Cell, rc::Rc};
 
 /// Alignment of a popup along the side it is placed on.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -44,6 +45,18 @@ enum Strategy {
     },
 }
 
+impl Align {
+    /// The physical alignment along the horizontal axis: `Start` is the
+    /// left edge in LTR and the right edge in RTL.
+    fn horizontal(self, direction: LayoutDirection) -> Self {
+        match (self, direction) {
+            (Align::Start, LayoutDirection::Rtl) => Align::End,
+            (Align::End, LayoutDirection::Rtl) => Align::Start,
+            (align, _) => align,
+        }
+    }
+}
+
 /// The bounds a popup resolved to, and the side it ended up on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResolvedPosition {
@@ -61,7 +74,11 @@ pub struct ResolvedPosition {
 /// children.
 pub struct Positioner {
     strategy: Strategy,
+    corner_position: Option<Rc<Cell<Point<Pixels>>>>,
+    on_position: Option<Box<dyn Fn(ResolvedPosition)>>,
     margin: Pixels,
+    boundary: Option<Bounds<Pixels>>,
+    occlude: bool,
     children: Vec<AnyElement>,
 }
 
@@ -80,7 +97,11 @@ impl Positioner {
                 align: Align::Center,
                 offset: px(0.),
             },
+            corner_position: None,
+            on_position: None,
             margin: px(4.),
+            boundary: None,
+            occlude: false,
             children: Vec::new(),
         }
     }
@@ -93,9 +114,27 @@ impl Positioner {
     pub fn corner(anchor: Anchor, position: Point<Pixels>) -> Self {
         Self {
             strategy: Strategy::Corner { anchor, position },
+            corner_position: None,
+            on_position: None,
             margin: px(4.),
+            boundary: None,
+            occlude: false,
             children: Vec::new(),
         }
+    }
+
+    /// Updates the requested corner position.
+    ///
+    /// This is useful when an animation moves an already-composed popup. It
+    /// has no effect on a side-positioned popup.
+    pub fn position(mut self, position: Point<Pixels>) -> Self {
+        if let Strategy::Corner {
+            position: current, ..
+        } = &mut self.strategy
+        {
+            *current = position;
+        }
+        self
     }
 
     /// Sets the preferred side. Only meaningful for [`Positioner::side`].
@@ -127,10 +166,94 @@ impl Positioner {
         self
     }
 
+    // Read after trigger prepaint so an open popup follows a moving trigger.
+    pub(crate) fn tracked_corner_position(mut self, position: Rc<Cell<Point<Pixels>>>) -> Self {
+        self.corner_position = Some(position);
+        self
+    }
+
+    /// Observe resolved geometry before children prepaint.
+    pub fn on_position(mut self, callback: impl Fn(ResolvedPosition) + 'static) -> Self {
+        self.on_position = Some(Box::new(callback));
+        self
+    }
+
+    /// Blocks the mouse over the positioned popup.
+    ///
+    /// Off by default, because a tooltip that swallowed the pointer would
+    /// un-hover the very trigger keeping it open. An interactive surface — a
+    /// popover, a menu, a dropdown — wants it on: what the surface covers is
+    /// the surface's, not the panel underneath.
+    pub fn occlude(mut self) -> Self {
+        self.occlude = true;
+        self
+    }
+
     /// Sets the minimum distance kept between the popup and the viewport edge.
     pub fn margin(mut self, margin: Pixels) -> Self {
         self.margin = margin;
         self
+    }
+
+    /// Keeps the popup inside `boundary`, in window coordinates, instead of
+    /// the whole viewport: it flips and clamps against the boundary's edges.
+    /// The viewport's margin still applies where the boundary reaches it.
+    pub fn boundary(mut self, boundary: Bounds<Pixels>) -> Self {
+        self.boundary = Some(boundary);
+        self
+    }
+}
+
+/// `margin` grown so that it also keeps clear of what lies outside
+/// `boundary`.
+fn boundary_margin(
+    margin: Edges<Pixels>,
+    boundary: Bounds<Pixels>,
+    viewport_size: Size<Pixels>,
+) -> Edges<Pixels> {
+    Edges {
+        top: margin.top.max(boundary.top()),
+        right: margin.right.max(viewport_size.width - boundary.right()),
+        bottom: margin.bottom.max(viewport_size.height - boundary.bottom()),
+        left: margin.left.max(boundary.left()),
+    }
+}
+
+/// `margin` kept inside `area`, a layer's room beyond its window in window
+/// coordinates, expressed as the viewport size and margin the resolver takes:
+/// a viewport that ends where `area` does, with margins that start where it
+/// starts.
+fn area_limits(area: Bounds<Pixels>, margin: Pixels) -> (Size<Pixels>, Edges<Pixels>) {
+    (
+        Size::new(area.right(), area.bottom()),
+        Edges {
+            top: area.top() + margin,
+            right: margin,
+            bottom: margin,
+            left: area.left() + margin,
+        },
+    )
+}
+
+/// The part of the window's viewport that is frame rather than content, per
+/// side.
+///
+/// A window drawn with client-side decorations pads its content by the client
+/// inset to make room for a shadow, except along an edge that is tiled against
+/// the screen, where the frame draws no shadow and the content runs to the
+/// viewport edge. `Window::client_inset` is the one value on every side (the
+/// platform needs it stable across tiling changes to size the window), so the
+/// tiling is what says where it actually applies. A server-decorated window
+/// has no frame of its own.
+fn frame_insets(decorations: Decorations, client_inset: Pixels) -> Edges<Pixels> {
+    match decorations {
+        Decorations::Server => Edges::default(),
+        Decorations::Client { tiling } => Edges {
+            top: if tiling.top { px(0.) } else { client_inset },
+            right: if tiling.right { px(0.) } else { client_inset },
+            bottom: if tiling.bottom { px(0.) } else { client_inset },
+            left: if tiling.left { px(0.) } else { client_inset },
+        },
     }
 }
 
@@ -138,12 +261,31 @@ impl Positioner {
 ///
 /// Side placement picks the preferred side when the popup fits, otherwise the
 /// opposite side, otherwise whichever side has more room. The result is always
-/// clamped into the viewport with `margin`.
+/// clamped into the viewport, keeping `margin` from each edge.
+#[cfg(test)]
 fn resolve(
     strategy: Strategy,
     popup_size: Size<Pixels>,
     viewport_size: Size<Pixels>,
-    margin: Pixels,
+    margin: Edges<Pixels>,
+) -> ResolvedPosition {
+    resolve_in(
+        strategy,
+        popup_size,
+        viewport_size,
+        margin,
+        LayoutDirection::Ltr,
+    )
+}
+
+/// [`resolve`] for a layout direction: horizontal [`Align::Start`] and
+/// [`Align::End`] follow it, while [`Placement`] sides stay physical.
+fn resolve_in(
+    strategy: Strategy,
+    popup_size: Size<Pixels>,
+    viewport_size: Size<Pixels>,
+    margin: Edges<Pixels>,
+    direction: LayoutDirection,
 ) -> ResolvedPosition {
     match strategy {
         Strategy::Corner { anchor, position } => ResolvedPosition {
@@ -162,7 +304,14 @@ fn resolve(
         } => {
             let placement =
                 resolve_placement(trigger_bounds, popup_size, viewport_size, margin, placement);
-            let origin = side_origin(trigger_bounds, popup_size, placement, align, offset);
+            let origin = side_origin(
+                trigger_bounds,
+                popup_size,
+                placement,
+                align,
+                offset,
+                direction,
+            );
             ResolvedPosition {
                 bounds: clamp(Bounds::new(origin, popup_size), viewport_size, margin),
                 placement: Some(placement),
@@ -175,14 +324,14 @@ fn resolve_placement(
     trigger_bounds: Bounds<Pixels>,
     popup_size: Size<Pixels>,
     viewport_size: Size<Pixels>,
-    margin: Pixels,
+    margin: Edges<Pixels>,
     preferred: Option<Placement>,
 ) -> Placement {
-    let right_limit = (viewport_size.width - margin).max(margin);
-    let bottom_limit = (viewport_size.height - margin).max(margin);
-    let available_left = (trigger_bounds.left() - margin).max(px(0.));
+    let right_limit = (viewport_size.width - margin.right).max(margin.left);
+    let bottom_limit = (viewport_size.height - margin.bottom).max(margin.top);
+    let available_left = (trigger_bounds.left() - margin.left).max(px(0.));
     let available_right = (right_limit - trigger_bounds.right()).max(px(0.));
-    let available_above = (trigger_bounds.top() - margin).max(px(0.));
+    let available_above = (trigger_bounds.top() - margin.top).max(px(0.));
     let available_below = (bottom_limit - trigger_bounds.bottom()).max(px(0.));
 
     match preferred {
@@ -211,8 +360,9 @@ fn side_origin(
     placement: Placement,
     align: Align,
     offset: Pixels,
+    direction: LayoutDirection,
 ) -> Point<Pixels> {
-    let aligned_x = match align {
+    let aligned_x = match align.horizontal(direction) {
         Align::Start => trigger_bounds.left(),
         Align::Center => trigger_bounds.center().x - popup_size.width.half(),
         Align::End => trigger_bounds.right() - popup_size.width,
@@ -234,22 +384,22 @@ fn side_origin(
 fn clamp(
     mut bounds: Bounds<Pixels>,
     viewport_size: Size<Pixels>,
-    margin: Pixels,
+    margin: Edges<Pixels>,
 ) -> Bounds<Pixels> {
-    let right_limit = (viewport_size.width - margin).max(margin);
-    let bottom_limit = (viewport_size.height - margin).max(margin);
+    let right_limit = (viewport_size.width - margin.right).max(margin.left);
+    let bottom_limit = (viewport_size.height - margin.bottom).max(margin.top);
 
     if bounds.right() > right_limit {
         bounds.origin.x -= bounds.right() - right_limit;
     }
-    if bounds.left() < margin {
-        bounds.origin.x = margin;
+    if bounds.left() < margin.left {
+        bounds.origin.x = margin.left;
     }
     if bounds.bottom() > bottom_limit {
         bounds.origin.y -= bounds.bottom() - bottom_limit;
     }
-    if bounds.top() < margin {
-        bounds.origin.y = margin;
+    if bounds.top() < margin.top {
+        bounds.origin.y = margin.top;
     }
 
     bounds
@@ -320,13 +470,44 @@ impl Element for Positioner {
         }
 
         let popup_size = (child_max - child_min).into();
-        let client_inset = window.client_inset().unwrap_or(px(0.));
-        let position = resolve(
-            self.strategy,
+        let mut strategy = self.strategy;
+        if let (Strategy::Corner { position, .. }, Some(tracked)) =
+            (&mut strategy, &self.corner_position)
+        {
+            *position = tracked.get();
+        }
+        // A layer shown beyond the window fits the area around it instead,
+        // where the window's frame takes no room.
+        let (viewport_size, margin) = match beyond_window_area(window) {
+            Some(area) => area_limits(area, self.margin),
+            None => (
+                window.viewport_size(),
+                frame_insets(
+                    window.window_decorations(),
+                    window.client_inset().unwrap_or(px(0.)),
+                )
+                .map(|inset| *inset + self.margin),
+            ),
+        };
+        let position = resolve_in(
+            strategy,
             popup_size,
-            window.viewport_size(),
-            self.margin + client_inset,
+            viewport_size,
+            match self.boundary {
+                Some(boundary) => boundary_margin(margin, boundary, viewport_size),
+                None => margin,
+            },
+            LayoutDirection::global(cx),
         );
+        if let Some(callback) = &self.on_position {
+            callback(position);
+        }
+        // Ahead of the children so it blocks what is behind the popup without
+        // blocking the popup's own content.
+        if self.occlude {
+            window.insert_hitbox(position.bounds, HitboxBehavior::BlockMouse);
+        }
+
         let offset = position.bounds.origin - bounds.origin;
         let offset = point(offset.x.round(), offset.y.round());
 
@@ -353,17 +534,10 @@ impl Element for Positioner {
     }
 }
 
-impl IntoElement for Positioner {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Tiling;
 
     const MARGIN: Pixels = px(4.);
 
@@ -390,7 +564,7 @@ mod tests {
             },
             popup,
             viewport(),
-            MARGIN,
+            Edges::all(MARGIN),
         )
     }
 
@@ -405,6 +579,34 @@ mod tests {
 
         assert_eq!(position.placement, Some(Placement::Top));
         assert_eq!(position.bounds.bottom(), px(200.));
+    }
+
+    /// A layer shown beyond the window keeps the side it prefers where the
+    /// area around the window has room, and clamps to the area's edges.
+    #[test]
+    fn an_area_beyond_the_window_replaces_the_viewport() {
+        // The 500x400 viewport, in an area reaching 50 above it, 100 before
+        // it and 200 past its bottom.
+        let area = Bounds::new(point(px(-100.), px(-50.)), Size::new(px(800.), px(650.)));
+        let (viewport_size, margin) = area_limits(area, MARGIN);
+        let below = |width: f32| {
+            resolve(
+                Strategy::Side {
+                    trigger_bounds: trigger(10., 380., 40., 20.),
+                    placement: Some(Placement::Bottom),
+                    align: Align::End,
+                    offset: px(0.),
+                },
+                Size::new(px(width), px(100.)),
+                viewport_size,
+                margin,
+            )
+        };
+
+        let position = below(80.);
+        assert_eq!(position.placement, Some(Placement::Bottom));
+        assert_eq!(position.bounds.origin, point(px(-30.), px(400.)));
+        assert_eq!(below(200.).bounds.left(), area.left() + MARGIN);
     }
 
     #[test]
@@ -453,6 +655,30 @@ mod tests {
     }
 
     #[test]
+    fn rtl_aligns_start_with_the_right_edge_of_the_trigger() {
+        let strategy = |align| Strategy::Side {
+            trigger_bounds: trigger(200., 200., 100., 20.),
+            placement: Some(Placement::Bottom),
+            align,
+            offset: px(0.),
+        };
+        let popup = Size::new(px(40.), px(30.));
+        let resolve_rtl = |align| {
+            resolve_in(
+                strategy(align),
+                popup,
+                viewport(),
+                Edges::all(MARGIN),
+                LayoutDirection::Rtl,
+            )
+        };
+
+        assert_eq!(resolve_rtl(Align::Start).bounds.right(), px(300.));
+        assert_eq!(resolve_rtl(Align::Center).bounds.left(), px(230.));
+        assert_eq!(resolve_rtl(Align::End).bounds.left(), px(200.));
+    }
+
+    #[test]
     fn side_offset_adds_a_gap_between_trigger_and_popup() {
         let position = resolve(
             Strategy::Side {
@@ -463,7 +689,7 @@ mod tests {
             },
             Size::new(px(40.), px(30.)),
             viewport(),
-            MARGIN,
+            Edges::all(MARGIN),
         );
 
         assert_eq!(position.bounds.top(), px(228.));
@@ -478,7 +704,7 @@ mod tests {
             },
             Size::new(px(40.), px(30.)),
             viewport(),
-            MARGIN,
+            Edges::all(MARGIN),
         );
 
         assert_eq!(position.placement, None);
@@ -494,12 +720,136 @@ mod tests {
             },
             Size::new(px(40.), px(30.)),
             viewport(),
-            MARGIN,
+            Edges::all(MARGIN),
         );
 
         assert_eq!(position.placement, None);
         assert_eq!(position.bounds.right(), viewport().width - MARGIN);
         assert_eq!(position.bounds.bottom(), viewport().height - MARGIN);
+    }
+
+    /// A popup wider than the room beside its anchor is clamped into the
+    /// boundary, not merely into the window.
+    #[test]
+    fn a_boundary_keeps_the_popup_inside_it() {
+        let boundary = trigger(100., 0., 300., 400.);
+        let margin = boundary_margin(Edges::all(MARGIN), boundary, viewport());
+        let corner = |x| Strategy::Corner {
+            anchor: Anchor::TopRight,
+            position: point(px(x), px(100.)),
+        };
+        let popup = Size::new(px(200.), px(30.));
+
+        let window_only = resolve(corner(250.), popup, viewport(), Edges::all(MARGIN));
+        assert_eq!(window_only.bounds.left(), px(50.));
+
+        let bounded = resolve(corner(250.), popup, viewport(), margin);
+        assert_eq!(bounded.bounds.left(), px(100.));
+
+        let side = resolve(
+            Strategy::Side {
+                trigger_bounds: trigger(360., 200., 30., 20.),
+                placement: Some(Placement::Right),
+                align: Align::Center,
+                offset: px(0.),
+            },
+            Size::new(px(80.), px(30.)),
+            viewport(),
+            margin,
+        );
+        assert_eq!(side.placement, Some(Placement::Left));
+        assert!(side.bounds.right() <= px(400.));
+    }
+
+    #[test]
+    fn a_boundary_past_the_window_edge_keeps_the_window_margin() {
+        let boundary = trigger(-50., -50., 600., 500.);
+        assert_eq!(
+            boundary_margin(Edges::all(MARGIN), boundary, viewport()),
+            Edges::all(MARGIN)
+        );
+    }
+
+    #[test]
+    fn corner_position_can_be_updated_without_rebuilding_the_positioner() {
+        let positioner = Positioner::corner(Anchor::TopLeft, point(px(10.), px(20.)))
+            .position(point(px(30.), px(40.)));
+
+        assert!(matches!(
+            positioner.strategy,
+            Strategy::Corner {
+                position,
+                ..
+            } if position == point(px(30.), px(40.))
+        ));
+    }
+
+    /// A tiled edge draws no shadow, so a popup may run right up to the
+    /// margin there; an untiled edge keeps the whole client inset as well.
+    #[test]
+    fn frame_insets_apply_the_client_inset_only_on_untiled_edges() {
+        let inset = px(20.);
+
+        assert_eq!(
+            frame_insets(Decorations::Server, inset),
+            Edges::default(),
+            "a server-decorated window has no frame to keep clear of"
+        );
+        assert_eq!(
+            frame_insets(
+                Decorations::Client {
+                    tiling: Tiling::tiled()
+                },
+                inset
+            ),
+            Edges::default(),
+            "a window tiled on every side draws no shadow padding"
+        );
+        assert_eq!(
+            frame_insets(
+                Decorations::Client {
+                    tiling: Tiling {
+                        top: false,
+                        left: true,
+                        right: false,
+                        bottom: true,
+                    }
+                },
+                inset
+            ),
+            Edges {
+                top: inset,
+                right: inset,
+                bottom: px(0.),
+                left: px(0.),
+            }
+        );
+    }
+
+    /// The bug this guards: a menu opened from a trigger near the right edge
+    /// of a tiled window was pushed inward by the client inset although no
+    /// shadow was drawn there, so it no longer lined up with its trigger.
+    #[test]
+    fn clamping_keeps_only_the_margin_on_a_tiled_edge() {
+        let popup = Size::new(px(120.), px(30.));
+        // A menu aligned to a trigger that ends 10px short of the right edge.
+        let corner = Strategy::Corner {
+            anchor: Anchor::TopRight,
+            position: point(viewport().width - px(10.), px(100.)),
+        };
+        let margin = Edges::all(MARGIN);
+        let inset = px(20.);
+
+        let tiled = resolve(corner, popup, viewport(), margin);
+        assert_eq!(tiled.bounds.right(), viewport().width - px(10.));
+
+        let untiled = resolve(
+            corner,
+            popup,
+            viewport(),
+            margin.map(|margin| *margin + inset),
+        );
+        assert_eq!(untiled.bounds.right(), viewport().width - MARGIN - inset);
     }
 
     // Migrated from the tooltip module when its private positioning logic was
@@ -523,7 +873,7 @@ mod tests {
             },
             popup,
             viewport,
-            margin,
+            Edges::all(margin),
         );
         (resolved.bounds, resolved.placement.unwrap())
     }

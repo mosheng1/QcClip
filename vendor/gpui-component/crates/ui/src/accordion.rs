@@ -1,25 +1,21 @@
-use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Style, StyleRefinement, Styled,
-    Window, div, percentage, prelude::FluentBuilder as _, px, relative, rems, size,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    SharedString, StyleRefinement, Styled, Window, div, percentage, prelude::FluentBuilder as _,
+    rems,
 };
 
-use crate::{ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt as _, h_flex};
+use crate::{
+    ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt as _, h_flex,
+    styled::{focus_ring_inside, is_focus_visible},
+};
+use gpui_base::LogicalStyledExt as _;
 use gpui_base::{
     Accordion as BaseAccordion, AccordionHeader as BaseAccordionHeader,
     AccordionItem as BaseAccordionItem, AccordionPanel as BaseAccordionPanel, AccordionTrigger,
-    Spring, spring,
+    MotionReveal, spring,
 };
-
-/// Expand and collapse motion.
-///
-/// Critically damped, so the panel height never overshoots the measured content
-/// height. A panel toggled again mid-flight reverses from its current velocity
-/// instead of restarting.
-const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(200));
 
 /// Accordion element.
 #[derive(IntoElement)]
@@ -31,7 +27,7 @@ pub struct Accordion {
     bordered: bool,
     disabled: bool,
     children: Vec<AccordionItem>,
-    on_toggle_click: Option<Arc<dyn Fn(&[usize], &mut Window, &mut App) + Send + Sync>>,
+    on_toggle_click: Option<Rc<dyn Fn(&[usize], &mut Window, &mut App)>>,
 }
 
 impl Accordion {
@@ -82,9 +78,9 @@ impl Accordion {
     /// The first argument `Vec<usize>` is the indices of the open accordions.
     pub fn on_toggle_click(
         mut self,
-        on_toggle_click: impl Fn(&[usize], &mut Window, &mut App) + Send + Sync + 'static,
+        on_toggle_click: impl Fn(&[usize], &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_toggle_click = Some(Arc::new(on_toggle_click));
+        self.on_toggle_click = Some(Rc::new(on_toggle_click));
         self
     }
 }
@@ -107,6 +103,11 @@ impl RenderOnce for Accordion {
         let open_indices = Rc::new(RefCell::new(HashSet::new()));
         let multiple = self.multiple;
         let last_ix = self.children.len().saturating_sub(1);
+        // The group reports a toggle here, from the item that toggled, rather
+        // than from a click handler on the group: a keyboard activation is
+        // dispatched straight to the focused trigger and never bubbles to the
+        // group, so a group-level handler would miss it.
+        let on_toggle_click = self.on_toggle_click.filter(|_| !self.disabled);
 
         BaseAccordion::new(self.id)
             .v_flex()
@@ -128,15 +129,17 @@ impl RenderOnce for Accordion {
                         if accordion.open {
                             open_indices.borrow_mut().insert(ix);
                         }
+                        let disabled = self.disabled || accordion.disabled;
 
                         accordion
                             .index(ix)
                             .last(ix == last_ix)
                             .with_size(self.size)
-                            .disabled(self.disabled)
+                            .disabled(disabled)
                             .on_toggle_click({
                                 let open_indices = open_indices.clone();
-                                move |open, _, _| {
+                                let on_toggle_click = on_toggle_click.clone();
+                                move |open, window, cx| {
                                     let mut open_indices = open_indices.borrow_mut();
                                     if *open {
                                         if !multiple {
@@ -146,147 +149,19 @@ impl RenderOnce for Accordion {
                                     } else {
                                         open_indices.remove(&ix);
                                     }
+                                    let mut indices =
+                                        open_indices.iter().copied().collect::<Vec<_>>();
+                                    drop(open_indices);
+                                    // A set has no order, so sort the indices
+                                    // before handing them to the application.
+                                    indices.sort_unstable();
+                                    if let Some(on_toggle_click) = &on_toggle_click {
+                                        on_toggle_click(&indices, window, cx);
+                                    }
                                 }
                             })
                     }),
             )
-            .when_some(
-                self.on_toggle_click.filter(|_| !self.disabled),
-                |this, on_toggle| {
-                    this.on_click(move |_, window, cx| {
-                        let open_indices =
-                            open_indices.borrow().iter().copied().collect::<Vec<_>>();
-                        on_toggle(&open_indices, window, cx)
-                    })
-                },
-            )
-    }
-}
-
-/// The content of an [`AccordionItem`], animating its height on toggle.
-///
-/// It stays in the tree while closed, clipped to zero height, to be able to
-/// animate the collapse and to keep its natural height measured.
-struct AnimatedAccordionPanel {
-    id: ElementId,
-    progress: f32,
-    child: AnyElement,
-}
-
-#[derive(Clone, Copy, Default)]
-struct AnimatedAccordionPanelState {
-    /// The natural height measured in the last prepaint.
-    height: Option<Pixels>,
-}
-
-impl AnimatedAccordionPanel {
-    fn new(id: impl Into<ElementId>, progress: f32, child: AnyElement) -> Self {
-        Self {
-            id: id.into(),
-            progress,
-            child,
-        }
-    }
-}
-
-impl IntoElement for AnimatedAccordionPanel {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl Element for AnimatedAccordionPanel {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        Some(self.id.clone())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        global_id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let height = window.with_element_state(
-            global_id.expect("AnimatedAccordionPanel must have an id"),
-            |state: Option<AnimatedAccordionPanelState>, _| {
-                let state = state.unwrap_or_default();
-                (state.height, state)
-            },
-        );
-
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        match height {
-            // Not measured yet, let the content lay itself out.
-            None if self.progress > 0. => {}
-            None => style.size.height = px(0.).into(),
-            Some(height) => style.size.height = (height * self.progress).into(),
-        }
-
-        (window.request_layout(style, None, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        global_id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        // Lay out at the natural height, `bounds` clips the visible part.
-        let available = size(
-            AvailableSpace::Definite(bounds.size.width),
-            AvailableSpace::MinContent,
-        );
-        let measured = self.child.layout_as_root(available, window, cx);
-
-        let changed = window.with_element_state(
-            global_id.expect("AnimatedAccordionPanel must have an id"),
-            |state: Option<AnimatedAccordionPanelState>, _| {
-                let mut state = state.unwrap_or_default();
-                let changed = state.height != Some(measured.height);
-                state.height = Some(measured.height);
-                (changed, state)
-            },
-        );
-
-        // The measured height is only used by the next `request_layout`, ask
-        // for that frame, or the new height never gets painted.
-        if changed {
-            window.request_animation_frame();
-        }
-
-        // Masked here too, so the hidden content takes no mouse events.
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            self.child.prepaint_at(bounds.origin, window, cx);
-        });
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        _: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            self.child.paint(window, cx);
-        });
     }
 }
 
@@ -413,21 +288,37 @@ impl Styled for AccordionItem {
 impl RenderOnce for AccordionItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let text_size = match self.size {
-            Size::XSmall => rems(0.8125),
+            Size::XSmall => rems(0.75),
             Size::Large => rems(1.0),
             _ => rems(0.875),
         };
         let progress = spring(
             (self.index, "accordion-panel"),
             if self.open { 1. } else { 0. },
-            PANEL_SPRING,
+            cx.theme().motion_tokens().spring_control,
             window,
             cx,
         );
+        // The header trigger is the item's one interactive part, so it is the
+        // item's keyboard focus stop. The handle is kept in window state, like
+        // `Button`'s, so a redraw keeps the same focus identity.
+        let focus_handle = window
+            .use_keyed_state(("accordion-trigger-focus", self.index), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
+        let focus_visible = is_focus_visible(&focus_handle, window);
         let trigger = AccordionTrigger::new(("trigger", self.index))
             .open(self.open)
             .disabled(self.disabled)
+            // Keep a focused trigger in the dispatch tree when it becomes
+            // disabled, so Tab can still leave it in either direction.
+            .when(!self.disabled || focus_handle.is_focused(window), |this| {
+                this.track_focus(&focus_handle.clone().tab_index(0).tab_stop(!self.disabled))
+            })
             .h_flex()
+            .flex_row_dir(cx)
             .justify_between()
             .gap_3()
             .font_medium()
@@ -441,6 +332,7 @@ impl RenderOnce for AccordionItem {
             .refine_style(&self.title_style)
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .flex_1()
                     .min_w_0()
                     .items_center()
@@ -469,7 +361,10 @@ impl RenderOnce for AccordionItem {
                         on_toggle_click(&open, window, cx);
                     })
                 })
-            });
+            })
+            // The card clips its items, so the ring is drawn inside the
+            // header; the outside band would be cut off on every edge.
+            .when(focus_visible, |this| focus_ring_inside(this, window, cx));
 
         div().flex_1().child(
             BaseAccordionItem::new()
@@ -484,9 +379,15 @@ impl RenderOnce for AccordionItem {
                     BaseAccordionPanel::new()
                         .id(("panel", self.index))
                         .open(self.open)
-                        .keep_mounted(true)
+                        // Mounted while the reveal moves; a settled closed panel
+                        // unmounts, so its content costs no layout or paint. A
+                        // settled spring returns exactly 0, and `!=` keeps a
+                        // bouncy theme spring mounted while it dips below 0.
+                        // Reduced motion reopens straight to full progress, which
+                        // needs the reveal's height from a mounted frame.
+                        .keep_mounted(progress != 0. || cx.reduce_motion())
                         .w_full()
-                        .child(AnimatedAccordionPanel::new(
+                        .child(MotionReveal::new(
                             ("content", self.index),
                             progress,
                             div()
@@ -516,6 +417,8 @@ impl RenderOnce for AccordionItem {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
     use gpui::{Context, Render, TestAppContext, div, px};
 
     use super::*;
@@ -546,12 +449,238 @@ mod tests {
     fn expanded_panel_keeps_content_between_its_header_and_the_next_item(cx: &mut TestAppContext) {
         cx.update(crate::theme::init);
         let (_, cx) = cx.add_window_view(|_, _| Harness);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| crate::test_redraw(window, cx));
 
         let first = cx.debug_bounds("first-title").unwrap();
         let content = cx.debug_bounds("first-content").unwrap();
         let second = cx.debug_bounds("second-title").unwrap();
         assert!(first.origin.y < content.origin.y);
         assert!(content.origin.y + content.size.height <= second.origin.y);
+    }
+
+    struct Toggle(bool);
+
+    impl Render for Toggle {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new("accordion-toggle")
+                .w(px(240.))
+                .item(|item| {
+                    item.open(self.0)
+                        .title("Item")
+                        .child(div().debug_selector(|| "toggle-content".into()).h(px(60.)))
+                })
+                .item(|item| item.title("Next"))
+        }
+    }
+
+    fn content_height(cx: &mut gpui::VisualTestContext) -> Option<gpui::Pixels> {
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.debug_bounds("toggle-content")
+            .map(|bounds| bounds.size.height)
+    }
+
+    #[gpui::test]
+    fn settled_closed_panel_unmounts_its_content(cx: &mut TestAppContext) {
+        cx.update(crate::theme::init);
+        let (view, cx) = cx.add_window_view(|_, _| Toggle(false));
+        assert_eq!(content_height(cx), None);
+
+        view.update(cx, |view, cx| {
+            view.0 = true;
+            cx.notify();
+        });
+        assert_eq!(content_height(cx), Some(px(60.)));
+        for _ in 0..100 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            assert_eq!(content_height(cx), Some(px(60.)));
+        }
+
+        // The closing reveal keeps the content until the spring settles.
+        view.update(cx, |view, cx| {
+            view.0 = false;
+            cx.notify();
+        });
+        let mut closing_frames = 0;
+        while content_height(cx).is_some() {
+            closing_frames += 1;
+            assert!(closing_frames < 100, "closed content stayed mounted");
+            cx.executor().advance_clock(Duration::from_millis(16));
+        }
+        assert!(
+            closing_frames > 1,
+            "content unmounted before the reveal ran"
+        );
+    }
+
+    struct KeyboardHarness {
+        disabled: bool,
+        toggled: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for KeyboardHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let toggled = self.toggled.clone();
+            Accordion::new("accordion-keyboard")
+                .w(px(240.))
+                .item(|item| {
+                    item.title("Section")
+                        .disabled(self.disabled)
+                        .child(div().debug_selector(|| "section-panel".into()).h(px(40.)))
+                })
+                .on_toggle_click(move |open_ixs, _, _| {
+                    *toggled.borrow_mut() = open_ixs.to_vec();
+                })
+        }
+    }
+
+    fn keyboard_harness(
+        cx: &mut TestAppContext,
+        disabled: bool,
+    ) -> (Rc<RefCell<Vec<usize>>>, &mut gpui::VisualTestContext) {
+        cx.update(crate::theme::init);
+        let toggled = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let toggled = toggled.clone();
+            move |_, _| KeyboardHarness { disabled, toggled }
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        (toggled, cx)
+    }
+
+    /// Press and release `key` on the focused element. `dispatch_keystroke`
+    /// only sends the key down event, and a button-like element activates on
+    /// the release.
+    fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    }
+
+    /// The header is the item's interactive part, so Tab has to reach it and
+    /// Enter or Space then toggles it exactly like a click.
+    #[gpui::test]
+    fn a_header_is_a_keyboard_focus_stop_and_toggles(cx: &mut TestAppContext) {
+        let (toggled, cx) = keyboard_harness(cx, false);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| {
+            assert!(
+                window.focused(cx).is_some(),
+                "Tab must reach the accordion header"
+            );
+            crate::test_redraw(window, cx);
+        });
+
+        press(cx, "enter");
+        assert_eq!(*toggled.borrow(), vec![0]);
+    }
+
+    /// A disabled item's header is skipped by Tab and stays inert.
+    #[gpui::test]
+    fn a_disabled_header_is_not_a_keyboard_focus_stop(cx: &mut TestAppContext) {
+        let (toggled, cx) = keyboard_harness(cx, true);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| assert!(window.focused(cx).is_none()));
+
+        press(cx, "enter");
+        assert!(toggled.borrow().is_empty());
+    }
+
+    /// Keyboard focus is visible, while focus handed over programmatically
+    /// draws no ring.
+    #[gpui::test]
+    fn a_keyboard_focused_header_shows_a_focus_ring(cx: &mut TestAppContext) {
+        let (_, cx) = keyboard_harness(cx, false);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "programmatic focus must not draw a ring"
+        );
+
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(
+            cx.debug_bounds("focus-ring").is_some(),
+            "keyboard focus must be visible"
+        );
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    fn same_color(left: gpui::Hsla, right: gpui::Hsla) -> bool {
+        (left.h - right.h).abs() < 0.001
+            && (left.s - right.s).abs() < 0.001
+            && (left.l - right.l).abs() < 0.001
+            && (left.a - right.a).abs() < 0.001
+    }
+
+    /// The header's ring must survive the clipping of the accordion card and
+    /// of the item, so every edge of it is painted.
+    ///
+    /// GPUI Fast composites the clipped card into a layer of its own, whose
+    /// quads `Window::painted_quads` does not list, so this reads the scene
+    /// on the default backend only.
+    #[cfg(not(feature = "gpui-fast"))]
+    #[gpui::test]
+    fn a_keyboard_focused_header_paints_its_whole_focus_ring(cx: &mut TestAppContext) {
+        let (_, cx) = keyboard_harness(cx, false);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let ring_color =
+            cx.update(|_, cx| cx.theme().ring.alpha(crate::styled::FOCUS_RING_OPACITY));
+        let (ring, mask) = cx.update(|window, _| {
+            let mut ring: Option<(f32, f32, f32, f32)> = None;
+            let mut mask: Option<(f32, f32, f32, f32)> = None;
+            for quad in window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| same_color(quad.border_color, ring_color))
+            {
+                let bounds = quad.bounds;
+                let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
+                let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+                ring = Some(match ring {
+                    None => (left, top, right, bottom),
+                    Some((l, t, r, b)) => (l.min(left), t.min(top), r.max(right), b.max(bottom)),
+                });
+
+                let clip = quad.content_mask.bounds;
+                let (clip_left, clip_top) = (clip.origin.x.0, clip.origin.y.0);
+                let (clip_right, clip_bottom) =
+                    (clip_left + clip.size.width.0, clip_top + clip.size.height.0);
+                mask = Some(match mask {
+                    None => (clip_left, clip_top, clip_right, clip_bottom),
+                    Some((l, t, r, b)) => (
+                        l.min(clip_left),
+                        t.min(clip_top),
+                        r.max(clip_right),
+                        b.max(clip_bottom),
+                    ),
+                });
+            }
+            (
+                ring.expect("the focused header paints a focus ring"),
+                mask.unwrap(),
+            )
+        });
+        let (left, top, right, bottom) = ring;
+        let (clip_left, clip_top, clip_right, clip_bottom) = mask;
+        assert!(
+            clip_left <= left + 0.5
+                && clip_top <= top + 0.5
+                && clip_right >= right - 0.5
+                && clip_bottom >= bottom - 0.5,
+            "the focus ring ({left},{top})-({right},{bottom}) is clipped to \
+             ({clip_left},{clip_top})-({clip_right},{clip_bottom})"
+        );
     }
 }

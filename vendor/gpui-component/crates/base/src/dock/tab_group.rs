@@ -1,5 +1,6 @@
 //! A tab group's behavior, with no appearance of its own.
 
+use crate::TestSupportExt as _;
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
@@ -53,9 +54,8 @@ pub enum TabGroupEvent {
 ///
 /// Pushed as one value rather than one setter per fact. These are read
 /// together, and a container that updates one while leaving another stale
-/// describes a dock that cannot exist — a group on a tiles canvas that still
-/// reports itself droppable, or a group beside siblings that still reports
-/// itself alone. Choosing a constructor forces the container kind to be
+/// describes a dock that cannot exist — a group beside siblings that still
+/// reports itself alone. Choosing a constructor forces the container kind to be
 /// stated; anything a constructor does not grant stays off, so a container
 /// that forgets something gets a group that does less rather than more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +64,7 @@ pub struct TabGroupConstraints {
     dock_locked: bool,
     collapsed: bool,
     closable: bool,
+    emptiable: bool,
 }
 
 impl TabGroupConstraints {
@@ -75,6 +76,7 @@ impl TabGroupConstraints {
             dock_locked: true,
             collapsed: false,
             closable: false,
+            emptiable: false,
         }
     }
 
@@ -87,6 +89,7 @@ impl TabGroupConstraints {
             dock_locked: false,
             collapsed: false,
             closable: true,
+            emptiable: false,
         }
     }
 
@@ -109,6 +112,13 @@ impl TabGroupConstraints {
         self
     }
 
+    /// Whether the region may be left empty, so its last panel can be closed
+    /// even though it still cannot be dragged out.
+    pub fn emptiable(mut self, emptiable: bool) -> Self {
+        self.emptiable = emptiable;
+        self
+    }
+
     /// Whether nothing sits beside this group in its tree.
     pub fn is_alone(&self) -> bool {
         self.alone
@@ -117,9 +127,9 @@ impl TabGroupConstraints {
     /// Whether the group's place in the dock is fixed.
     ///
     /// The dock-wide lock is the whole of it. A tab group only ever sits
-    /// inside a split — a tiles canvas holds panels directly and never a tab
-    /// group — so there is no second way for a container to pin one down, and
-    /// no separate `is_dock_locked` reader that would answer identically.
+    /// inside a split, so there is no second way for a container to pin one
+    /// down, and no separate `is_dock_locked` reader that would answer
+    /// identically.
     pub fn is_locked(&self) -> bool {
         self.dock_locked
     }
@@ -130,6 +140,11 @@ impl TabGroupConstraints {
 
     pub fn is_closable(&self) -> bool {
         self.closable
+    }
+
+    /// Whether the group's last panel may be closed, leaving the region empty.
+    pub fn is_emptiable(&self) -> bool {
+        self.emptiable
     }
 }
 
@@ -217,12 +232,11 @@ impl TabGroup {
 
     /// Whether closing this group's displayed panel is allowed at all.
     ///
-    /// Mirrors the old `TabPanel::closable`: the container must permit it, the
-    /// group must have somewhere to go, and the displayed panel must itself be
-    /// closable.
+    /// The container must permit it, the group must be able to lose a panel,
+    /// and the displayed panel must itself be closable.
     pub fn is_closable(&self, cx: &App) -> bool {
         self.constraints.is_closable()
-            && self.draggable(cx)
+            && self.is_removable(cx)
             && self
                 .active_panel(cx)
                 .is_some_and(|panel| panel.closable(cx))
@@ -247,8 +261,7 @@ impl TabGroup {
         if !self.constraints.is_closable() {
             return;
         }
-        // A dock's last group has nowhere to go and must stay.
-        if !self.draggable(cx) {
+        if !self.is_removable(cx) {
             return;
         }
 
@@ -278,9 +291,9 @@ impl TabGroup {
             active_panel: self.active_panel(cx),
             active_ix: self.active_ix,
             zoomed: self.zoomed,
-            collapsed: self.constraints.is_collapsed(),
-            closable: self.is_closable(cx),
-            locked: self.is_locked(),
+            constraints: self.constraints,
+            active_panel_closable: self.is_closable(cx),
+            removable: self.is_removable(cx),
             draggable: self.draggable(cx),
             droppable: self.droppable(),
             // A stale indicator would otherwise outlive a drag that was
@@ -348,13 +361,16 @@ impl TabGroup {
         cx.notify();
     }
 
+    pub(crate) fn constraints(&self) -> TabGroupConstraints {
+        self.constraints
+    }
+
     /// Replace everything the container knows about this group's place in the
     /// dock, in one call.
     ///
     /// One value rather than a setter per fact, because these are read
     /// together and a container that updates one while leaving another stale
-    /// describes a dock that cannot exist — a group on a tiles canvas that
-    /// still reports itself droppable, or a group beside siblings that still
+    /// describes a dock that cannot exist — a group beside siblings that still
     /// reports itself alone.
     pub(crate) fn set_constraints(
         &mut self,
@@ -455,6 +471,12 @@ impl TabGroup {
 
     fn draggable(&self, cx: &App) -> bool {
         !self.is_locked() && !self.is_last_panel(cx)
+    }
+
+    /// Whether closing may take a panel away. Same as dragging, except an
+    /// emptiable region also lets its last panel go.
+    fn is_removable(&self, cx: &App) -> bool {
+        !self.is_locked() && (self.constraints.is_emptiable() || !self.is_last_panel(cx))
     }
 
     fn droppable(&self) -> bool {
@@ -586,7 +608,7 @@ impl TabGroup {
             (_, None) => (source, 0),
         };
 
-        self.drop_indicator = Some(DropIndicator::new(
+        let indicator = Some(DropIndicator::new(
             bounds,
             placement,
             from,
@@ -594,6 +616,10 @@ impl TabGroup {
             drag_session_id,
             epoch,
         ));
+        if self.drop_indicator == indicator {
+            return;
+        }
+        self.drop_indicator = indicator;
         cx.notify();
     }
 
@@ -614,10 +640,7 @@ impl TabGroup {
         self.drop_indicator = None;
         cx.emit(TabGroupEvent::DragDrop {
             item: item.clone(),
-            target: DropTarget::Group {
-                node: self.node,
-                placement,
-            },
+            target: DropTarget::new(self.node, placement),
         });
         cx.notify();
     }
@@ -642,11 +665,11 @@ impl TabGroup {
         };
 
         // Dropping a panel back onto its own group is a move only when it
-        // splits out of a group holding more than itself, or when it lands on
+        // splits out of a group showing more than itself, or when it lands on
         // a specific tab slot.
         if drag.source() == self.node
             && ix.is_none()
-            && (placement.is_none() || self.panels.len() == 1)
+            && (placement.is_none() || self.visible_panels(cx).count() <= 1)
         {
             cx.notify();
             return;
@@ -695,6 +718,7 @@ impl Render for TabGroup {
 
         renderer
             .frame(&context, window, cx)
+            .test_support()
             // Structure, applied around whatever the renderer returns.
             //
             // A column, and not a `div`: gpui's default display is Block, and
@@ -714,6 +738,7 @@ impl Render for TabGroup {
             .child(
                 renderer
                     .content_frame(&context, window, cx)
+                    .test_support()
                     // The region below the tab bar takes the rest of the
                     // group -- except in a collapsed one, which is a strip of
                     // tabs with no content and must claim no space at all.
@@ -729,12 +754,7 @@ impl Render for TabGroup {
                     // zero lets the region win.
                     .min_h(px(0.))
                     .overflow_hidden()
-                    // Both drag kinds hang off `droppable` alone. The old
-                    // `TabPanel` nested a second guard inside the same
-                    // droppable test for the host-item handlers, asking
-                    // whether it sat on a tiles canvas; it never did anything,
-                    // because such a group was already locked and `droppable`
-                    // was therefore false.
+                    // Both drag kinds hang off `droppable` alone.
                     .when(droppable, |this| {
                         this.on_drag_move(cx.listener(Self::on_panel_drag_move))
                             .on_drop(cx.listener(|this, drag: &DragPanel, _, cx| {
@@ -779,11 +799,11 @@ pub struct TabGroupContext {
     active_panel: Option<Arc<dyn PanelView>>,
     active_ix: usize,
     zoomed: bool,
-    collapsed: bool,
-    locked: bool,
+    constraints: TabGroupConstraints,
     draggable: bool,
     droppable: bool,
-    closable: bool,
+    active_panel_closable: bool,
+    removable: bool,
     drop_indicator: Option<DropIndicator>,
     on_select_tab: SelectTabHandler,
     on_close: ClosePanelHandler,
@@ -824,17 +844,27 @@ impl TabGroupContext {
     }
 
     pub fn is_collapsed(&self) -> bool {
-        self.collapsed
+        self.constraints.is_collapsed()
     }
 
-    /// Whether closing the displayed panel is allowed at all, so a skin knows
-    /// whether to offer a Close control.
+    /// Whether the active panel can be closed.
     pub fn is_closable(&self) -> bool {
-        self.closable
+        self.active_panel_closable
+    }
+
+    /// Whether `panel` can be closed from this group. Uses the same constraints
+    /// as [`TabGroup::close_panel`], including the panel's own `closable` flag.
+    pub fn is_panel_closable(&self, panel: PanelId, cx: &App) -> bool {
+        self.constraints.is_closable()
+            && self.removable
+            && self
+                .panels
+                .iter()
+                .any(|candidate| candidate.panel_id(cx) == panel && candidate.closable(cx))
     }
 
     pub fn is_locked(&self) -> bool {
-        self.locked
+        self.constraints.is_locked() || self.zoomed
     }
 
     pub fn is_draggable(&self) -> bool {
@@ -906,6 +936,8 @@ pub trait TabGroupRenderer: 'static {
     /// Appearance only. The group is laid out as a column that fills its slot
     /// around whatever this returns, because a group that does not is a strip
     /// of tabs with no content under it.
+    /// A renderer that needs the painted group bounds can attach `on_prepaint`
+    /// here and identify the group with [`TabGroupContext::node`].
     fn frame(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         div().id("tab-group")
     }
@@ -1039,14 +1071,12 @@ mod tests {
                     node.as_u64(),
                     placement
                 ),
-                InsertTarget::Tile { .. } => "drop tile".into(),
             },
-            TabGroupEvent::DragDrop { target, .. } => match target {
-                DropTarget::Group { node, placement } => {
-                    format!("item onto {} at {:?}", node.as_u64(), placement)
-                }
-                DropTarget::Canvas => "item onto canvas".into(),
-            },
+            TabGroupEvent::DragDrop { target, .. } => format!(
+                "item onto {} at {:?}",
+                target.node().as_u64(),
+                target.placement()
+            ),
             TabGroupEvent::ClosePanel { panel } => format!("close {}", panel.as_u64()),
             TabGroupEvent::ActiveChanged { ix } => format!("active {ix}"),
             TabGroupEvent::ZoomIn => "zoom in".into(),
@@ -1341,6 +1371,35 @@ mod tests {
         assert!(events.borrow().is_empty());
     }
 
+    /// Splitting the only visible panel out would leave the group holding
+    /// nothing but hidden panels: an invisible slot.
+    #[gpui::test]
+    fn the_last_visible_panel_cannot_split_out_beside_hidden_ones(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
+        cx.update(|_, cx| {
+            panels[1].update(cx, |panel, cx| panel.set_visible(false, cx));
+        });
+        let events = record_events(&group, cx);
+
+        let drag = DragPanel::new(panel_id(&panels[0], cx), group_node());
+        cx.update(|_, cx| {
+            group.update(cx, |group, cx| {
+                group.sync_drop_placeholder(
+                    content_bounds(),
+                    Some(Placement::Right),
+                    drag.drag_session_id(),
+                    DropPlaceholderBounds::for_placement(content_bounds(), None),
+                    cx,
+                );
+                group.on_drop(&drag, None, true, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(events.borrow().is_empty());
+    }
+
     #[gpui::test]
     fn the_placeholder_replays_only_when_the_target_moves(cx: &mut TestAppContext) {
         let log = log_of();
@@ -1371,6 +1430,35 @@ mod tests {
             moved.to(),
             DropPlaceholderBounds::for_placement(bounds, Some(Placement::Right))
         );
+    }
+
+    /// A drag moving within one drop zone produces the same indicator on
+    /// every move, and must not redraw the group each time.
+    #[gpui::test]
+    fn an_unchanged_drop_indicator_does_not_redraw(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (group, _panels, cx) = build_group(&log, &["a"], cx);
+        let redraws = Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let redraws = redraws.clone();
+            cx.observe(&group, move |_, _| redraws.set(redraws.get() + 1))
+        });
+
+        let sync = |placement: Option<Placement>, x: f32, cx: &mut VisualTestContext| {
+            let source = DropPlaceholderBounds::new(point(px(x), px(10.)), size(px(96.), px(30.)));
+            cx.update(|_, cx| {
+                group.update(cx, |group, cx| {
+                    group.sync_drop_placeholder(content_bounds(), placement, 42, source, cx)
+                })
+            });
+        };
+
+        sync(Some(Placement::Left), 10., cx);
+        assert_eq!(redraws.get(), 1);
+        sync(Some(Placement::Left), 20., cx);
+        assert_eq!(redraws.get(), 1, "the pointer moved within the same zone");
+        sync(Some(Placement::Right), 30., cx);
+        assert_eq!(redraws.get(), 2, "the target moved");
     }
 
     /// The indicator is hit state, not a latch: a drag cancelled while
@@ -1542,6 +1630,42 @@ mod tests {
 
         assert!(!alone);
         assert!(beside_a_sibling);
+    }
+
+    /// A region that may be left empty lets its last panel be closed, but
+    /// still not dragged out, and a lock still forbids both.
+    #[gpui::test]
+    fn an_emptiable_group_can_close_its_last_panel(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (group, panels, cx) = build_group(&log, &["a"], cx);
+        let panel = PanelId::from(panels[0].entity_id());
+
+        let read = |constraints: TabGroupConstraints, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                group.update(cx, |group, cx| {
+                    group.set_constraints(constraints, window, cx)
+                })
+            });
+            cx.update(|_, cx| {
+                let context = group.read(cx).context(cx);
+                (
+                    context.is_closable(),
+                    context.is_panel_closable(panel, cx),
+                    context.is_draggable(),
+                )
+            })
+        };
+
+        let emptiable = read(TabGroupConstraints::in_split(true).emptiable(true), cx);
+        let locked = read(
+            TabGroupConstraints::in_split(true)
+                .emptiable(true)
+                .dock_locked(true),
+            cx,
+        );
+
+        assert_eq!(emptiable, (true, true, false));
+        assert_eq!(locked, (false, false, false));
     }
 
     /// Collapsing takes the displayed panel off screen, and the active-state

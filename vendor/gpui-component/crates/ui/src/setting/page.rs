@@ -1,8 +1,9 @@
+use gpui_base::LogicalStyledExt as _;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ListAlignment, ListState,
-    ParentElement as _, SharedString, StyleRefinement, Styled, Window, div, list,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ListAlignment, ListOffset,
+    ListState, ParentElement as _, SharedString, StyleRefinement, Styled, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
@@ -13,7 +14,11 @@ use crate::{
     h_flex,
     label::Label,
     scroll::ScrollableElement,
-    setting::{RenderOptions, SettingGroup, settings::SettingsState},
+    setting::{
+        RenderOptions, SettingGroup,
+        reveal::{ItemMark, ItemReveal, RevealProbe},
+        settings::SettingsState,
+    },
     v_flex,
 };
 
@@ -108,53 +113,191 @@ impl SettingPage {
         self
     }
 
-    fn is_resettable(&self, cx: &App) -> bool {
-        self.resettable && self.groups.iter().any(|group| group.is_resettable(cx))
+    fn is_resettable(&self, query: &str, cx: &App) -> bool {
+        self.resettable
+            && self
+                .groups
+                .iter()
+                .any(|group| group.is_resettable(query, cx))
     }
 
-    fn reset_all(&self, window: &mut Window, cx: &mut App) {
+    fn reset_all(&self, query: &str, window: &mut Window, cx: &mut App) {
         for group in &self.groups {
-            group.reset(window, cx);
+            group.reset(query, window, cx);
         }
     }
 
+    /// The group the sidebar marks for the given scroll position: the titled
+    /// group at or above the top of the viewport. At the end of the list the
+    /// last groups cannot reach the top, so a group selected below the top
+    /// stays marked, and the last group is marked otherwise. `None` marks the
+    /// page itself.
+    fn group_at_scroll_top(
+        &self,
+        group_indices: &[usize],
+        selected_group_ix: Option<usize>,
+        scroll_top: ListOffset,
+        is_scrolled_to_end: bool,
+    ) -> Option<usize> {
+        let selected_pos =
+            selected_group_ix.and_then(|ix| group_indices.iter().position(|&g| g == ix));
+        if is_scrolled_to_end && selected_pos.is_some_and(|pos| pos > scroll_top.item_ix) {
+            return selected_group_ix;
+        }
+
+        let top_pos = if is_scrolled_to_end {
+            group_indices.len().saturating_sub(1)
+        } else {
+            scroll_top.item_ix
+        };
+        group_indices
+            .iter()
+            .take(top_pos + 1)
+            .rev()
+            .copied()
+            .find(|&ix| self.groups[ix].title.is_some())
+    }
+
+    /// Scroll to an item [`SettingsState::reveal_item`] put on this page, and
+    /// return whether the page scrolled. The frame that finds the item
+    /// scrolls to its group, which often shows the item with its group's
+    /// title, and measures it; when it does not show, the next frame brings
+    /// it to the top.
+    fn scroll_to_revealed_item(
+        &self,
+        ix: usize,
+        group_indices: &[usize],
+        reveal: Option<&ItemReveal>,
+        page_state: &Entity<PageState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let list_state = page_state.read(cx).list.clone();
+        let location = reveal
+            .and_then(|reveal| reveal.scroll_to)
+            .filter(|location| location.page_ix == ix);
+        let Some(location) = location else {
+            if page_state.read(cx).reveal_probe.is_none() {
+                return false;
+            }
+            let Some(probe) = page_state.update(cx, |state, _| state.reveal_probe.take()) else {
+                return false;
+            };
+            // As far from the top as the page pads its groups.
+            let Some(scroll_top) = probe.scroll_top(&list_state, window.rem_size()) else {
+                return false;
+            };
+            list_state.scroll_to(scroll_top);
+            return true;
+        };
+
+        let Some(visible_ix) = group_indices
+            .iter()
+            .position(|&group_ix| group_ix == location.group_ix)
+        else {
+            return false;
+        };
+        list_state.scroll_to(ListOffset {
+            item_ix: visible_ix,
+            offset_in_item: px(0.),
+        });
+        page_state.update(cx, |state, _| {
+            state.reveal_probe = Some(RevealProbe::new(visible_ix));
+        });
+        window.request_animation_frame();
+        true
+    }
+
+    /// Draw the page, filtered by `query`: the search box's text, or what a
+    /// reveal is about to leave in it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render(
         &self,
         ix: usize,
+        group_indices: &[usize],
         state: &Entity<SettingsState>,
+        query: &SharedString,
+        reveal: Option<&ItemReveal>,
         options: &RenderOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let search_input = state.read(cx).search_input.clone();
-        let query = search_input.read(cx).value();
-        let groups = self
-            .groups
+        let query = query.clone();
+        let groups = group_indices
             .iter()
-            .filter(|group| group.is_match(&query, cx))
-            .cloned()
+            .map(|&ix| (ix, self.groups[ix].clone()))
             .collect::<Vec<_>>();
         let groups_count = groups.len();
 
-        let list_state = window
-            .use_keyed_state(
-                SharedString::from(format!("list-state:{}", ix)),
-                cx,
-                |_, _| ListState::new(groups_count, ListAlignment::Top, px(100.)),
-            )
-            .read(cx)
-            .clone();
-
-        if list_state.item_count() != groups_count {
-            list_state.reset(groups_count);
+        let page_state = window.use_keyed_state(
+            SharedString::from(format!("list-state:{}", ix)),
+            cx,
+            |_, _| PageState {
+                list: ListState::new(groups_count, ListAlignment::Top, px(100.)),
+                query: query.clone(),
+                groups: group_indices.to_vec(),
+                scroll_top: ListOffset::default(),
+                scrolled_programmatically: false,
+                reveal_probe: None,
+            },
+        );
+        let changed =
+            page_state.read(cx).query != query || page_state.read(cx).groups != group_indices;
+        let list_state = page_state.read(cx).list.clone();
+        if changed {
+            page_state.update(cx, |state, _| {
+                state.list.reset(groups_count);
+                state.query = query.clone();
+                state.groups = group_indices.to_vec();
+            });
         }
 
         let deferred_scroll_group_ix = state.read(cx).deferred_scroll_group_ix;
-        if let Some(ix) = deferred_scroll_group_ix {
-            state.update(cx, |state, _| {
-                state.deferred_scroll_group_ix = None;
+        let scroll_group_ix = deferred_scroll_group_ix.or_else(|| {
+            changed
+                .then_some(state.read(cx).selected_index.group_ix)
+                .flatten()
+        });
+        if deferred_scroll_group_ix.is_some() {
+            state.update(cx, |state, _| state.deferred_scroll_group_ix = None);
+        }
+        if let Some(group_ix) = scroll_group_ix
+            && let Some(visible_ix) = group_indices.iter().position(|&ix| ix == group_ix)
+        {
+            // Scroll by index: after a page switch the list is rebuilt unmeasured,
+            // and `scroll_to_reveal_item` would resolve to the top.
+            list_state.scroll_to(ListOffset {
+                item_ix: visible_ix,
+                offset_in_item: px(0.),
             });
-            list_state.scroll_to_reveal_item(ix);
+        }
+
+        let revealed_scroll =
+            self.scroll_to_revealed_item(ix, group_indices, reveal, &page_state, window, cx);
+
+        // Follow the scroll position in the sidebar, like a table of contents.
+        let scroll_top = list_state.logical_scroll_top();
+        let programmatic = changed || scroll_group_ix.is_some() || revealed_scroll;
+        let scrolled = !programmatic
+            && !page_state.read(cx).scrolled_programmatically
+            && page_state.read(cx).scroll_top != scroll_top;
+        page_state.update(cx, |state, _| {
+            state.scroll_top = scroll_top;
+            state.scrolled_programmatically = programmatic;
+        });
+        if scrolled {
+            let selected_group_ix = state.read(cx).selected_index.group_ix;
+            let group_ix = self.group_at_scroll_top(
+                group_indices,
+                selected_group_ix,
+                scroll_top,
+                list_state.is_scrolled_to_end() == Some(true),
+            );
+            if group_ix != selected_group_ix {
+                state.update(cx, |state, _| state.selected_index.group_ix = group_ix);
+                // The sidebar has already been rendered in this frame.
+                window.refresh();
+            }
         }
 
         v_flex()
@@ -169,16 +312,18 @@ impl SettingPage {
                     .refine_style(&self.header_style)
                     .child(
                         h_flex()
+                            .flex_row_dir(cx)
                             .justify_between()
                             .child(
                                 h_flex()
+                                    .flex_row_dir(cx)
                                     .gap_1()
                                     .child(self.title.clone())
                                     .when_some(self.title_suffix.clone(), |this, suffix| {
                                         this.child(suffix(window, cx))
                                     }),
                             )
-                            .when(self.is_resettable(cx), |this| {
+                            .when(self.is_resettable(&query, cx), |this| {
                                 this.child(
                                     Button::new("reset")
                                         .icon(IconName::Undo2)
@@ -187,8 +332,9 @@ impl SettingPage {
                                         .tooltip(t!("Settings.Reset All"))
                                         .on_click({
                                             let page = self.clone();
+                                            let query = query.clone();
                                             move |_, window, cx| {
-                                                page.reset_all(window, cx);
+                                                page.reset_all(&query, window, cx);
                                             }
                                         }),
                                 )
@@ -204,30 +350,51 @@ impl SettingPage {
             )
             .child(
                 div()
-                    .px_4()
                     .relative()
                     .flex_1()
                     .w_full()
-                    .child(
+                    .child(gpui_base::ScrollBounce::new(
+                        "bounce",
+                        &list_state,
                         list(list_state.clone(), {
                             let query = query.clone();
                             let options = *options;
-                            move |group_ix, window, cx| {
-                                let group = groups[group_ix].clone();
-                                group
-                                    .py_4()
-                                    .render(
+                            let mark = reveal.map(|reveal| {
+                                ItemMark::new(reveal, page_state.read(cx).reveal_probe.as_ref())
+                            });
+                            move |visible_ix, window, cx| {
+                                let (group_ix, group) = groups[visible_ix].clone();
+                                // Keep horizontal padding inside the list's clip bounds
+                                // so focus rings can extend beyond the group's edges.
+                                div()
+                                    .w_full()
+                                    .px_4()
+                                    .child(group.py_4().render(
                                         &query,
                                         &options.with_page_ix(ix).with_group_ix(group_ix),
+                                        mark.as_ref(),
                                         window,
                                         cx,
-                                    )
+                                    ))
                                     .into_any_element()
                             }
                         })
                         .size_full(),
-                    )
+                    ))
                     .vertical_scrollbar(&list_state),
             )
     }
+}
+
+struct PageState {
+    list: ListState,
+    query: SharedString,
+    groups: Vec<usize>,
+    /// The scroll position seen by the last render.
+    scroll_top: ListOffset,
+    /// Set when the page scrolls itself, so the clamping applied by the next
+    /// layout is not mistaken for the user moving through the page.
+    scrolled_programmatically: bool,
+    /// Set for the frame after one that scrolled to a revealed item's group.
+    reveal_probe: Option<RevealProbe>,
 }

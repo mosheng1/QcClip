@@ -1,10 +1,9 @@
 use anyhow::Result;
 use gpui::{App, Context, Hsla, Task, Window};
-use web_time::Duration;
 use lsp_types::ColorInformation;
-use palette::IntoColor as _;
 use ropey::Rope;
 use std::ops::Range;
+use std::time::Duration;
 
 use crate::input::{EditorMode, InputBaseState, Lsp, RopeExt};
 
@@ -35,13 +34,13 @@ fn document_colors_from_response(
     let mut document_colors = colors
         .iter()
         .map(|info| {
-            let color = gpui::Rgba::new(
-                info.color.red,
-                info.color.green,
-                info.color.blue,
-                info.color.alpha,
-            )
-            .into_color();
+            let color = gpui::Rgba {
+                r: info.color.red,
+                g: info.color.green,
+                b: info.color.blue,
+                a: info.color.alpha,
+            }
+            .into();
 
             (info.range, color)
         })

@@ -39,6 +39,24 @@ pub trait InputHighlighter {
         cx: &mut Context<EditorState>,
     );
 
+    /// Apply several edits made as one change, such as typing with multiple
+    /// cursors. Each entry is an edit with the text as it stood right after
+    /// it, in the order the edits were applied.
+    ///
+    /// The default hands each edit to [`Self::update`] in turn. Override it to
+    /// reparse once for the whole change.
+    fn update_batch(
+        &mut self,
+        edits: &[(InputEdit, Rope)],
+        folding: bool,
+        window: &mut Window,
+        cx: &mut Context<EditorState>,
+    ) {
+        for (edit, text) in edits {
+            self.update(Some(*edit), text, folding, window, cx);
+        }
+    }
+
     /// Return ordered, non-overlapping style runs that fully cover `range`.
     /// Use [`HighlightStyle::default`] for text without a semantic style.
     fn styles(
@@ -49,6 +67,10 @@ pub trait InputHighlighter {
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange>;
 
+    /// Return the fold ranges that touch the lines of `range`, a byte range
+    /// of `text` just edited. The editor drops every candidate on those lines
+    /// before merging these in, so a range ending on them belongs here even
+    /// when its bytes lie outside `range`.
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
         let _ = range;
         self.fold_ranges(text)
@@ -58,6 +80,26 @@ pub trait InputHighlighter {
 pub type InputHighlighterFactory = Rc<dyn Fn(&str) -> Option<Box<dyn InputHighlighter>>>;
 pub type SharedHighlightStyleResolver = Arc<dyn HighlightStyleResolver>;
 pub type FoldIconRenderer = Rc<dyn Fn(usize, bool) -> AnyElement>;
+pub type FoldPlaceholderRenderer = Rc<dyn Fn(usize) -> AnyElement>;
+
+/// Where in the syntax tree an offset sits, for editing decisions.
+///
+/// Parser-independent: `gpui-component` answers from tree-sitter, apps may
+/// answer heuristically. `None` (no provider installed) means `Code`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntaxContext {
+    Code,
+    String,
+    Comment,
+}
+
+/// Answers syntax context for editing decisions (pairing, skip, indent).
+///
+/// Created per editor by the application's [`super::LanguageProvider`].
+/// Base never imports a parser; implementations live in UI crates or apps.
+pub trait SyntaxContextProvider {
+    fn context_at(&self, text: &Rope, offset: usize) -> SyntaxContext;
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct DiagnosticColors {
@@ -93,22 +135,20 @@ impl InputEditorStyle {
     /// means for ink, which is what makes it usable as "unset" here.
     ///
     /// This is resolution, not assignment: whatever a consumer did project is
-    /// kept exactly. `crates/ui` projects the whole style on every render and
+    /// kept exactly. `crates/component` projects the whole style on every render and
     /// never reaches this; a consumer that projects once at construction gets
     /// the palette that is current now rather than the one that happened to be
     /// installed when the state was built.
     pub fn resolved(&self, tokens: &SemanticThemeTokens) -> Self {
         let colors = &tokens.colors;
-        let unset = |value: Hsla| value.alpha == 0.;
+        let unset = |value: Hsla| value.a == 0.;
         let or = |value: Hsla, fallback: Hsla| if unset(value) { fallback } else { value };
 
         let foreground = or(self.foreground, colors.foreground);
-        let mut selection = self.selection;
-        if unset(selection) {
-            selection = colors.accent;
-            // A selection must not hide the glyphs it selects.
-            selection.alpha = 0.4;
-        }
+        // The palette's selection token, the same one text views and
+        // selectable text paint with. Not the accent: that is a hover wash,
+        // often the surface itself, so a selected range looked unselected.
+        let selection = or(self.selection, colors.selection);
 
         Self {
             foreground,
@@ -117,6 +157,12 @@ impl InputEditorStyle {
             border: or(self.border, colors.border),
             selection,
             caret: or(self.caret, foreground),
+            // A theme without an error colour still marks errors and
+            // misspelled words, in its destructive colour.
+            diagnostics: DiagnosticColors {
+                error: or(self.diagnostics.error, colors.destructive),
+                ..self.diagnostics
+            },
             ..self.clone()
         }
     }
@@ -124,14 +170,13 @@ impl InputEditorStyle {
 
 impl Default for InputEditorStyle {
     fn default() -> Self {
-        let unset = gpui::transparent_black();
         Self {
-            foreground: unset,
-            muted_foreground: unset,
-            background: unset,
-            border: unset,
-            selection: unset,
-            caret: unset,
+            foreground: Hsla::default(),
+            muted_foreground: Hsla::default(),
+            background: Hsla::default(),
+            border: Hsla::default(),
+            selection: Hsla::default(),
+            caret: Hsla::default(),
             diagnostics: DiagnosticColors::default(),
             highlight_styles: Arc::new(NoHighlightStyles),
             editor_invisible: None,
@@ -155,7 +200,8 @@ mod tests {
         tokens.colors.muted_foreground = hsla(0., 0., 0.64, 1.0);
         tokens.colors.surface = hsla(0., 0., 0.04, 1.0);
         tokens.colors.border = hsla(0., 0., 0.15, 1.0);
-        tokens.colors.accent = hsla(0.6, 0.5, 0.5, 1.0);
+        tokens.colors.accent = hsla(0.1, 0.5, 0.5, 1.0);
+        tokens.colors.selection = hsla(0.6, 0.5, 0.5, 0.3);
         tokens
     }
 
@@ -169,6 +215,7 @@ mod tests {
         assert_eq!(resolved.muted_foreground, tokens.colors.muted_foreground);
         assert_eq!(resolved.background, tokens.colors.surface);
         assert_eq!(resolved.border, tokens.colors.border);
+        assert_eq!(resolved.selection, tokens.colors.selection);
         // The point of the change: every one of these was transparent, so an
         // input nothing projected onto painted its text in nothing at all.
         for colour in [
@@ -177,14 +224,15 @@ mod tests {
             resolved.muted_foreground,
             resolved.selection,
         ] {
-            assert!(colour.alpha > 0., "{colour:?} is still invisible");
+            assert!(colour.a > 0., "{colour:?} is still invisible");
         }
     }
 
     #[test]
-    fn a_selection_stays_translucent_enough_to_read_through() {
-        let resolved = InputEditorStyle::default().resolved(&dark());
-        assert_eq!(resolved.selection.alpha, 0.4);
+    fn a_selection_takes_the_palette_selection_token() {
+        let tokens = dark();
+        let resolved = InputEditorStyle::default().resolved(&tokens);
+        assert_eq!(resolved.selection, tokens.colors.selection);
     }
 
     #[test]

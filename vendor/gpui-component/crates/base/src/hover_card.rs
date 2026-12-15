@@ -1,13 +1,14 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Anchor, AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, RenderOnce, Stateful, StatefulInteractiveElement as _, Task,
-    Window, div, prelude::FluentBuilder as _,
+    Anchor, AnyElement, App, Bounds, Context, ElementId, InteractiveElement as _, IntoElement,
+    MouseDownEvent, ParentElement as _, Pixels, Render, RenderOnce, Stateful,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Task, Window, div,
+    prelude::FluentBuilder as _,
 };
-use web_time::Duration;
+use std::time::Duration;
 
-use crate::Popup;
+use crate::{Popup, StyledExt as _};
 
 type ContentBuilder = Box<
     dyn FnOnce(
@@ -18,11 +19,14 @@ type ContentBuilder = Box<
 >;
 type OpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
-/// An unstyled hover-triggered popup with delayed open and close behavior.
+/// An unstyled popup with delayed hover behavior on desktop.
+/// On iOS and Android, tapping toggles it and tapping outside dismisses it.
 #[derive(IntoElement)]
 pub struct HoverCard {
     id: ElementId,
+    style: StyleRefinement,
     anchor: Anchor,
+    tap_to_open: bool,
     trigger: Option<AnyElement>,
     content: Option<ContentBuilder>,
     open_delay: Duration,
@@ -34,7 +38,9 @@ impl HoverCard {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            style: StyleRefinement::default(),
             anchor: Anchor::TopCenter,
+            tap_to_open: crate::is_mobile(),
             trigger: None,
             content: None,
             open_delay: Duration::from_secs_f64(0.6),
@@ -85,6 +91,14 @@ impl HoverCard {
     }
 }
 
+/// Styles the trigger container: the element that takes part in the parent
+/// layout and whose bounds the card is anchored to.
+impl Styled for HoverCard {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
 /// State exposed to a [`HoverCard::content`] builder.
 pub struct HoverCardState {
     open: bool,
@@ -96,6 +110,9 @@ pub struct HoverCardState {
     epoch: usize,
     is_hovering_trigger: bool,
     is_hovering_content: bool,
+    /// Where the trigger is, as last placed, so a press on it is left to the
+    /// trigger's own toggle rather than taken as a press outside the card.
+    trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl HoverCardState {
@@ -110,6 +127,7 @@ impl HoverCardState {
             epoch: 0,
             is_hovering_trigger: false,
             is_hovering_content: false,
+            trigger_bounds: Rc::default(),
         }
     }
 
@@ -221,13 +239,27 @@ impl RenderOnce for HoverCard {
         let trigger = self.trigger.unwrap_or_else(|| div().into_any_element());
         let popup = Popup::new(
             self.id,
-            div().id("trigger").child(trigger).on_hover(
-                window.listener_for(&state, |state, hovered, window, cx| {
-                    state.on_trigger_hover(*hovered, window, cx)
+            div()
+                .id("trigger")
+                .child(trigger)
+                .when(self.tap_to_open, |trigger| {
+                    trigger.on_click(window.listener_for(&state, move |state, _, window, cx| {
+                        state.cancel_tasks();
+                        state.set_open(!open, window, cx);
+                    }))
+                })
+                .when(!self.tap_to_open, |trigger| {
+                    trigger.on_hover(window.listener_for(&state, |state, hovered, window, cx| {
+                        state.on_trigger_hover(*hovered, window, cx)
+                    }))
                 }),
-            ),
         )
-        .anchor(self.anchor);
+        .refine_style(&self.style)
+        .anchor(self.anchor)
+        .when(self.tap_to_open, |popup| {
+            let trigger_bounds = state.read(cx).trigger_bounds.clone();
+            popup.on_position(move |_, bounds| trigger_bounds.set(bounds))
+        });
 
         if !open {
             return popup;
@@ -237,7 +269,23 @@ impl RenderOnce for HoverCard {
             let hover = window.listener_for(&state, |state, hovered, window, cx| {
                 state.on_content_hover(*hovered, window, cx)
             });
-            popup.content(state.update(cx, |state, cx| content(state, window, cx).on_hover(hover)))
+            // On the press, like a menu, so that a press the window cannot see
+            // (on its title bar, on another app) closes it too.
+            let dismiss =
+                window.listener_for(&state, |state, event: &MouseDownEvent, window, cx| {
+                    if state.trigger_bounds.get().contains(&event.position) {
+                        return;
+                    }
+                    state.cancel_tasks();
+                    state.set_open(false, window, cx);
+                });
+            popup.content(state.update(cx, |state, cx| {
+                content(state, window, cx)
+                    .when(self.tap_to_open, |content| {
+                        content.on_mouse_down_out(dismiss)
+                    })
+                    .when(!self.tap_to_open, |content| content.on_hover(hover))
+            }))
         })
     }
 }
@@ -246,34 +294,43 @@ impl RenderOnce for HoverCard {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{Context, Render, Styled as _, TestAppContext, point, px};
+    use gpui::{Context, Render, TestAppContext, point, px};
 
     use super::*;
 
     #[derive(Default)]
     struct Harness {
         open_changes: Rc<RefCell<Vec<bool>>>,
+        tap_to_open: bool,
     }
 
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let delay = Duration::from_millis(100);
             let open_changes = self.open_changes.clone();
-            HoverCard::new("hover-card")
-                .open_delay(delay)
-                .close_delay(delay)
-                .on_open_change(move |open, _, _| open_changes.borrow_mut().push(*open))
-                .trigger(
-                    div()
-                        .debug_selector(|| "hover-card-trigger".into())
-                        .size(px(20.)),
-                )
-                .content(|_, _, _| {
-                    div()
-                        .id("hover-card-content")
-                        .debug_selector(|| "hover-card-content".into())
-                        .size(px(10.))
-                })
+            // Not the window's root, which would stretch the trigger over the
+            // whole window.
+            div().child(
+                HoverCard::new("hover-card")
+                    .map(|mut card| {
+                        card.tap_to_open = self.tap_to_open;
+                        card
+                    })
+                    .open_delay(delay)
+                    .close_delay(delay)
+                    .on_open_change(move |open, _, _| open_changes.borrow_mut().push(*open))
+                    .trigger(
+                        div()
+                            .debug_selector(|| "hover-card-trigger".into())
+                            .size(px(20.)),
+                    )
+                    .content(|_, _, _| {
+                        div()
+                            .id("hover-card-content")
+                            .debug_selector(|| "hover-card-content".into())
+                            .size(px(10.))
+                    }),
+            )
         }
     }
 
@@ -305,7 +362,10 @@ mod tests {
         let open_changes = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view({
             let open_changes = open_changes.clone();
-            move |_, _| Harness { open_changes }
+            move |_, _| Harness {
+                open_changes,
+                ..Default::default()
+            }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -325,5 +385,98 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(*open_changes.borrow(), vec![true, false]);
+    }
+    #[gpui::test]
+    fn tap_card_ignores_hover_and_toggles_and_dismisses(cx: &mut TestAppContext) {
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let changes = changes.clone();
+            move |_, _| Harness {
+                tap_to_open: true,
+                open_changes: changes,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, Default::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(changes.borrow().is_empty());
+
+        cx.simulate_click(point(px(10.), px(10.)), Default::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("hover-card-content").is_some());
+        cx.simulate_mouse_move(point(px(100.), px(100.)), None, Default::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(*changes.borrow(), vec![true]);
+
+        cx.simulate_click(point(px(10.), px(10.)), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("hover-card-content").is_none());
+        assert_eq!(*changes.borrow(), vec![true, false]);
+
+        cx.simulate_click(point(px(10.), px(10.)), Default::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let bounds = cx.debug_bounds("hover-card-content").unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        assert_eq!(*changes.borrow(), vec![true, false, true]);
+        cx.simulate_click(point(px(100.), px(100.)), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("hover-card-content").is_none());
+        assert_eq!(*changes.borrow(), vec![true, false, true, false]);
+    }
+
+    /// A tapped card closes on a press outside it, not on the release, so a
+    /// press the window only hears of as a press (its title bar, another app)
+    /// closes it too. A press on the trigger is left to the trigger's toggle.
+    #[gpui::test]
+    fn tap_card_closes_on_a_press_outside(cx: &mut TestAppContext) {
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let changes = changes.clone();
+            move |_, _| Harness {
+                tap_to_open: true,
+                open_changes: changes,
+            }
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        cx.simulate_click(point(px(10.), px(10.)), Default::default());
+        draw(cx);
+        assert_eq!(*changes.borrow(), vec![true]);
+
+        cx.simulate_mouse_down(
+            point(px(10.), px(10.)),
+            gpui::MouseButton::Left,
+            Default::default(),
+        );
+        assert_eq!(*changes.borrow(), vec![true], "the trigger's own press");
+        cx.simulate_mouse_up(
+            point(px(10.), px(10.)),
+            gpui::MouseButton::Left,
+            Default::default(),
+        );
+        draw(cx);
+        assert_eq!(*changes.borrow(), vec![true, false]);
+
+        cx.simulate_click(point(px(10.), px(10.)), Default::default());
+        draw(cx);
+        cx.simulate_mouse_down(
+            point(px(100.), px(100.)),
+            gpui::MouseButton::Left,
+            Default::default(),
+        );
+        assert_eq!(*changes.borrow(), vec![true, false, true, false]);
     }
 }
