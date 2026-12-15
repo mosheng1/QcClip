@@ -110,12 +110,24 @@ impl MainWindow {
         into_main_input: bool,
         cx: &mut Context<Self>,
     ) {
-        let order_ids = self.list_order_ids.clone();
-        let active_tab = self.active_tab;
         let include_pinned = crate::config_runtime::shortcuts_config(cx)
             .quick_paste_1_to_9
             .include_pinned;
-        let history_query = self.history_query();
+        let use_current = self.active_tab == TabId::Clipboard && !self.list_order_ids.is_empty();
+        let selected = if use_current && include_pinned {
+            let Some(&id) = self.list_order_ids.get(index) else {
+                return;
+            };
+            Some(id)
+        } else {
+            None
+        };
+        let mut query = if use_current {
+            self.history_query()
+        } else {
+            HistoryQuery::default()
+        };
+        query.include_pinned = include_pinned;
         let history_repository = self.history_repository.clone();
         let paste_service = self.paste_service.clone();
         cx.defer(move |cx| {
@@ -125,21 +137,13 @@ impl MainWindow {
             let history_config = crate::config_runtime::history_config(cx);
             let move_to_first = paste_order_target(TabId::Clipboard, cx);
             let paste_task = cx.background_spawn(async move {
-                let mut query = if active_tab == TabId::Clipboard && !order_ids.is_empty() {
-                    history_query
-                } else {
-                    crate::services::database::query::HistoryQuery::default()
+                let history_id = match selected {
+                    Some(id) => Some(id),
+                    None => history_repository
+                        .history_id_at_scoped(&query, &history_config, index)
+                        .map_err(|error| error.to_string())?,
                 };
-                query.include_pinned = include_pinned;
-                let order_ids =
-                    if active_tab == TabId::Clipboard && !order_ids.is_empty() && include_pinned {
-                        order_ids
-                    } else {
-                        history_repository
-                            .ordered_ids_scoped(&query, &history_config)
-                            .map_err(|error| error.to_string())?
-                    };
-                let Some(history_id) = order_ids.get(index).copied() else {
+                let Some(history_id) = history_id else {
                     return Ok::<(), String>(());
                 };
                 let item_id = history_repository
@@ -735,7 +739,15 @@ impl MainWindow {
                                 move |cx| {
                                     main_window.update(cx, |this, cx| {
                                         this.refresh_peer_items(&[item_id], cx);
-                                        this.refresh_list_item_for_tab(source_tab, history_id, cx);
+                                        if this.search_query.trim().is_empty() {
+                                            this.refresh_loaded_list_item(
+                                                source_tab, history_id, cx,
+                                            );
+                                        } else {
+                                            this.refresh_list_item_for_tab(
+                                                source_tab, history_id, cx,
+                                            );
+                                        }
                                     })
                                 },
                                 cx,

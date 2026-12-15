@@ -500,6 +500,7 @@ impl MainWindow {
                 self.query_generation,
                 self.total_item_count,
                 &self.list_order_ids,
+                &self.list_order_positions,
                 &self.loaded_items,
                 &self.loaded_html_images,
                 &self.file_list_views,

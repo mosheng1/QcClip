@@ -546,8 +546,12 @@ impl MainWindow {
             window,
             move |this, state, event, window, cx| match event {
                 InputEvent::Change => {
-                    this.search_query = state.read(cx).value().to_string();
-                    this.schedule_search_refresh(cx);
+                    let value = state.read(cx).value().to_string();
+                    let changed = this.search_query.trim() != value.trim();
+                    this.search_query = value;
+                    if changed {
+                        this.schedule_search_refresh(cx);
+                    }
                     cx.notify();
                 }
                 InputEvent::Focus => {

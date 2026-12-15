@@ -568,6 +568,30 @@ fn split_resize_clamps_and_layout_changes_finish_the_original_orientation(
 }
 
 #[gpui::test]
+fn filling_a_sparse_page_preserves_cached_rows_and_shortcut_positions(
+    cx: &mut gpui::TestAppContext,
+) {
+    let fixture = Fixture::new(cx);
+    let pane = fixture.panes(cx)[0].clone();
+    pane.update(cx, |pane, cx| {
+        assert_eq!(pane.loaded_items.len(), 3);
+        let middle = pane.list_order_ids[1];
+        pane.trim_loaded_items(1..2);
+        pane.loaded_items.get_mut(&middle).unwrap().note_text = "缓存备注".into();
+        pane.load_page(cx, 0, 3);
+    });
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| {
+        let ids = &pane.list_order_ids;
+        assert_eq!(pane.loaded_items[&ids[1]].note_text, "缓存备注");
+        assert_eq!(pane.loaded_items[&ids[2]].shortcut, "Ctrl+3");
+        assert_eq!(pane.items.len(), 3);
+        pane.load_page(cx, 0, 3);
+        assert!(!pane.is_loading_more);
+    });
+}
+
+#[gpui::test]
 fn switching_active_pane_preserves_both_selections_scroll_and_shared_tags(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -100,7 +100,7 @@ impl TagRepository {
     }
 
     pub fn list(&self) -> Result<Vec<Tag>, TagQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut statement = connection.prepare(
             "SELECT
                 id,
@@ -120,7 +120,7 @@ impl TagRepository {
     }
 
     pub fn item_tag_ids(&self, item_id: ClipboardItemId) -> Result<Vec<i64>, TagQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut statement = connection.prepare(
             "SELECT tag_id
              FROM clipboard_item_tags
@@ -136,7 +136,7 @@ impl TagRepository {
         &self,
         item_ids: &[ClipboardItemId],
     ) -> Result<HashMap<i64, usize>, TagQueryError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         let mut statement = connection
             .prepare("SELECT tag_id FROM clipboard_item_tags WHERE item_id = ?1 ORDER BY tag_id")?;
         let mut counts = HashMap::new();

@@ -167,78 +167,16 @@ impl QuickPasteWindowService {
         let persisted_state = crate::state_runtime::state(cx);
         let source = persisted_state.main_window.quick_paste_tab;
         let configured_rows = usize::from(quick_paste_config.visible_items);
-        let list_ids = match source {
-            PersistedQuickPasteTab::Clipboard => {
-                repository.ordered_ids_scoped(&query, &history_config)
-            }
-            PersistedQuickPasteTab::Favorites => favorite_repository.ordered_ids(&query),
-        };
-        let list_ids = match list_ids {
-            Ok(list_ids) => list_ids,
-            Err(error) => {
-                tracing::error!("查询便捷粘贴列表失败：{error}");
-                cx.update_global::<Self, _>(|service, _| {
-                    service.active = false;
-                    service.closing = false;
-                });
-                return;
-            }
-        };
         let initial_index = if quick_paste_config.keep_last_position {
-            persisted_state
-                .main_window
-                .quick_paste_index
-                .min(list_ids.len().saturating_sub(1))
+            persisted_state.main_window.quick_paste_index
         } else {
             0
         };
-        let initial_ids = list_ids
-            .iter()
-            .copied()
-            .take(configured_rows)
-            .collect::<Vec<_>>();
-        let initial_query = HistoryQuery {
-            load_image_sources: false,
-            ..query.clone()
-        };
-        let initial_records = match query_list_records(
-            source,
-            &repository,
-            &favorite_repository,
-            &initial_query,
-            &history_config,
-            &initial_ids,
-        ) {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::error!("预加载便捷粘贴首屏内容失败：{error}");
-                cx.update_global::<Self, _>(|service, _| {
-                    service.active = false;
-                    service.closing = false;
-                });
-                return;
-            }
-        };
-        let initial_index_by_id = initial_ids
-            .iter()
-            .enumerate()
-            .map(|(index, history_id)| (*history_id, index))
-            .collect::<HashMap<_, _>>();
-        let initial_records = initial_records
-            .into_iter()
-            .filter_map(|record| {
-                let index = *initial_index_by_id.get(&record.history_id)?;
-                Some((index, QuickPasteRecord::from_initial(record)))
-            })
-            .collect::<HashMap<_, _>>();
         let pointer = platform_window::physical_cursor_position();
         let display =
             pointer.and_then(|pointer| platform_window::work_area_for_physical_point(cx, pointer));
         let (initial_bounds, display_id) =
             initial_popup_bounds(pointer, display, configured_width, cx);
-        let repository_for_view = repository.clone();
-        let favorite_repository_for_view = favorite_repository.clone();
-        let image_preview_service_for_view = image_preview_service.clone();
         let result = platform_window::open_borderless_overlay(
             cx,
             initial_bounds,
@@ -246,25 +184,21 @@ impl QuickPasteWindowService {
             move |window, cx, popup| {
                 let view = cx.new(|_| {
                     QuickPasteWindowView::new(
-                        list_ids,
                         source,
-                        initial_index,
                         configured_rows,
                         configured_width,
-                        repository_for_view,
-                        favorite_repository_for_view,
-                        image_preview_service_for_view,
+                        repository,
+                        favorite_repository,
+                        image_preview_service,
                         history_config,
                         query,
-                        initial_records,
                         pointer,
                         display,
                         popup,
                     )
                 });
                 view.update(cx, |view, cx| {
-                    view.place_window(window, popup, cx);
-                    view.load_visible_records(cx);
+                    view.load_source(source, initial_index, window, cx);
                 });
                 view
             },
@@ -331,6 +265,20 @@ impl QuickPasteWindowService {
     pub(crate) fn finish(cx: &mut App) {
         Self::sync_pointer_state(cx);
         crate::hotkey::deactivate_quick_paste_navigation(cx);
+        // 快速松键时等当前来源返回，避免粘贴上一个来源或丢失本次选择。
+        if let Some(window) = cx.read_global::<Self, _>(|service, _| service.window)
+            && window
+                .update(cx, |view, _, _| {
+                    if let Some(pending) = &mut view.pending_source {
+                        pending.finish = true;
+                        return true;
+                    }
+                    false
+                })
+                .unwrap_or(false)
+        {
+            return;
+        }
         let Some((
             window,
             selected_id,
@@ -544,6 +492,24 @@ struct QuickPasteWindowView {
     animation_generation: u64,
     closing: bool,
     source_generation: u64,
+    pending_source: Option<PendingSource>,
+}
+
+#[derive(Default)]
+struct PendingSource {
+    steps: isize,
+    finish: bool,
+}
+
+fn selection_index(index: usize, steps: isize, count: usize) -> usize {
+    let count = count.max(1);
+    (index.min(count - 1) as isize + steps).rem_euclid(count as isize) as usize
+}
+
+fn visible_start(selected: usize, rows: usize, count: usize) -> usize {
+    selected
+        .saturating_sub(rows / 2)
+        .min(count.saturating_sub(rows))
 }
 
 #[derive(Clone)]
@@ -560,9 +526,7 @@ struct QuickPasteRecord {
 
 impl QuickPasteWindowView {
     fn new(
-        list_ids: Vec<HistoryItemId>,
         source: PersistedQuickPasteTab,
-        selected_index: usize,
         configured_rows: usize,
         configured_width: f32,
         history_repository: HistoryRepository,
@@ -570,17 +534,14 @@ impl QuickPasteWindowView {
         image_preview_service: crate::services::image_preview::ImagePreviewService,
         history_config: HistoryConfig,
         query: HistoryQuery,
-        initial_records: HashMap<usize, QuickPasteRecord>,
         pointer: Option<gpui::Point<f32>>,
         display: Option<DisplayPlacement>,
         popup: BorderlessPopup,
     ) -> Self {
-        let visible_rows = list_ids.len().min(configured_rows).max(1);
-        let selected_index = selected_index.min(list_ids.len().saturating_sub(1));
         Self {
-            list_ids,
+            list_ids: Vec::new(),
             source,
-            records: initial_records,
+            records: HashMap::new(),
             history_repository,
             favorite_repository,
             image_preview_service,
@@ -589,9 +550,9 @@ impl QuickPasteWindowView {
             pointer,
             display,
             popup,
-            selected_index,
+            selected_index: 0,
             keyboard_navigation_used: false,
-            visible_rows,
+            visible_rows: 1,
             configured_rows,
             configured_width,
             mouse_inside: true,
@@ -608,6 +569,7 @@ impl QuickPasteWindowView {
             animation_generation: 0,
             closing: false,
             source_generation: 0,
+            pending_source: None,
         }
     }
 
@@ -823,9 +785,7 @@ impl QuickPasteWindowView {
     }
 
     fn visible_start(&self) -> usize {
-        self.selected_index
-            .saturating_sub(self.visible_rows / 2)
-            .min(self.list_ids.len().saturating_sub(self.visible_rows))
+        visible_start(self.selected_index, self.visible_rows, self.list_ids.len())
     }
 
     fn visible_row_count(&self) -> usize {
@@ -842,80 +802,109 @@ impl QuickPasteWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.source == source || self.closing {
+        if self.source == source
+            || self.closing
+            || self
+                .pending_source
+                .as_ref()
+                .is_some_and(|pending| pending.finish)
+        {
             return;
         }
+        self.load_source(source, 0, window, cx);
+    }
 
-        let list_ids = match source {
-            PersistedQuickPasteTab::Clipboard => self
-                .history_repository
-                .ordered_ids_scoped(&self.query, &self.history_config),
-            PersistedQuickPasteTab::Favorites => self.favorite_repository.ordered_ids(&self.query),
-        };
-        let list_ids = match list_ids {
-            Ok(list_ids) => list_ids,
-            Err(error) => {
-                tracing::error!("切换便捷粘贴列表失败：{error}");
-                return;
-            }
-        };
-        let initial_ids = list_ids
-            .iter()
-            .copied()
-            .take(self.configured_rows)
-            .collect::<Vec<_>>();
-        let initial_query = HistoryQuery {
+    fn load_source(
+        &mut self,
+        source: PersistedQuickPasteTab,
+        initial_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.source = source;
+        self.source_generation = self.source_generation.wrapping_add(1);
+        self.pending_source = Some(PendingSource::default());
+        self.list_ids.clear();
+        self.records.clear();
+        self.loading_preview_indices.clear();
+        self.loading_image_indices.clear();
+        let generation = self.source_generation;
+        let rows = self.configured_rows.clamp(1, QUICK_PASTE_MAX_VISIBLE_ROWS);
+        let history = self.history_repository.clone();
+        let favorites = self.favorite_repository.clone();
+        let policy = self.history_config.clone();
+        let query = HistoryQuery {
             load_image_sources: false,
             ..self.query.clone()
         };
-        let initial_records = match query_list_records(
-            source,
-            &self.history_repository,
-            &self.favorite_repository,
-            &initial_query,
-            &self.history_config,
-            &initial_ids,
-        ) {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::error!("预加载便捷粘贴首屏内容失败：{error}");
-                return;
-            }
-        };
-        let initial_index_by_id = initial_ids
-            .iter()
-            .enumerate()
-            .map(|(index, list_id)| (*list_id, index))
-            .collect::<HashMap<_, _>>();
-        let records = initial_records
-            .into_iter()
-            .filter_map(|record| {
-                let index = *initial_index_by_id.get(&record.history_id)?;
-                Some((index, QuickPasteRecord::from_initial(record)))
-            })
-            .collect::<HashMap<_, _>>();
-
-        let mut persisted_state = crate::state_runtime::state(cx);
-        persisted_state.main_window.quick_paste_tab = source;
-        if let Err(error) = crate::state_runtime::set_state(persisted_state, cx) {
-            tracing::error!("保存便捷粘贴列表选项失败：{error}");
-        }
-
-        self.source = source;
-        self.list_ids = list_ids;
-        self.records = records;
-        self.loading_preview_indices.clear();
-        self.loading_image_indices.clear();
-        self.source_generation = self.source_generation.wrapping_add(1);
-        self.selected_index = 0;
-        self.visible_rows = self
-            .list_ids
-            .len()
-            .min(self.configured_rows)
-            .min(QUICK_PASTE_MAX_VISIBLE_ROWS)
-            .max(1);
-        self.resize_for_visible_rows(window, cx);
-        self.load_visible_records(cx);
+        let task = cx.background_spawn(async move {
+            let ids = match source {
+                PersistedQuickPasteTab::Clipboard => history.ordered_ids_scoped(&query, &policy)?,
+                PersistedQuickPasteTab::Favorites => favorites.ordered_ids(&query)?,
+            };
+            let selected = selection_index(initial_index, 0, ids.len());
+            let start = visible_start(selected, rows, ids.len());
+            let page = &ids[start..(start + rows).min(ids.len())];
+            let records = query_list_records(source, &history, &favorites, &query, &policy, page)?
+                .into_iter()
+                .filter_map(|record| {
+                    let offset = page.iter().position(|&id| id == record.history_id)?;
+                    Some((start + offset, QuickPasteRecord::from_initial(record)))
+                })
+                .collect::<HashMap<_, _>>();
+            Ok::<_, crate::services::database::query::HistoryQueryError>((ids, records))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                if view.closing || view.source_generation != generation {
+                    return;
+                }
+                let Some(pending) = view.pending_source.take() else {
+                    return;
+                };
+                let (ids, records) = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        tracing::error!("加载便捷粘贴列表失败：{error}");
+                        window.remove_window();
+                        return;
+                    }
+                };
+                view.selected_index = selection_index(initial_index, pending.steps, ids.len());
+                view.list_ids = ids;
+                view.records = records;
+                let mut state = crate::state_runtime::state(cx);
+                if state.main_window.quick_paste_tab != source {
+                    state.main_window.quick_paste_tab = source;
+                    if let Err(error) = crate::state_runtime::set_state(state, cx) {
+                        tracing::error!("保存便捷粘贴列表选项失败：{error}");
+                    }
+                }
+                if view.row_height.is_zero() {
+                    view.place_window(window, view.popup, cx);
+                } else {
+                    view.visible_rows = view.list_ids.len().min(rows).max(1);
+                    view.resize_for_visible_rows(window, cx);
+                }
+                if pending.finish {
+                    let id = window.window_handle().window_id();
+                    cx.defer(move |cx| {
+                        if cx
+                            .global::<QuickPasteWindowService>()
+                            .window
+                            .is_some_and(|current| current.window_id() == id)
+                        {
+                            QuickPasteWindowService::finish(cx);
+                        }
+                    });
+                } else {
+                    view.load_visible_records(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -987,31 +976,7 @@ impl QuickPasteWindowView {
             return;
         }
         let direction = f32::from(delta).signum() as isize;
-        if self.list_ids.is_empty() {
-            return;
-        }
-
-        let last_index = self.list_ids.len() - 1;
-        let next_index = if direction > 0 {
-            if self.selected_index == 0 {
-                last_index
-            } else {
-                self.selected_index - 1
-            }
-        } else {
-            if self.selected_index == last_index {
-                0
-            } else {
-                self.selected_index + 1
-            }
-        };
-        if next_index == self.selected_index {
-            return;
-        }
-        self.selected_index = next_index;
-        crate::services::sound::play(crate::services::sound::SoundEvent::QuickPasteScroll);
-        self.load_visible_records(cx);
-        cx.notify();
+        self.move_selection(-direction, cx);
     }
 
     fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1029,6 +994,13 @@ impl QuickPasteWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .pending_source
+            .as_ref()
+            .is_some_and(|pending| pending.finish)
+        {
+            return;
+        }
         self.keyboard_navigation_used = true;
         match navigation {
             crate::hotkey::QuickPasteNavigation::Up => self.move_selection(-1, cx),
@@ -1045,11 +1017,13 @@ impl QuickPasteWindowView {
     }
 
     fn move_selection(&mut self, direction: isize, cx: &mut Context<Self>) {
-        if self.list_ids.is_empty() {
+        if let Some(pending) = &mut self.pending_source {
+            if !pending.finish {
+                pending.steps += direction;
+            }
             return;
         }
-        let count = self.list_ids.len() as isize;
-        let next_index = (self.selected_index as isize + direction).rem_euclid(count) as usize;
+        let next_index = selection_index(self.selected_index, direction, self.list_ids.len());
         if next_index == self.selected_index {
             return;
         }
@@ -1574,6 +1548,9 @@ impl IconNamed for QuickPasteStatusIcon {
 
 impl Render for QuickPasteWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.row_height.is_zero() {
+            return div();
+        }
         let rem_size = gpui_component::Theme::global(cx).font_size;
         if window.rem_size() != rem_size && !self.closing {
             window.set_rem_size(rem_size);
@@ -1605,9 +1582,13 @@ impl Render for QuickPasteWindowView {
                         .bg(theme.background)
                         .text_color(theme.muted_foreground)
                         .text_size(self.preview_font_size)
-                        .child(translator.translate(match self.source {
-                            PersistedQuickPasteTab::Clipboard => "quick_paste.empty",
-                            PersistedQuickPasteTab::Favorites => "quick_paste.favorites_empty",
+                        .child(translator.translate(if self.pending_source.is_some() {
+                            "quick_paste.loading"
+                        } else {
+                            match self.source {
+                                PersistedQuickPasteTab::Clipboard => "quick_paste.empty",
+                                PersistedQuickPasteTab::Favorites => "quick_paste.favorites_empty",
+                            }
                         })),
                 )
                 .on_scroll_wheel(cx.listener(|view, event: &ScrollWheelEvent, window, cx| {
@@ -1695,6 +1676,10 @@ fn query_list_records(
 
 impl QuickPasteRecord {
     fn from_initial(record: crate::services::database::query::HistoryListRecord) -> Self {
+        let needs_image = record
+            .all_format_options
+            .iter()
+            .any(|preview| preview.role() == crate::domain::capture::FormatRole::Image);
         Self {
             history_id: record.history_id,
             preview_text: record.preview_text,
@@ -1703,7 +1688,7 @@ impl QuickPasteRecord {
             is_pinned: record.is_pinned,
             image: None,
             preview_loaded: true,
-            image_loaded: false,
+            image_loaded: !needs_image,
         }
     }
 
@@ -1800,4 +1785,18 @@ fn content_kind_label(kind: ContentKind, translator: &crate::i18n::Translator) -
         ContentKind::Custom | ContentKind::Unknown => "quick_paste.kind.other",
     };
     translator.translate(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_page_tracks_saved_position_and_navigation_while_loading() {
+        assert_eq!(visible_start(51, 7, 100), 48);
+        assert_eq!(visible_start(99, 7, 100), 93);
+        assert_eq!(selection_index(150, 1, 100), 0);
+        assert_eq!(selection_index(0, -1, 100), 99);
+        assert_eq!(selection_index(3, -2, 0), 0);
+    }
 }

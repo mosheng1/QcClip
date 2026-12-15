@@ -383,14 +383,15 @@ impl PasteService {
         &self,
         item_id: i64,
     ) -> Result<Vec<ClipboardPayload>, PasteError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         self.load_payloads(&connection, item_id)
     }
 
     /// 读取条目优先级最高的纯文本格式完整内容（未经列表预览截断），供编辑和链接解析使用。
     /// 没有可解码的纯文本格式时返回 `Ok(None)`。
     pub fn item_plain_text(&self, item_id: i64) -> Result<Option<String>, PasteError> {
-        let payloads = self.load_payloads_for_item(item_id)?;
+        let connection = self.database.connect_read()?;
+        let payloads = self.load_restorable_payloads(&connection, item_id, true)?;
         Ok(payloads
             .iter()
             .filter(|payload| payload_role(payload) == FormatRole::PlainText)
@@ -505,6 +506,15 @@ impl PasteService {
         connection: &Connection,
         item_id: i64,
     ) -> Result<Vec<ClipboardPayload>, PasteError> {
+        self.load_restorable_payloads(connection, item_id, false)
+    }
+
+    fn load_restorable_payloads(
+        &self,
+        connection: &Connection,
+        item_id: i64,
+        text_only: bool,
+    ) -> Result<Vec<ClipboardPayload>, PasteError> {
         let mut statement = connection.prepare(
             "SELECT
                 f.format_namespace,
@@ -514,7 +524,7 @@ impl PasteService {
                 f.preview_content_kind,
                 f.native_format_id,
                 f.storage_kind,
-                f.inline_data,
+                CASE WHEN NOT ?2 OR f.format_kind = 'text' THEN f.inline_data END,
                 b.sha256,
                 b.byte_length,
                 b.relative_path
@@ -525,7 +535,7 @@ impl PasteService {
                AND f.restore_state = 'restorable'
              ORDER BY f.format_order",
         )?;
-        let rows = statement.query_map([item_id], |row| {
+        let rows = statement.query_map(rusqlite::params![item_id, text_only], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -541,6 +551,8 @@ impl PasteService {
             ))
         })?;
         let mut loaded_payloads = Vec::new();
+        let mut native_image_available = false;
+        let mut has_other_format = false;
         for row in rows {
             let (
                 format_namespace,
@@ -555,9 +567,20 @@ impl PasteService {
                 byte_length,
                 relative_path,
             ) = row?;
-            if FormatKind::from_str(&format_kind).is_none()
-                || !matches!(storage_kind.as_str(), "inline" | "external")
-            {
+            let Some(kind) = FormatKind::from_str(&format_kind) else {
+                continue;
+            };
+            if !matches!(storage_kind.as_str(), "inline" | "external") {
+                continue;
+            }
+            let role = classify_format_role(kind, &format_key, &format_name);
+            if role.is_internal() {
+                continue;
+            }
+            // 图片元数据决定是否应忽略占位文本，编辑和解析链接无需读取图片本体。
+            native_image_available |= role == FormatRole::Image;
+            if text_only && role != FormatRole::PlainText {
+                has_other_format = true;
                 continue;
             }
             let bytes = self.load_bytes(
@@ -584,10 +607,6 @@ impl PasteService {
                 preview_content_kind,
             });
         }
-        loaded_payloads.retain(|loaded| !payload_role(&loaded.payload).is_internal());
-        let native_image_available = loaded_payloads
-            .iter()
-            .any(|loaded| payload_role(&loaded.payload) == FormatRole::Image);
         loaded_payloads.retain(|loaded| {
             !(native_image_available
                 && (is_image_only_html_payload(loaded) || is_empty_textual_payload(loaded)))
@@ -629,7 +648,7 @@ impl PasteService {
         {
             payloads.retain(|payload| payload_role(payload) != FormatRole::VirtualFile);
         }
-        if payloads.is_empty() {
+        if payloads.is_empty() && !has_other_format {
             return Err(PasteError::NoRestorableFormat);
         }
         Ok(payloads)

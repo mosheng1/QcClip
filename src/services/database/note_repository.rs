@@ -28,7 +28,7 @@ impl NoteRepository {
     }
 
     pub fn load(&self, item_id: ClipboardItemId) -> Result<String, NoteError> {
-        let connection = self.database.connect()?;
+        let connection = self.database.connect_read()?;
         connection
             .query_row(
                 "SELECT COALESCE(n.note_text, '') FROM clipboard_items AS i

@@ -334,6 +334,7 @@ pub fn render(
     query_generation: u64,
     total_item_count: usize,
     list_order_ids: &[HistoryItemId],
+    list_order_positions: &HashMap<HistoryItemId, usize>,
     loaded_items: &HashMap<HistoryItemId, ClipboardListItem>,
     html_images: &HashMap<PathBuf, Arc<RenderImage>>,
     file_list_views: &HashMap<FileListKey, Entity<FileListView>>,
@@ -379,6 +380,7 @@ pub fn render(
             query_generation,
             total_item_count,
             list_order_ids,
+            list_order_positions,
             loaded_items,
             html_images,
             file_list_views,
@@ -566,6 +568,7 @@ fn render_rows(
     query_generation: u64,
     total_item_count: usize,
     list_order_ids: &[HistoryItemId],
+    list_order_positions: &HashMap<HistoryItemId, usize>,
     loaded_items: &HashMap<HistoryItemId, ClipboardListItem>,
     html_images: &HashMap<PathBuf, Arc<RenderImage>>,
     file_list_views: &HashMap<FileListKey, Entity<FileListView>>,
@@ -660,46 +663,49 @@ fn render_rows(
                 || cache.key.show_info_row != layout_key.show_info_row
                 || cache.key.show_horizontal_header != layout_key.show_horizontal_header)
     });
-    let mut build_layout = || {
-        let sizes = (0..total_item_count)
-            .map(|index| {
-                let history_id = list_order_ids.get(index).copied();
-                let measured_row_height = history_id
-                    .and_then(|history_id| loaded_items.get(&history_id))
-                    .map(|item| {
-                        let file_count =
-                            file_list_view_for_item(item, display_priority, file_list_views)
-                                .map(|view| view.read(cx).path_count());
-                        metrics
-                            .for_item(
-                                item,
-                                display_priority,
-                                html_images,
-                                file_count,
-                                preview_width,
-                                window,
-                            )
-                            .row_height
-                    });
-                let row_height = resolve_row_height(
-                    history_id,
-                    measured_row_height,
-                    metrics.row_height,
-                    adaptive_item_heights,
-                );
-                size(list_width, row_height)
-            })
-            .collect::<Vec<_>>();
-        ListLayoutCache {
+    let mut measure_row = |index: usize| {
+        let history_id = list_order_ids.get(index).copied();
+        let measured_row_height = history_id
+            .and_then(|history_id| loaded_items.get(&history_id))
+            .map(|item| {
+                let file_count = file_list_view_for_item(item, display_priority, file_list_views)
+                    .map(|view| view.read(cx).path_count());
+                metrics
+                    .for_item(
+                        item,
+                        display_priority,
+                        html_images,
+                        file_count,
+                        preview_width,
+                        window,
+                    )
+                    .row_height
+            });
+        let row_height = resolve_row_height(
+            history_id,
+            measured_row_height,
+            metrics.row_height,
+            adaptive_item_heights,
+        );
+        size(list_width, row_height)
+    };
+    if let Some(cache) = list_layout_cache
+        .as_mut()
+        .filter(|cache| cache.key == layout_key)
+    {
+        // 用 ID 记录待测量的行，拖拽重排后仍能找到正确位置。
+        for id in cache.dirty_ids.drain() {
+            if let Some(&index) = list_order_positions.get(&id) {
+                cache.sizes.set_size(index, measure_row(index));
+            }
+        }
+    } else {
+        let sizes = (0..total_item_count).map(measure_row).collect();
+        *list_layout_cache = Some(ListLayoutCache {
             key: layout_key,
             sizes: ReorderableVirtualListSizes::new(sizes),
-        }
-    };
-    if list_layout_cache
-        .as_ref()
-        .is_none_or(|cache| cache.key != layout_key)
-    {
-        *list_layout_cache = Some(build_layout());
+            dirty_ids: Default::default(),
+        });
     }
     let layout_cache = list_layout_cache
         .as_ref()
@@ -729,7 +735,7 @@ fn render_rows(
         let index = if list_order_ids.get(*previous_index) == Some(history_id) {
             Some(*previous_index)
         } else {
-            list_order_ids.iter().position(|id| id == history_id)
+            list_order_positions.get(history_id).copied()
         };
         if let Some(index) = index {
             let base = loaded_items
@@ -915,33 +921,26 @@ fn render_rows(
                 })
                 .collect::<Vec<_>>();
 
-            if !metrics.horizontal
-                && range.clone().any(|index| {
-                    this.list_order_ids.get(index).is_some_and(|history_id| {
-                        this.loaded_items.contains_key(history_id)
-                            && !this.adaptive_item_heights.contains_key(history_id)
-                    })
-                })
-            {
-                // 新加载的条目先使用估算高度，再刷新包含标签行的真实高度。
-                this.invalidate_list_layout_cache();
-            }
-
             // 先完成当前帧的行构造，再清理下一帧不需要的内容，避免行高与行内容来自不同缓存状态。
             if !range.is_empty() {
                 let visible_rows = range.end.saturating_sub(range.start).max(1);
                 let prefetch_rows = (visible_rows / 2).max(MIN_PREFETCH_ROWS);
-                let cache_start = range.start.saturating_sub(visible_rows / 2);
+                let cache_start = range.start.saturating_sub(prefetch_rows);
                 let cache_end = range
                     .end
                     .saturating_add(prefetch_rows)
                     .min(this.total_item_count);
                 let cache_range = cache_start..cache_end;
-                this.trim_loaded_items(cache_range.clone());
-                this.trim_image_cache(cache_range.clone(), Some(window));
+                // 驻留区比预取区多留一小段，反向滚动时复用已加载的行和资源。
+                let retained = cache_start.saturating_sub(MIN_PREFETCH_ROWS)
+                    ..cache_end
+                        .saturating_add(MIN_PREFETCH_ROWS)
+                        .min(this.total_item_count);
+                this.trim_loaded_items(retained.clone());
+                this.trim_image_cache(retained.clone(), Some(window));
                 this.trim_html_image_cache(cache_range.clone(), display_priority, Some(window));
-                this.trim_application_icon_cache(cache_range.clone(), Some(window));
-                this.trim_file_list_cache(cache_range.clone(), window, cx);
+                this.trim_application_icon_cache(retained.clone(), Some(window));
+                this.trim_file_list_cache(retained, window, cx);
                 this.ensure_images_for_range(
                     cache_range.clone(),
                     (
@@ -953,15 +952,13 @@ fn render_rows(
                     display_priority,
                     cx,
                 );
-                this.ensure_html_images_for_range(
-                    cache_range.clone(),
+                this.ensure_cached_html_images(
                     (
                         IMAGE_PREVIEW_MAX_WIDTH,
                         u32::from(metrics.resource_preview_height())
                             .max(1)
                             .saturating_mul(IMAGE_PREVIEW_OVERSAMPLE),
                     ),
-                    display_priority,
                     cx,
                 );
                 this.ensure_application_icons_for_range(cache_range.clone(), (32, 32), cx);

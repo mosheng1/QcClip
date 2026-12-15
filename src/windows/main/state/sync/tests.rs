@@ -50,8 +50,7 @@ fn remote_updates_preserve_browsing_and_only_update_related_rows() {
                 .history_repository
                 .query_by_ids_scoped(&query, &snapshot.ids, &policy)
                 .unwrap();
-            assert!(main.accept_query_result(0, Ok((snapshot, records.clone()))));
-            main.replace_items(records.into_iter().map(record_to_list_item).collect());
+            assert!(main.accept_query_result(0, Ok(list::InitialListPage::new(snapshot, records))));
             main.selected_item_id = Some(main.list_order_ids[1]);
             main.multi_selected_item_ids.push(main.list_order_ids[1]);
             main.multi_selection_anchor = main.selected_item_id;
@@ -156,7 +155,7 @@ fn remote_updates_preserve_browsing_and_only_update_related_rows() {
                     .favorite_repository
                     .query_by_ids(&query, &snapshot.ids)
                     .unwrap();
-                main.accept_query_result(0, Ok((snapshot, records)));
+                main.accept_query_result(0, Ok(list::InitialListPage::new(snapshot, records)));
                 main.selected_item_id = Some(favorite_id);
             });
             main.update(cx, |main, cx| {

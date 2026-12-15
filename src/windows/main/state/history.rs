@@ -295,18 +295,13 @@ impl MainWindow {
             } else {
                 history_repository.ordered_snapshot_scoped(&query, &policy)?
             };
-            let initial_ids = snapshot
-                .ids
-                .iter()
-                .take(INITIAL_PAGE_SIZE.saturating_add(1))
-                .copied()
-                .collect::<Vec<_>>();
+            let initial_ids = &snapshot.ids[..snapshot.ids.len().min(INITIAL_PAGE_SIZE)];
             let records = if active_tab == TabId::Favorites {
-                favorite_repository.query_by_ids(&query, &initial_ids)?
+                favorite_repository.query_by_ids(&query, initial_ids)?
             } else {
-                history_repository.query_by_ids_scoped(&query, &initial_ids, &policy)?
+                history_repository.query_by_ids_scoped(&query, initial_ids, &policy)?
             };
-            Ok((snapshot, records))
+            Ok(list::InitialListPage::new(snapshot, records))
         });
         self.list_query_task = Some(cx.spawn(async move |this, cx| {
             let result = query_task.await;
