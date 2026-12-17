@@ -998,6 +998,19 @@ impl PlatformWindow for WindowsWindow {
         self.state.is_fullscreen()
     }
 
+    fn start_window_move(&self) {
+        // 等当前 GPUI 鼠标回调结束后再进入系统移动循环，避免重入输入分发。
+        unsafe {
+            PostMessageW(
+                Some(self.inner.hwnd),
+                WM_GPUI_START_MOVE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+            .log_err();
+        }
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.state.callbacks.request_frame.set(Some(callback));
     }

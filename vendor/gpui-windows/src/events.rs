@@ -36,6 +36,7 @@ pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_GPUI_KEYBOARD_LAYOUT_CHANGED 
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_GPUI_GPU_DEVICE_LOST + 1;
 pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_DISPLAYS_CHANGED + 1;
 pub(crate) const WM_GPUI_REQUEST_FRAME: u32 = WM_GPUI_PRESENTABILITY_CHANGED + 1;
+pub(crate) const WM_GPUI_START_MOVE: u32 = WM_GPUI_REQUEST_FRAME + 1;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 /// SPI_GETWHEELSCROLLLINES 在“一次滚动一个屏幕”时返回的值。
@@ -236,6 +237,29 @@ impl WindowsWindowInner {
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
             WM_SHOWWINDOW => self.handle_window_visibility_changed(handle, wparam),
+            WM_GPUI_START_MOVE => {
+                if is_virtual_key_pressed(VK_LBUTTON) {
+                    let mut cursor = POINT::default();
+                    unsafe {
+                        let _ = GetCursorPos(&mut cursor);
+                        let _ = ReleaseCapture();
+                        self.move_from_caption(handle, mouse_position_param(cursor));
+                        // 系统移动循环会消费松键，补回客户区事件以结束 GPUI 的按下状态。
+                        if !self.destroyed.get() {
+                            let _ = GetCursorPos(&mut cursor);
+                            let _ = ScreenToClient(handle, &mut cursor);
+                            PostMessageW(
+                                Some(handle),
+                                WM_LBUTTONUP,
+                                WPARAM(0),
+                                mouse_position_param(cursor),
+                            )
+                            .log_err();
+                        }
+                    }
+                }
+                Some(0)
+            }
             WM_GPUI_REQUEST_FRAME => {
                 // SAFETY: 本消息对应的帧请求已经出队，允许下一次垂直同步再次投递。
                 let _ = unsafe { RemovePropW(handle, FRAME_REQUEST_PENDING_PROP) };
@@ -1205,6 +1229,23 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { None }
     }
 
+    fn move_from_caption(&self, handle: HWND, position: LPARAM) {
+        if is_non_activating_window(handle) {
+            let foreground = unsafe { GetForegroundWindow() };
+            self.state
+                .foreground_before_move
+                .set((!foreground.is_invalid() && foreground != handle).then_some(foreground));
+        }
+        unsafe {
+            SendMessageW(
+                handle,
+                WM_SYSCOMMAND,
+                Some(WPARAM((SC_MOVE | HTCAPTION) as usize)),
+                Some(position),
+            );
+        }
+    }
+
     fn handle_nc_mouse_down_msg(
         &self,
         handle: HWND,
@@ -1247,18 +1288,7 @@ impl WindowsWindowInner {
                 // DefWindowProc 处理标题栏按下时会先激活窗口再进入移动循环，同线程前台窗口下
                 // 会绕过 WS_EX_NOACTIVATE。不可激活窗口直接进入系统移动循环，跳过激活步骤。
                 HTCAPTION if is_non_activating_window(handle) => {
-                    let foreground = unsafe { GetForegroundWindow() };
-                    self.state.foreground_before_move.set(
-                        (!foreground.is_invalid() && foreground != handle).then_some(foreground),
-                    );
-                    unsafe {
-                        SendMessageW(
-                            handle,
-                            WM_SYSCOMMAND,
-                            Some(WPARAM((SC_MOVE | HTCAPTION) as usize)),
-                            Some(lparam),
-                        )
-                    };
+                    self.move_from_caption(handle, lparam);
                     return Some(0);
                 }
                 _ => return None,
@@ -2156,6 +2186,10 @@ fn get_frame_thicknessy(dpi: u32) -> i32 {
     let resize_frame_thickness = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) };
     let padding_thickness = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
     resize_frame_thickness + padding_thickness
+}
+
+fn mouse_position_param(point: POINT) -> LPARAM {
+    LPARAM((point.x as u16 as isize) | ((point.y as u16 as isize) << 16))
 }
 
 fn is_non_activating_window(handle: HWND) -> bool {

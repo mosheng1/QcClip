@@ -107,8 +107,9 @@ pub(crate) fn dialog_header(title: impl Into<SharedString>, theme: ThemeColor) -
         .border_b(px(0.5))
         .border_color(theme.title_bar_border)
         .window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, |_, window: &mut Window, _| {
-            window.start_window_move()
+        // Windows 已通过标题栏命中测试进入原生移动循环，不能重复发起移动。
+        .when(!cfg!(target_os = "windows"), |this| {
+            this.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
         })
         .child(
             div()

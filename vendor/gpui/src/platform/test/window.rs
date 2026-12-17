@@ -749,10 +749,6 @@ impl PlatformWindow for TestWindow {
         unimplemented!()
     }
 
-    fn start_window_move(&self) {
-        unimplemented!()
-    }
-
     fn can_start_external_drag(&self) -> bool {
         true
     }

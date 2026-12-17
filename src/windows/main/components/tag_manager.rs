@@ -789,19 +789,14 @@ impl TagManager {
             manager_status(translator.translate("main.tags.manager.empty"), theme)
         } else {
             v_flex()
-                .flex_1()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(v_flex().size_full().overflow_y_scrollbar().children(rows)),
-                )
+                .w_full()
+                .max_h(px(TABLE_MAX_HEIGHT))
+                .overflow_y_scrollbar()
+                .children(rows)
                 .into_any_element()
         };
         div()
             .w_full()
-            .max_h(px(TABLE_MAX_HEIGHT + 36.0))
             .flex()
             .flex_col()
             .border_1()

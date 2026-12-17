@@ -1563,6 +1563,7 @@ pub struct Window {
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
+    pub(crate) window_move_consumed_click: Cell<bool>,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -2767,6 +2768,7 @@ impl Window {
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
+            window_move_consumed_click: Cell::new(false),
             modifiers,
             capslock,
             scale_factor,
@@ -3694,6 +3696,8 @@ impl Window {
     ///
     /// Events may not be received during a move operation.
     pub fn start_window_move(&self) {
+        // 系统移动结束后仍需分发松键来清理按下状态，但这次操作不能再触发点击。
+        self.window_move_consumed_click.set(true);
         self.platform_window.start_window_move()
     }
 
@@ -6667,6 +6671,10 @@ impl Window {
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
+                // 原生移动可能消费松键，下一次按下时再重置。
+                if mouse_down.button == MouseButton::Left {
+                    self.window_move_consumed_click.set(false);
+                }
                 self.mouse_position = mouse_down.position;
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)

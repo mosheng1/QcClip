@@ -1228,6 +1228,8 @@ mod tests {
                 let [short, long, multiline] = view.0.as_slice() else {
                     unreachable!()
                 };
+                // 16px 基准下仅保留一行 18px 文字和气泡上下各 5px 留白。
+                assert_eq!(short.height, px(28.0));
                 assert!(short.width < long.width);
                 assert!(long.width <= px(180.0));
                 assert!(long.height > short.height);

@@ -157,23 +157,33 @@ impl Render for Tooltip {
             }
         };
 
+        // 独立气泡窗口已绘制外框、阴影和内边距，内容测量也应跳过这些装饰。
+        let standalone = cx
+            .try_global::<WindowTooltipHost>()
+            .is_some_and(|host| host.window_id == Some(window.window_handle().window_id()));
         div().child(
             // Wrap in a child, to ensure the left margin is applied to the tooltip
             BaseTooltip::new("tooltip-popup")
                 .h_flex()
                 .font_family(cx.theme().font_family.clone())
-                .m_3()
-                .bg(cx.theme().tokens.popover)
                 .text_color(cx.theme().popover_foreground)
-                .bg(cx.theme().tokens.popover)
-                .border_1()
-                .border_color(cx.theme().border)
-                .shadow_md()
-                .rounded(cx.theme().radius)
-                .justify_between()
-                .py_0p5()
-                .px_2()
-                .text_sm()
+                .map(|this| {
+                    if standalone {
+                        this.text_size(gpui::rems(0.75))
+                            .line_height(gpui::rems(1.125))
+                    } else {
+                        this.m_3()
+                            .bg(cx.theme().tokens.popover)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .shadow_md()
+                            .rounded(cx.theme().radius)
+                            .justify_between()
+                            .py_0p5()
+                            .px_2()
+                            .text_sm()
+                    }
+                })
                 .gap_3()
                 .refine_style(&self.style)
                 .map(|this| {
