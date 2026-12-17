@@ -43,9 +43,8 @@ struct Layer {
     bounds: Bounds<ScaledPixels>,
     max_kind: PrimitiveKind,
     max_shared_kind: PrimitiveKind,
-    /// Whether a native view was painted in the layer, which then can't be
-    /// drawn as one: what was painted after the view has to cover it.
-    has_native_view: bool,
+    /// 原生视图和背景采样需要拆分绘制层以维持先后顺序。
+    has_order_barrier: bool,
 }
 
 #[derive(Default)]
@@ -139,7 +138,7 @@ impl Scene {
             bounds: Bounds::default(),
             max_kind: PrimitiveKind::Shadow,
             max_shared_kind: PrimitiveKind::NativeView,
-            has_native_view: false,
+            has_order_barrier: false,
         });
         self.paint_operations.push(PaintOperation::StartLayer);
     }
@@ -158,8 +157,8 @@ impl Scene {
         if layer.primitives.is_empty() {
             return;
         }
-        if layer.has_native_view {
-            self.insert_layer_around_native_views(layer);
+        if layer.has_order_barrier {
+            self.insert_layer_around_barriers(layer);
             return;
         }
         let order =
@@ -173,20 +172,20 @@ impl Scene {
         }
     }
 
-    /// Inserts a layer that a native view was painted in.
+    /// 按原生视图和背景采样指令拆分绘制层。
     ///
     /// A layer's primitives share one place in the drawing order, where they
     /// are drawn by kind and not in the order they were painted. A native
     /// view erases what is drawn before it, so the layer is inserted in parts:
     /// what was painted before each view, the view, and what was painted after.
-    fn insert_layer_around_native_views(&mut self, layer: Layer) {
+    fn insert_layer_around_barriers(&mut self, layer: Layer) {
         let mut part = Vec::new();
         for index in layer.primitives.into_iter().flatten() {
             let PaintOperation::Primitive(primitive) = &self.paint_operations[index] else {
                 continue;
             };
             let primitive = primitive.clone();
-            if primitive.kind() == PrimitiveKind::NativeView {
+            if primitive.kind().is_order_barrier() {
                 self.insert_layer_part(std::mem::take(&mut part));
                 self.insert_layer_part(vec![primitive]);
             } else {
@@ -235,7 +234,7 @@ impl Scene {
             layer.bounds = layer.bounds.join(&clipped_bounds);
             layer.max_kind = layer.max_kind.max(kind);
             layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
-            layer.has_native_view |= kind == PrimitiveKind::NativeView;
+            layer.has_order_barrier |= kind.is_order_barrier();
             let index = self.paint_operations.len();
             match layer.primitives.last_mut() {
                 Some(range) if range.end == index => range.end += 1,
@@ -466,6 +465,11 @@ pub(crate) enum PrimitiveKind {
 }
 
 impl PrimitiveKind {
+    // 背景采样和原生视图都必须隔开同层中先后绘制的内容。
+    fn is_order_barrier(self) -> bool {
+        self == Self::NativeView || (cfg!(windows) && self == Self::Surface)
+    }
+
     /// We guarantee that overlapping primitives are drawn in paint order.
     /// But, to improve GPU draw batching, the renderer sorts primitives that
     /// share a draw order by kind, then by atlas texture, and only then in
@@ -541,9 +545,19 @@ impl Primitive {
     }
 
     fn clipped_bounds(&self) -> Bounds<ScaledPixels> {
-        self.transformation()
+        let bounds = self
+            .transformation()
             .transform_bounds(*self.bounds())
-            .intersect(&self.content_mask().bounds)
+            .intersect(&self.content_mask().bounds);
+        // 邻近的列表内容也参与卷积，批次排序时必须计入采样边缘。
+        #[cfg(windows)]
+        if let Self::Surface(surface) = self
+            && surface.image_id.is_none()
+            && !bounds.is_empty()
+        {
+            return bounds.dilate(ScaledPixels((3.0 * surface.blur_radius).ceil()));
+        }
+        bounds
     }
 
     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
@@ -1167,6 +1181,14 @@ impl From<PolychromeSprite> for Primitive {
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
+    #[cfg(windows)]
+    pub blur_radius: f32,
+    #[cfg(windows)]
+    pub corner_radii: Corners<ScaledPixels>,
+    #[cfg(windows)]
+    pub image_id: Option<crate::ImageId>,
+    #[cfg(windows)]
+    pub opacity: f32,
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,

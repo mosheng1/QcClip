@@ -1356,7 +1356,7 @@ impl StickyNote {
             // 提示常驻角落；鼠标碰到时变透明，不遮挡图片，移开后恢复。
             // 只改透明度而不移除元素，这样仍能收到鼠标移出事件；
             // 提示没有遮挡命中区域，滚轮和拖动依然交给下方图片处理。
-            div()
+            crate::window_material::blur_overlay(div(), cx)
                 .id("sticky-image-hint")
                 .absolute()
                 .right(px(8.0))
@@ -2049,7 +2049,7 @@ impl Render for StickyNote {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
+                    crate::window_material::blur_overlay(div(), cx)
                         .px(px(12.0))
                         .py(px(4.0))
                         .rounded_full()

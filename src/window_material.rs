@@ -182,11 +182,27 @@ fn backdrop_element(cx: &App) -> gpui::AnyElement {
     else {
         return div().absolute().inset_0().into_any_element();
     };
+    #[cfg(windows)]
+    let image_id = image.id;
     let mut container = div()
         .absolute()
         .inset_0()
         .overflow_hidden()
         .child(img(image).size_full().object_fit(gpui::ObjectFit::Cover));
+    #[cfg(windows)]
+    if appearance.background_image_blur > 0.0 {
+        let radius = px(appearance.background_image_blur);
+        container = container.child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    window.paint_image_blur(bounds, image_id, radius);
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+    }
     if let Some(color) = brightness_overlay(brightness).map(gpui::rgba) {
         container = container.child(div().absolute().inset_0().bg(color));
     }
@@ -233,7 +249,7 @@ fn load_background_image(
             return None;
         }
     };
-    // 先限制尺寸再计算底图模糊，避免每次绘制重复处理。
+    // 限制底图尺寸，Windows 保留原图供 GPU 按半径处理。
     let (w, h) = image.dimensions();
     let longest = w.max(h);
     let image = if longest > BACKGROUND_IMAGE_MAX_DIMENSION {
@@ -253,7 +269,7 @@ fn load_background_image(
     } else {
         BACKGROUND_IMAGE_BLUR_FALLBACK
     };
-    let mut image = if radius > 0.0 {
+    let mut image = if !cfg!(windows) && radius > 0.0 {
         image::imageops::fast_blur(&image, radius)
     } else {
         image
@@ -511,10 +527,26 @@ pub(crate) fn overlay_surface_color(cx: &App, fallback: Hsla) -> Hsla {
     )
 }
 
+/// 仅在材质开启时采样窗口内浮层下的内容，独立窗口沿用系统材质。
+pub(crate) fn blur_overlay<E: Styled>(mut element: E, cx: &App) -> E {
+    if cfg!(windows)
+        && supported_material(crate::config_runtime::appearance_config(cx).window_material)
+            != WindowMaterial::Disabled
+    {
+        element.style().backdrop_blur = Some(px(18.0));
+    }
+    element
+}
+
+/// 浮层与窗口共用材质色调，关闭材质时保持控件原有背景。
+pub(crate) fn overlay_surface<E: Styled>(element: E, fallback: Hsla, cx: &App) -> E {
+    blur_overlay(element.bg(overlay_surface_color(cx, fallback)), cx)
+}
+
 /// 设置页抽屉表面沿用浮层的窗口色调。
 pub(crate) fn sheet_surface<E: Styled>(element: E, cx: &App) -> E {
     let fallback = excluded_window_theme(cx).background;
-    element.bg(overlay_surface_color(cx, fallback))
+    overlay_surface(element, fallback, cx)
 }
 
 pub(crate) fn material_tint_color(

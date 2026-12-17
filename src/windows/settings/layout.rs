@@ -287,7 +287,7 @@ impl SettingsWindowView {
             .rounded(px(6.0))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.popover)
+            .map(|this| crate::window_material::overlay_surface(this, theme.popover, cx))
             .shadow_lg()
             .occlude()
             .on_mouse_down_out(move |_, _, cx| {

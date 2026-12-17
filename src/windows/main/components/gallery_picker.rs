@@ -233,7 +233,7 @@ pub(crate) fn render_gallery_import_overlay(
                 .items_center()
                 .gap(ui_rem(18.0))
                 .rounded_xl()
-                .bg(theme.popover)
+                .map(|this| crate::window_material::overlay_surface(this, theme.popover, cx))
                 .shadow_lg()
                 .child(icon("refresh", 44.0, theme.primary))
                 .child(
@@ -928,7 +928,9 @@ fn render_gallery_drop_target(
                         .px(ui_rem(28.0))
                         .py(ui_rem(16.0))
                         .rounded_xl()
-                        .bg(theme.popover)
+                        .map(|this| {
+                            crate::window_material::overlay_surface(this, theme.popover, cx)
+                        })
                         .shadow_lg()
                         .flex()
                         .items_center()

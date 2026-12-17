@@ -466,7 +466,8 @@ pub(super) fn render(
                         .w(ui_rem(if expanded { 24.0 } else { 12.0 }))
                 })
                 .when(expanded, |this| {
-                    this.bg(rail_background)
+                    crate::window_material::blur_overlay(this, cx)
+                        .bg(rail_background)
                         .when(horizontal, |this| this.border_t_1())
                         .when(!horizontal, |this| this.border_l_1())
                         .border_color(gpui::Hsla::opacity(&theme.muted_foreground, 0.16))
@@ -714,7 +715,7 @@ pub(super) fn render(
         // 纯展示元素不注册命中区域，鼠标可穿透到下方列表。
         overlay = overlay.child(
             gpui::deferred(
-                div()
+                crate::window_material::blur_overlay(div(), cx)
                     .absolute()
                     .when(horizontal, |this| this.left(position).bottom(ui_rem(30.0)))
                     .when(!horizontal, |this| this.right(ui_rem(30.0)).top(position))

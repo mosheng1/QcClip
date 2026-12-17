@@ -603,7 +603,7 @@ fn render_blocking_operation_overlay(title_key: &str, cx: &App) -> AnyElement {
                 .items_center()
                 .gap(ui_rem(16.0))
                 .rounded_xl()
-                .bg(theme.popover)
+                .map(|this| crate::window_material::overlay_surface(this, theme.popover, cx))
                 .shadow_lg()
                 .child(icon("refresh", 36.0, theme.primary))
                 .child(

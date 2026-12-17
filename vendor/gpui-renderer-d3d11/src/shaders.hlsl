@@ -5,7 +5,8 @@ cbuffer GlobalParams: register(b0) {
     float subpixel_enhanced_contrast;
     uint is_bgr;
     float depth_scale;
-    uint2 global_pad;
+    uint ordered_paint;
+    uint global_pad;
 };
 
 cbuffer BatchParams: register(b1) {
@@ -520,7 +521,7 @@ struct QuadFragmentInput {
 
 // Opaque rectangles are drawn by the opaque pass instead of the quad pass.
 bool is_opaque_rectangle(Quad quad) {
-    return quad.background.tag == 0u
+    return ordered_paint == 0u && quad.background.tag == 0u
         && quad.background.solid.a >= 1.0
         && !has_rounded_corners(quad.corner_radii)
         && !has_border(quad.border_widths);
@@ -1417,4 +1418,56 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
+}
+
+// 区域预过滤、分离高斯卷积和圆角合成共用一组参数。
+cbuffer BlurParams: register(b2) {
+    float4 blur_source;
+    Bounds blur_bounds;
+    Corners blur_corners;
+    float2 blur_step;
+    float blur_opacity;
+    float blur_mode;
+};
+Texture2D<float4> blur_original: register(t3);
+
+float4 blur_vertex(uint id: SV_VertexID): SV_Position {
+    return float4((id & 1u) * 2.0 - 1.0, 1.0 - (id & 2u), 0.0, 1.0);
+}
+
+float4 blur_fragment(float4 pos: SV_Position): SV_Target {
+    float2 uv = (pos.xy - blur_source.xy) / blur_source.zw;
+    if (blur_mode == 2.0) {
+        float coverage = saturate(0.5 - quad_sdf(pos.xy, blur_bounds, blur_corners));
+        return lerp(blur_original.SampleLevel(s_sprite, uv, 0),
+                    t_sprite.SampleLevel(s_sprite, uv, 0), coverage * blur_opacity);
+    }
+    if (blur_mode == 1.0) {
+        // 每个双线性采样覆盖约 2×2 个原图像素。
+        int n = int(blur_step.x) / 2;
+        float4 average = 0;
+        [loop] for (int y = 0; y < n; ++y) {
+            [loop] for (int x = 0; x < n; ++x) {
+                float2 offset = ((float2(x, y) + 0.5) / n - 0.5) / blur_source.zw;
+                average += t_sprite.SampleLevel(s_sprite, uv + offset, 0);
+            }
+        }
+        return average / (n * n);
+    }
+    // 在降采样后的纹理上逐像素覆盖卷积核，合并相邻两个权重做双线性采样。
+    float sigma = max(blur_step.x, blur_step.y);
+    float2 axis = blur_step / sigma / blur_source.zw;
+    float4 sum = t_sprite.SampleLevel(s_sprite, uv, 0);
+    float weight = 1.0;
+    int extent = int(ceil(3.0 * sigma));
+    [loop] for (int i = 1; i <= extent; i += 2) {
+        float2 d = float2(i, i + 1) / sigma;
+        float2 weights = exp(-0.5 * d * d);
+        float w = weights.x + weights.y;
+        float2 offset = (i + weights.y / max(w, 1e-20)) * axis;
+        sum += w * (t_sprite.SampleLevel(s_sprite, uv + offset, 0)
+                  + t_sprite.SampleLevel(s_sprite, uv - offset, 0));
+        weight += 2.0 * w;
+    }
+    return sum / weight;
 }

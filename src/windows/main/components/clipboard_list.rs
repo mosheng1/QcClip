@@ -2063,6 +2063,9 @@ fn render_item_surface<T>(
         .border_b_1()
         .border_color(theme.border)
         .bg(info_bar_background)
+        .when(!drag_preview && !metrics.horizontal, |this| {
+            crate::window_material::blur_overlay(this, cx)
+        })
         .rounded_bl(px(6.0))
         .children(hover_actions)
         .when(identity_count > 0, |this| this.child(identity));
@@ -2444,6 +2447,7 @@ fn render_item_surface<T>(
                 &item.tag_ids,
                 theme,
                 main_window,
+                cx,
             ));
         }
     }
@@ -3801,8 +3805,9 @@ fn render_tag_item_drop_overlay(
     item_tag_ids: &[i64],
     theme: ThemeColor,
     main_window: Entity<MainWindow>,
+    cx: &App,
 ) -> AnyElement {
-    let mut overlay = div()
+    let mut overlay = crate::window_material::blur_overlay(div(), cx)
         .absolute()
         .inset_0()
         .invisible()

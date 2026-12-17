@@ -5509,6 +5509,39 @@ impl Window {
         self.insert_quad(quad);
     }
 
+    /// 缓存仅含指定底图的背景层，图片、尺寸或半径变化时重新计算。
+    #[cfg(windows)]
+    pub fn paint_image_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image: crate::ImageId,
+        radius: Pixels,
+    ) {
+        self.paint_blur(bounds, Corners::default(), radius, Some(image));
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn paint_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corners: Corners<Pixels>,
+        radius: Pixels,
+        image_id: Option<crate::ImageId>,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let scale = self.scale_factor();
+        let surface = crate::PaintSurface {
+            order: 0,
+            bounds: self.snap_bounds(bounds),
+            content_mask: self.snapped_content_mask(),
+            corner_radii: corners.scale(scale),
+            blur_radius: f32::from(radius) * scale,
+            image_id,
+            opacity: self.element_opacity(),
+        };
+        self.next_frame.scene.insert_primitive(surface);
+    }
+
     fn insert_quad(&mut self, quad: Quad) {
         let has_background = !quad.background.is_transparent();
         let has_border =

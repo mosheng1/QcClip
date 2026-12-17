@@ -168,7 +168,7 @@ pub fn render(
         );
 
     // 工具栏容器：绝对定位于右下角，bottom 可拖拽调整
-    let toolbar = div()
+    let toolbar = crate::window_material::blur_overlay(div(), cx)
         .absolute()
         .right(ui_rem(RIGHT_INSET))
         .bottom(bottom)

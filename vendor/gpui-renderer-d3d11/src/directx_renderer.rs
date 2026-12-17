@@ -68,6 +68,9 @@ use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
 
+#[path = "blur.rs"]
+mod blur;
+
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
@@ -113,6 +116,7 @@ struct DirectXResources {
     depth_stencil_texture: ID3D11Texture2D,
     depth_stencil_view: Option<ID3D11DepthStencilView>,
 
+    blur: Option<blur::Blur>,
     // Cached viewport
     viewport: D3D11_VIEWPORT,
 }
@@ -244,7 +248,7 @@ impl D3D11Renderer {
         self.atlas.clone()
     }
 
-    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
+    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32, ordered: bool) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self
             .devices
@@ -267,7 +271,8 @@ impl D3D11Renderer {
                 subpixel_enhanced_contrast,
                 is_bgr: is_bgr as u32,
                 depth_scale,
-                _pad: [0; 2],
+                ordered_paint: ordered as u32,
+                _pad: 0,
             }],
         )?;
         unsafe {
@@ -431,7 +436,15 @@ impl D3D11Renderer {
                 _ => [0.0f32; 4],
             },
             depth_scale,
+            !scene.surfaces.is_empty(),
         )?;
+        if let Some(resources) = &mut self.resources {
+            if scene.surfaces.is_empty() {
+                resources.blur = None;
+            } else if let Some(blur) = &mut resources.blur {
+                blur.begin_frame(&scene.surfaces);
+            }
+        }
         self.upload_scene_buffers(scene)?;
 
         let annotation = self
@@ -440,7 +453,8 @@ impl D3D11Renderer {
             .and_then(|devices| devices.annotation.clone())
             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
 
-        if !scene.quads.is_empty() {
+        // 采样背景时，提前绘制不透明矩形会把前景带入滤镜。
+        if scene.surfaces.is_empty() && !scene.quads.is_empty() {
             let _annotation = annotation.as_ref().map(|annotation| {
                 Annotation::new(
                     annotation,
@@ -905,8 +919,24 @@ impl D3D11Renderer {
     }
 
     fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
-        if surfaces.is_empty() {
-            return Ok(());
+        let devices = self.devices.as_ref().context("缺少绘图设备")?;
+        let resources = self.resources.as_mut().context("缺少绘图资源")?;
+        if resources.blur.is_none() {
+            resources.blur = blur::Blur::new(&devices.device).log_err();
+        }
+        if let Some(blur) = &mut resources.blur {
+            for surface in surfaces {
+                blur.draw(
+                    devices,
+                    &self.globals,
+                    resources.viewport,
+                    resources.render_target.as_ref().context("缺少渲染目标")?,
+                    &resources.render_target_view,
+                    resources.depth_stencil_view.as_ref(),
+                    surface,
+                )
+                .log_err();
+            }
         }
         Ok(())
     }
@@ -981,6 +1011,7 @@ impl DirectXResources {
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
+            blur: None,
             swap_chain,
             render_target: Some(render_target),
             render_target_view,
@@ -1182,7 +1213,8 @@ struct GlobalParams {
     subpixel_enhanced_contrast: f32,
     is_bgr: u32,
     depth_scale: f32,
-    _pad: [u32; 2],
+    ordered_paint: u32,
+    _pad: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

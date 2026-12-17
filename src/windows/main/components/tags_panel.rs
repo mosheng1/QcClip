@@ -762,6 +762,9 @@ fn render_panel(
         .overflow_hidden()
         .occlude()
         .bg(panel_background)
+        .when(external.is_none(), |this| {
+            crate::window_material::blur_overlay(this, cx)
+        })
         .border(px(0.5))
         .border_color(theme.border)
         .when(!material_enabled, |this| this.shadow_lg())

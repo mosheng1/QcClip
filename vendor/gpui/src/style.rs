@@ -300,6 +300,8 @@ pub struct Style {
 
     /// The opacity of this element
     pub opacity: Option<f32>,
+    /// Windows 浮层背后的实时模糊半径。
+    pub backdrop_blur: Pixels,
 
     /// The grid columns of this element
     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
@@ -708,6 +710,10 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
+        #[cfg(windows)]
+        if self.backdrop_blur > Pixels::default() {
+            window.paint_blur(bounds, corner_radii, self.backdrop_blur, None);
+        }
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 
         let background_color = self.background.as_ref().and_then(Fill::color);
@@ -809,6 +815,7 @@ impl Default for Style {
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
+            backdrop_blur: Pixels::default(),
             grid_rows: None,
             grid_cols: None,
             grid_location: None,
