@@ -166,7 +166,7 @@ pub(crate) fn search_field(theme: ThemeColor, focused: bool) -> Div {
         } else {
             theme.input.opacity(0.32)
         })
-        .bg(theme.foreground.opacity(0.065))
+        .bg(theme.background)
 }
 
 pub fn divider(theme: ThemeColor) -> impl IntoElement {

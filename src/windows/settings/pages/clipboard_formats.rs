@@ -18,6 +18,7 @@ impl SettingsWindowView {
         let view = cx.entity().clone();
         let save_error = translator.translate("settings.clipboard.save_error");
         let respect_history_exclusion_switch = Switch::new("clipboard-respect-history-exclusion")
+            .large()
             .checked(clipboard.respect_history_exclusion)
             .accessibility_label(
                 translator.translate("settings.clipboard.respect_history_exclusion"),
@@ -35,6 +36,7 @@ impl SettingsWindowView {
                 }
             });
         let all_switch = Switch::new("clipboard-capture-all")
+            .large()
             .checked(formats.all)
             .on_click({
                 let view = view.clone();

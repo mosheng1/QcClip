@@ -543,6 +543,7 @@ impl PackagePanel {
                     .child(heading("package.encrypt", cx))
                     .child(
                         Switch::new("package-encrypt")
+                            .large()
                             .accessibility_label(tr(cx, "package.encrypt"))
                             .checked(self.encrypt)
                             .disabled(self.busy)

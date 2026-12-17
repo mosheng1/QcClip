@@ -200,6 +200,7 @@ impl SettingsWindowView {
                     .child(appearance.adaptive_max_lines.to_string()),
             );
         let only_show_notes_switch = Switch::new("settings-only-show-notes")
+            .large()
             .checked(appearance.only_show_notes)
             .accessibility_label(translator.translate("settings.personalization.only_show_notes"))
             .on_click({
@@ -216,6 +217,7 @@ impl SettingsWindowView {
                 }
             });
         let gallery_gif_autoplay_switch = Switch::new("settings-gallery-gif-autoplay")
+            .large()
             .checked(appearance.gallery_gif_autoplay)
             .accessibility_label(
                 translator.translate("settings.personalization.gallery_gif_autoplay"),
@@ -761,6 +763,7 @@ fn open_preview_information_sheet(
         for field in PreviewInformationField::ALL {
             let label = translator.translate(field.label_key());
             let switch = Switch::new(format!("settings-preview-information-{}", field.key()))
+                .large()
                 .checked(information.enabled(field))
                 .accessibility_label(label.clone())
                 .on_click({

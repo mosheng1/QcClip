@@ -77,7 +77,7 @@ where
                 .rounded(ui_rem(8.0))
                 .border_1()
                 .border_color(cx.theme().input.opacity(0.32))
-                .bg(cx.theme().foreground.opacity(0.065))
+                .bg(cx.theme().background)
                 .px_3()
                 .text_sm()
                 .cursor_pointer()
@@ -200,7 +200,7 @@ where
         .rounded(ui_rem(8.0))
         .border_1()
         .border_color(theme.input.opacity(0.32))
-        .bg(theme.foreground.opacity(0.065))
+        .bg(theme.background)
         .overflow_hidden()
         .when(disabled, |this| this.opacity(0.5))
         .when(!disabled, |this| {
@@ -398,7 +398,7 @@ pub(in crate::windows::settings) fn settings_page_header(
         .flex_shrink_0()
         .items_center()
         .gap_3()
-        .pb_3()
+        .pb_1()
         .child(
             v_flex()
                 .min_w_0()
@@ -438,18 +438,25 @@ pub(super) fn settings_group(theme: gpui_component::ThemeColor) -> gpui::Div {
 pub(in crate::windows::settings) fn settings_section_title(
     theme: gpui_component::ThemeColor,
     title: String,
-) -> AnyElement {
-    div()
+) -> gpui::Div {
+    h_flex()
         .w_full()
-        .flex_shrink_0()
+        .min_w_0()
+        .flex_none()
+        .items_center()
+        .gap_3()
         .px_1()
-        .pt_3()
+        .pt(ui_rem(18.0))
         .pb_2()
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
-        .child(title)
-        .into_any_element()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(title),
+        )
 }
 
 pub(in crate::windows::settings) fn setting_row(

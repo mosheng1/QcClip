@@ -41,7 +41,19 @@ fn navigation_active_indicator(
         .right(ui_rem(SETTINGS_NAV_PADDING))
         .h(ui_rem(SETTINGS_NAV_BUTTON_HEIGHT))
         .child({
-            let bar = div().size_full().rounded(ui_rem(8.0)).bg(color);
+            let bar = div()
+                .size_full()
+                .flex()
+                .items_center()
+                .rounded(ui_rem(8.0))
+                .bg(color.opacity(0.15))
+                .child(
+                    div()
+                        .w(ui_rem(3.0))
+                        .h(ui_rem(16.0))
+                        .rounded_full()
+                        .bg(color),
+                );
             if animations_enabled {
                 bar.with_animation(
                     (id.clone(), format!("stretch-{index}")),
@@ -339,7 +351,7 @@ impl SettingsWindowView {
                 this.child(navigation_active_indicator(
                     "settings-sidebar-active-indicator",
                     index,
-                    theme.sidebar_primary.opacity(0.15),
+                    theme.sidebar_primary,
                     animations_enabled,
                 ))
             })

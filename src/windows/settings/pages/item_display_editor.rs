@@ -139,6 +139,7 @@ pub(super) fn open_item_display_sheet(
             for field in fields {
                 let label = translator.translate(field.label_key());
                 let switch = Switch::new(format!("item-display-field-{field:?}"))
+                    .large()
                     .checked(display.enabled(field))
                     .accessibility_label(label.clone())
                     .on_click({
@@ -189,6 +190,7 @@ pub(super) fn open_item_display_sheet(
         ] {
             let label = translator.translate(label_key);
             let switch = Switch::new(format!("item-display-status-border-{key}"))
+                .large()
                 .checked(checked)
                 .accessibility_label(label.clone())
                 .on_click({

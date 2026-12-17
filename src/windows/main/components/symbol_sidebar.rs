@@ -93,7 +93,7 @@ pub(crate) fn active_indicator_at(
         .items_center()
         .justify_center()
         .child({
-            let bar = div().size_full().rounded_lg().bg(color).shadow_sm();
+            let bar = div().size_full().rounded_lg().bg(color.opacity(0.14));
             if animations_enabled {
                 bar.with_animation(
                     (id.clone(), format!("stretch-{index}")),
@@ -137,7 +137,7 @@ pub(crate) fn render(
         .map(|item| {
             let active = item.id == active_id;
             let color = if active {
-                theme.primary_foreground
+                theme.primary
             } else {
                 theme.foreground
             };
@@ -188,7 +188,7 @@ pub(crate) fn render(
                     .child(hover_icon(group.clone(), item.icon, 16.0, color))
             };
             if horizontal && active {
-                button = button.bg(theme.primary).shadow_sm();
+                button = button.bg(theme.primary.opacity(0.14));
             } else if !active {
                 button = button.hover(|this| this.bg(theme.secondary_hover));
             }

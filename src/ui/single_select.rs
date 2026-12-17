@@ -132,8 +132,8 @@ where
         .overflow_hidden()
         .rounded(ui_rem(8.0))
         .border_1()
-        .border_color(theme.input.opacity(0.28))
-        .bg(theme.foreground.opacity(0.065))
+        .border_color(theme.input.opacity(0.32))
+        .bg(theme.background)
         .relative()
         .child(single_select_indicator(
             (id.clone(), "indicator"),
@@ -295,10 +295,10 @@ where
                 button = button.rounded_br(px(6.0));
             }
             if !is_last_column {
-                button = button.border_r_1().border_color(theme.input.opacity(0.28));
+                button = button.border_r_1().border_color(theme.input.opacity(0.32));
             }
             if !is_last_row {
-                button = button.border_b_1().border_color(theme.input.opacity(0.28));
+                button = button.border_b_1().border_color(theme.input.opacity(0.32));
             }
         }
     }

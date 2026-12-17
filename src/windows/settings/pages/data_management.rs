@@ -109,9 +109,9 @@ impl SettingsWindowView {
             .h(ui_rem(34.0))
             .w(ui_rem(160.0))
             .overflow_hidden()
-            .rounded(px(6.0))
+            .rounded(ui_rem(8.0))
             .border_1()
-            .border_color(theme.input)
+            .border_color(theme.input.opacity(0.32))
             .bg(theme.background)
             .child(
                 NumberInput::new(&self.history_retention_input)
@@ -187,9 +187,9 @@ impl SettingsWindowView {
             .h(ui_rem(34.0))
             .w(ui_rem(160.0))
             .overflow_hidden()
-            .rounded(px(6.0))
+            .rounded(ui_rem(8.0))
             .border_1()
-            .border_color(theme.input)
+            .border_color(theme.input.opacity(0.32))
             .bg(theme.background)
             .child(
                 NumberInput::new(&self.history_max_items_input)
@@ -228,10 +228,7 @@ impl SettingsWindowView {
                 });
             });
         let text = |key: &str| translator.translate(key);
-        let stats = self
-            .data_stats
-            .as_ref()
-            .filter(|_| !self.data_stats_loading);
+        let stats = self.data_stats.as_ref();
         let pending = stats.map(|s| s.pending_cleanup_count);
         let cleanup_view = view.clone();
         let cleanup_button = Button::new("settings-data-cleanup")
@@ -385,9 +382,9 @@ impl SettingsWindowView {
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .rounded(px(6.0))
+                    .rounded(ui_rem(8.0))
                     .border_1()
-                    .border_color(theme.input)
+                    .border_color(theme.input.opacity(0.32))
                     .bg(theme.background)
                     .px_3()
                     .text_sm()
@@ -494,26 +491,18 @@ impl SettingsWindowView {
             ),
         );
         let card = || components::settings_group(theme);
-        let header = |key: &str| {
-            div()
-                .px_4()
-                .py_3()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text(key))
-        };
+        let header = |key: &str| components::settings_section_title(theme, text(key));
         let mut section = v_flex()
             .w_full()
             .min_w_0()
             .flex_none()
-            .gap_4()
             .child(components::settings_page_header(
                 theme,
                 text("settings.page.data_management"),
                 text("settings.data_management.description"),
                 div(),
             ))
-            .child(card().child(stats_dashboard));
+            .child(card().mt_3().child(stats_dashboard));
         if self.data_busy {
             section = section.child(
                 div()
@@ -534,13 +523,6 @@ impl SettingsWindowView {
             );
         }
         let history = card()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .pr_4()
-                    .child(header("settings.data_management.actions_title"))
-                    .child(reset_button),
-            )
             .child(
                 self.setting_row(
                     theme,
@@ -638,7 +620,6 @@ impl SettingsWindowView {
                 export_button,
             ));
         let transfer = card()
-            .child(header("package.transfer_title"))
             .child(self.setting_row(
                 theme,
                 text("package.local_transfer"),
@@ -657,9 +638,6 @@ impl SettingsWindowView {
             ))
             .child(self.compact_setting_row(theme, text("migration.title"), legacy_button));
         let danger = card()
-            .border_1()
-            .border_color(theme.danger.opacity(0.35))
-            .child(header("settings.data_management.danger"))
             .child(
                 self.setting_row(
                     theme,
@@ -679,21 +657,21 @@ impl SettingsWindowView {
                 ),
             );
         section = section
+            .child(header("settings.data_management.actions_title").child(reset_button))
             .child(self.highlight_element(
                 theme,
                 text("settings.data_management.actions_title"),
                 history,
             ))
-            .child(
-                self.highlight_element(
-                    theme,
-                    text("settings.data_management.data_location"),
-                    card()
-                        .child(header("settings.data_management.data_location"))
-                        .child(data_location_control),
-                ),
-            )
+            .child(header("settings.data_management.data_location"))
+            .child(self.highlight_element(
+                theme,
+                text("settings.data_management.data_location"),
+                card().child(data_location_control),
+            ))
+            .child(header("package.transfer_title"))
             .child(transfer)
+            .child(header("settings.data_management.danger").text_color(theme.danger))
             .child(danger);
         section.into_any_element()
     }
@@ -709,15 +687,16 @@ fn render_statistics_dashboard(
     view: Entity<SettingsWindowView>,
     refresh_button: impl IntoElement,
 ) -> AnyElement {
-    let favorites = stats.map(|stats| stats.favorite_count);
-    let tags = stats.map(|stats| stats.tag_count);
+    let display_stats = stats.filter(|_| !loading);
+    let favorites = display_stats.map(|stats| stats.favorite_count);
+    let tags = display_stats.map(|stats| stats.tag_count);
     let t = |key: &str| translator.translate(key);
     let mut summary = h_flex().flex_wrap().gap_3().w_full();
     for (label, glyph, value) in [
         (
             "settings.data_management.history_total",
             "clipboard-list",
-            stats.map(|s| format_number(s.history_count)),
+            display_stats.map(|s| format_number(s.history_count)),
         ),
         (
             "settings.data_management.stat_favorites",
@@ -727,19 +706,20 @@ fn render_statistics_dashboard(
         (
             "settings.data_management.stat_pending",
             "trash",
-            stats.map(|s| format_number(s.pending_cleanup_count)),
+            display_stats.map(|s| format_number(s.pending_cleanup_count)),
         ),
         (
             "settings.data_management.storage_total",
             "folder",
-            stats.map(|s| format_bytes(s.total_bytes)),
+            display_stats.map(|s| format_bytes(s.total_bytes)),
         ),
     ] {
-        let color = if glyph == "trash" && stats.is_some_and(|s| s.pending_cleanup_count > 0) {
-            theme.warning
-        } else {
-            theme.foreground
-        };
+        let color =
+            if glyph == "trash" && display_stats.is_some_and(|s| s.pending_cleanup_count > 0) {
+                theme.warning
+            } else {
+                theme.foreground
+            };
         summary = summary.child(
             v_flex()
                 .flex_1()
@@ -758,7 +738,11 @@ fn render_statistics_dashboard(
                         .text_size(ui_rem(22.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color)
-                        .child(value.unwrap_or_else(|| if loading { "…" } else { "—" }.into())),
+                        .child(if loading {
+                            "0".to_owned()
+                        } else {
+                            value.unwrap_or_else(|| "—".into())
+                        }),
                 ),
         );
     }
@@ -769,6 +753,7 @@ fn render_statistics_dashboard(
         .p_4()
         .child(
             h_flex()
+                .min_h(ui_rem(18.0))
                 .gap_2()
                 .child(
                     div()
@@ -776,19 +761,26 @@ fn render_statistics_dashboard(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t("settings.data_management.stats_title")),
                 )
-                .when(stats.is_none(), |row| {
-                    row.child(div().text_xs().text_color(theme.muted_foreground).child(t(
-                        if loading {
+                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    if loading || stats.is_none() {
+                        t(if loading {
                             "settings.data_management.stats_loading"
                         } else {
                             "settings.data_management.stats_unavailable"
-                        },
-                    )))
-                })
+                        })
+                    } else {
+                        String::new()
+                    },
+                ))
                 .child(refresh_button),
         )
         .child(summary)
-        .child(render_storage_panel(theme, translator, stats))
+        .child(render_storage_panel(
+            theme,
+            translator,
+            display_stats,
+            loading,
+        ))
         .child(
             h_flex().justify_end().child(
                 Button::new("data-details")
@@ -832,7 +824,10 @@ fn render_statistics_dashboard(
                     .gap_3()
                     .items_stretch()
                     .child(render_history_summary_panel(
-                        theme, translator, stats, loading,
+                        theme,
+                        translator,
+                        display_stats,
+                        loading,
                     ))
                     .child(render_relation_summary(
                         theme, translator, favorites, tags, loading,
@@ -842,12 +837,12 @@ fn render_statistics_dashboard(
                 render_content_type_distribution(
                     theme,
                     translator,
-                    stats,
+                    display_stats,
                     loading,
                     content_type_scope,
                     view,
                 ),
-                render_source_distribution(theme, translator, stats, loading),
+                render_source_distribution(theme, translator, display_stats, loading),
             ));
     }
     panel.into_any_element()
@@ -1146,18 +1141,31 @@ fn render_retention_panel(
     max_items: Option<u32>,
 ) -> AnyElement {
     let (Some(stats), Some(limit)) = (stats, max_items) else {
-        return div()
+        return v_flex()
+            .w_full()
+            .h(ui_rem(46.0))
+            .items_center()
+            .justify_center()
             .px_4()
-            .py_2()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(translator.translate(if loading {
-                "settings.data_management.stats_loading"
-            } else {
-                "settings.data_management.stats_unavailable"
-            }))
+            .when(loading, |panel| {
+                panel.child(translator.translate("settings.data_management.stats_loading"))
+            })
             .into_any_element();
     };
+    if loading {
+        return v_flex()
+            .w_full()
+            .h(ui_rem(46.0))
+            .items_center()
+            .justify_center()
+            .px_4()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(translator.translate("settings.data_management.stats_loading"))
+            .into_any_element();
+    }
     let used = stats.retention_limit_used_count;
     let full = used >= u64::from(limit);
     let ratio = if full { 1. } else { used as f32 / limit as f32 };
@@ -1173,7 +1181,7 @@ fn render_retention_panel(
     };
     v_flex()
         .px_4()
-        .py_3()
+        .h(ui_rem(46.0))
         .gap_2()
         .child(
             h_flex()
@@ -1203,6 +1211,7 @@ fn render_storage_panel(
     theme: gpui_component::ThemeColor,
     translator: &crate::i18n::Translator,
     stats: Option<&data_management::DataManagementStats>,
+    loading: bool,
 ) -> AnyElement {
     let total = stats.map_or(0, |s| s.total_bytes);
     let categories = stats.map(|stats| {
@@ -1236,7 +1245,17 @@ fn render_storage_panel(
     });
 
     let Some(categories) = categories else {
-        return div().into_any_element();
+        return v_flex()
+            .w_full()
+            .h(ui_rem(50.0))
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .when(loading, |panel| {
+                panel.child(translator.translate("settings.data_management.stats_loading"))
+            })
+            .into_any_element();
     };
     let mut bar = h_flex()
         .w_full()
@@ -1244,9 +1263,11 @@ fn render_storage_panel(
         .rounded_md()
         .overflow_hidden()
         .bg(theme.muted);
-    let mut legend = h_flex()
+    let mut legend = div()
+        .grid()
+        .grid_cols(3)
+        .h(ui_rem(34.0))
         .gap_3()
-        .flex_wrap()
         .text_xs()
         .text_color(theme.muted_foreground);
     for (index, (key, bytes, color)) in categories.into_iter().enumerate() {
@@ -1265,12 +1286,20 @@ fn render_storage_panel(
         }
         legend = legend.child(
             h_flex()
+                .min_w_0()
+                .overflow_hidden()
+                .items_center()
                 .gap_1()
                 .child(div().size(ui_rem(7.)).rounded_full().bg(color))
-                .child(label),
+                .child(div().min_w_0().truncate().child(label)),
         );
     }
-    v_flex().gap_2().child(bar).child(legend).into_any_element()
+    v_flex()
+        .h(ui_rem(50.0))
+        .gap_2()
+        .child(bar)
+        .child(legend)
+        .into_any_element()
 }
 
 fn render_content_type_distribution(

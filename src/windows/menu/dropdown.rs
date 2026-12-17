@@ -201,7 +201,7 @@ impl DropdownMenuView {
                     div()
                         .h(gpui::rems(1.0 / 13.0))
                         .w_full()
-                        .bg(cx.theme().border),
+                        .bg(cx.theme().border.opacity(0.32)),
                 )
                 .into_any_element();
         }
@@ -234,7 +234,7 @@ impl DropdownMenuView {
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .rounded(px(4.0))
+                    .rounded(gpui::rems(6.0 / 13.0))
                     .px(gpui::rems(9.0 / 13.0))
                     .text_color(foreground)
                     .when(selected, |this| this.bg(colors.accent))

@@ -252,7 +252,7 @@ impl SettingsWindowView {
             _ => None,
         });
         let auto_download = Switch::new("about-auto-download")
-            .small()
+            .large()
             .checked(updates.auto_download)
             .accessibility_label(translator.translate("updates.auto_download"))
             .on_click({

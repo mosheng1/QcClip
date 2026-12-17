@@ -204,7 +204,7 @@ impl SettingsWindowView {
                     .rounded(ui_rem(8.0))
                     .border_1()
                     .border_color(theme.input.opacity(0.32))
-                    .bg(theme.foreground.opacity(0.065))
+                    .bg(theme.background)
                     .px_3()
                     .text_sm()
                     .cursor_pointer()
