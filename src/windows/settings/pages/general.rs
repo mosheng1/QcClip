@@ -5,7 +5,10 @@ use gpui::{AnyElement, App, Context, Entity, PromptButton, PromptLevel, Window};
 
 use super::super::{
     SettingsWindowView,
-    components::{settings_dropdown, settings_page_header},
+    components::{
+        settings_dropdown, settings_error_row, settings_group, settings_page_header,
+        settings_section_title,
+    },
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -18,7 +21,7 @@ use crate::{
     ui::hover_icon,
     windows::menu::{DropdownAnchor, DropdownItem, DropdownItemId, DropdownModel, MenuService},
 };
-use gpui::{Bounds, Pixels, div, px};
+use gpui::{Bounds, Pixels, div};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -198,10 +201,10 @@ impl SettingsWindowView {
                     .h(ui_rem(SETTINGS_DROPDOWN_HEIGHT))
                     .w_full()
                     .gap_2()
-                    .rounded(px(6.0))
+                    .rounded(ui_rem(8.0))
                     .border_1()
-                    .border_color(theme.input)
-                    .bg(theme.background)
+                    .border_color(theme.input.opacity(0.32))
+                    .bg(theme.foreground.opacity(0.065))
                     .px_3()
                     .text_sm()
                     .cursor_pointer()
@@ -265,51 +268,13 @@ impl SettingsWindowView {
                     )),
             );
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
-                theme,
-                translator.translate("settings.page.general"),
-                translator.translate("settings.general.description"),
-                reset_button,
-            ))
+        let mut basic = settings_group(theme)
             .child(self.setting_row(
                 theme,
                 translator.translate("settings.general.interface_language"),
                 None,
                 selector,
             ))
-            .child(
-                self.setting_row(
-                    theme,
-                    translator.translate("settings.general.launch_at_login"),
-                    Some(
-                        translator
-                            .translate("settings.general.launch_at_login_description")
-                            .into(),
-                    ),
-                    launch_switch,
-                ),
-            )
-            .child(
-                self.setting_row(
-                    theme,
-                    translator.translate("settings.general.run_as_administrator"),
-                    Some(
-                        translator
-                            .translate("settings.general.run_as_administrator_description")
-                            .into(),
-                    ),
-                    administrator_switch,
-                ),
-            )
             .child(
                 self.setting_row(
                     theme,
@@ -321,34 +286,10 @@ impl SettingsWindowView {
                     ),
                     paste_key_selector,
                 ),
-            )
-            .child(
-                self.setting_row(
-                    theme,
-                    translator.translate("settings.general.hide_tray_icon"),
-                    Some(
-                        translator
-                            .translate("settings.general.hide_tray_icon_description")
-                            .into(),
-                    ),
-                    hide_tray_switch,
-                ),
-            )
-            .child(self.setting_row(
-                theme,
-                translator.translate("settings.general.tray_left_click"),
-                None,
-                tray_left_selector,
-            ))
-            .child(self.setting_row(
-                theme,
-                translator.translate("settings.general.tray_right_click"),
-                None,
-                tray_right_selector,
-            ));
+            );
         #[cfg(target_os = "windows")]
         {
-            section = section.child(
+            basic = basic.child(
                 self.setting_row(
                     theme,
                     translator.translate("settings.general.inactive_window_scroll_compatibility"),
@@ -363,17 +304,85 @@ impl SettingsWindowView {
                 ),
             );
         }
-        if let Some(error) = &self.language_error {
-            section = section.child(
-                div()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .px_4()
-                    .py_2()
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .child(error.clone()),
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.general"),
+                translator.translate("settings.general.description"),
+                reset_button,
+            ))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.general.input_group"),
+            ))
+            .child(basic)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.general.startup_group"),
+            ))
+            .child(
+                settings_group(theme)
+                    .child(
+                        self.setting_row(
+                            theme,
+                            translator.translate("settings.general.launch_at_login"),
+                            Some(
+                                translator
+                                    .translate("settings.general.launch_at_login_description")
+                                    .into(),
+                            ),
+                            launch_switch,
+                        ),
+                    )
+                    .child(
+                        self.setting_row(
+                            theme,
+                            translator.translate("settings.general.run_as_administrator"),
+                            Some(
+                                translator
+                                    .translate("settings.general.run_as_administrator_description")
+                                    .into(),
+                            ),
+                            administrator_switch,
+                        ),
+                    ),
+            )
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.general.tray_group"),
+            ))
+            .child(
+                settings_group(theme)
+                    .child(
+                        self.setting_row(
+                            theme,
+                            translator.translate("settings.general.hide_tray_icon"),
+                            Some(
+                                translator
+                                    .translate("settings.general.hide_tray_icon_description")
+                                    .into(),
+                            ),
+                            hide_tray_switch,
+                        ),
+                    )
+                    .child(self.setting_row(
+                        theme,
+                        translator.translate("settings.general.tray_left_click"),
+                        None,
+                        tray_left_selector,
+                    ))
+                    .child(self.setting_row(
+                        theme,
+                        translator.translate("settings.general.tray_right_click"),
+                        None,
+                        tray_right_selector,
+                    )),
             );
+        if let Some(error) = &self.language_error {
+            section = section.child(settings_error_row(theme, error));
         }
         section.into_any_element()
     }

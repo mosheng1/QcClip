@@ -74,10 +74,10 @@ where
                 .h(ui_rem(SETTINGS_DROPDOWN_HEIGHT))
                 .w_full()
                 .gap_2()
-                .rounded(px(6.0))
+                .rounded(ui_rem(8.0))
                 .border_1()
-                .border_color(cx.theme().input)
-                .bg(cx.theme().background)
+                .border_color(cx.theme().input.opacity(0.32))
+                .bg(cx.theme().foreground.opacity(0.065))
                 .px_3()
                 .text_sm()
                 .cursor_pointer()
@@ -197,10 +197,10 @@ where
         .items_center()
         .flex_none()
         .h(ui_rem(SETTINGS_DROPDOWN_HEIGHT))
-        .rounded(px(6.0))
+        .rounded(ui_rem(8.0))
         .border_1()
-        .border_color(theme.input)
-        .bg(theme.background)
+        .border_color(theme.input.opacity(0.32))
+        .bg(theme.foreground.opacity(0.065))
         .overflow_hidden()
         .when(disabled, |this| this.opacity(0.5))
         .when(!disabled, |this| {
@@ -379,8 +379,6 @@ pub(in crate::windows::settings) fn settings_error_row(
     error: &str,
 ) -> AnyElement {
     div()
-        .border_t_1()
-        .border_color(theme.border)
         .px_4()
         .py_2()
         .text_sm()
@@ -397,37 +395,46 @@ pub(in crate::windows::settings) fn settings_page_header(
 ) -> AnyElement {
     h_flex()
         .w_full()
-        .min_h(ui_rem(60.0))
         .flex_shrink_0()
         .items_center()
         .gap_3()
-        .border_b_1()
-        .border_color(theme.border)
-        .px_4()
+        .pb_3()
         .child(
-            div()
-                .flex_shrink_0()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.foreground)
-                .child(title),
-        )
-        .child(
-            div()
+            v_flex()
                 .min_w_0()
                 .flex_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(description),
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(ui_rem(22.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(title),
+                )
+                .when(!description.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .text_size(ui_rem(13.0))
+                            .text_color(theme.muted_foreground)
+                            .child(description),
+                    )
+                }),
         )
         .child(div().flex_shrink_0().child(action))
         .into_any_element()
 }
 
-/// 页面内的分组标题，用于把同一页的设置按用途分段。
-///
-/// 标题不画分割线：上方由前一组最后一行的底边分隔，下方直接贴住本组第一行，
-/// 让标题在视觉上归属于它下面的设置。
+pub(super) fn settings_group(theme: gpui_component::ThemeColor) -> gpui::Div {
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .rounded(ui_rem(12.0))
+        .overflow_hidden()
+        .bg(theme.title_bar)
+        .py_1()
+}
+
 pub(in crate::windows::settings) fn settings_section_title(
     theme: gpui_component::ThemeColor,
     title: String,
@@ -435,10 +442,10 @@ pub(in crate::windows::settings) fn settings_section_title(
     div()
         .w_full()
         .flex_shrink_0()
-        .px_4()
-        .pt(ui_rem(18.0))
-        .pb_1()
-        .text_xs()
+        .px_1()
+        .pt_3()
+        .pb_2()
+        .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
         .child(title)
@@ -476,7 +483,7 @@ pub(in crate::windows::settings) fn compact_clickable_setting_row<F>(
 where
     F: Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
 {
-    clickable_setting_row_with_min_height(id, theme, title, None, on_click, ui_rem(52.0))
+    clickable_setting_row_with_min_height(id, theme, title, None, on_click, ui_rem(46.0))
 }
 
 fn clickable_setting_row_with_min_height<F>(
@@ -499,10 +506,9 @@ where
         .items_center()
         .justify_between()
         .gap_4()
-        .border_b_1()
-        .border_color(theme.border)
         .px_4()
         .py_2()
+        .rounded(ui_rem(8.0))
         .cursor_pointer()
         .hover(|style| style.bg(theme.accent))
         .on_click(on_click)
@@ -543,7 +549,7 @@ pub(in crate::windows::settings) fn compact_setting_row(
     title: String,
     control: impl IntoElement,
 ) -> AnyElement {
-    setting_row_with_min_height(theme, title, None, control, ui_rem(52.0))
+    setting_row_with_min_height(theme, title, None, control, ui_rem(46.0))
 }
 
 fn setting_row_with_min_height(
@@ -563,8 +569,6 @@ fn setting_row_with_min_height(
         .items_center()
         .justify_between()
         .gap_4()
-        .border_b_1()
-        .border_color(theme.border)
         .px_4()
         .py_2()
         .child(
