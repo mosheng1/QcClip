@@ -271,8 +271,6 @@ impl SettingsWindowView {
                     ),
                 )
             })
-            .border_b_1()
-            .border_color(theme.border)
             .into_any_element()
     }
 }

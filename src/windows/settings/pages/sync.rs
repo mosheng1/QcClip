@@ -489,15 +489,7 @@ impl SettingsWindowView {
         let t = i18n::translator(cx);
         let view = cx.entity();
         let snapshot = SyncService::snapshot(cx);
-        let section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar);
+        let section = v_flex().w_full().min_w_0().flex_none();
         let Some(config) = snapshot.config.as_ref() else {
             return section
                 .child(settings_page_header(
@@ -734,9 +726,7 @@ impl SettingsWindowView {
         section
             .child(header)
             .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
+                super::super::components::settings_group(theme)
                     .gap_4()
                     .p_4()
                     .when(!snapshot.message.is_empty(), |v| {

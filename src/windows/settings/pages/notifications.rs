@@ -216,8 +216,6 @@ pub(super) fn open_notification_preferences(
                     .gap_3()
                     .px_4()
                     .py_3()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(
                         div()
                             .text_sm()
@@ -231,8 +229,6 @@ pub(super) fn open_notification_preferences(
                     .gap_3()
                     .px_4()
                     .py_3()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(
                         h_flex()
                             .justify_between()

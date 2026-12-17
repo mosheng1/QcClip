@@ -9,7 +9,7 @@ use super::super::{
     SettingsWindowView,
     components::{
         clickable_setting_row, setting_row, settings_dropdown, settings_dropdown_with_font,
-        settings_error_row, settings_page_header, settings_section_title,
+        settings_error_row, settings_group, settings_page_header, settings_section_title,
     },
 };
 use crate::{
@@ -413,21 +413,17 @@ impl SettingsWindowView {
             )
             .when(current_material == WindowMaterial::CustomImage, |this| {
                 this.child(
-                    div()
-                        .w_full()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .pt_3()
-                        .child(
-                            v_flex().w_full().gap_3().child(background_image_row).child(
-                                slider_row(
-                                    translator.translate(
-                                        "settings.personalization.background_image_blur",
-                                    ),
-                                    background_image_blur_selector.into_any_element(),
-                                ),
-                            ),
-                        ),
+                    div().w_full().pt_3().child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(background_image_row)
+                            .child(slider_row(
+                                translator
+                                    .translate("settings.personalization.background_image_blur"),
+                                background_image_blur_selector.into_any_element(),
+                            )),
+                    ),
                 )
             });
 
@@ -482,25 +478,7 @@ impl SettingsWindowView {
             &on_theme_select,
         );
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
-                theme,
-                translator.translate("settings.page.appearance"),
-                translator.translate("settings.personalization.description"),
-                reset_button,
-            ))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.theme"),
-            ))
+        let appearance_options = settings_group(theme)
             .child(self.highlight_element(
                 theme,
                 translator.translate("settings.personalization.appearance_mode"),
@@ -562,24 +540,10 @@ impl SettingsWindowView {
                     ),
                     font_selector,
                 ),
-            )
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.window_material"),
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .px_4()
-                    .py_3()
-                    .child(window_material_panel),
-            )
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.layout"),
-            ))
+            );
+        let material =
+            settings_group(theme).child(div().w_full().px_4().py_3().child(window_material_panel));
+        let layout = settings_group(theme)
             .child(
                 self.setting_row(
                     theme,
@@ -617,6 +581,32 @@ impl SettingsWindowView {
                     ),
                 ),
             );
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.appearance"),
+                translator.translate("settings.personalization.description"),
+                reset_button,
+            ))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.theme"),
+            ))
+            .child(appearance_options)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.window_material"),
+            ))
+            .child(material)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.layout"),
+            ))
+            .child(layout);
+
         if let Some(error) = &self.appearance_error {
             section = section.child(settings_error_row(theme, error));
         }
@@ -837,8 +827,6 @@ fn settings_block(
         .min_w_0()
         .flex_shrink_0()
         .gap_3()
-        .border_b_1()
-        .border_color(theme.border)
         .px_4()
         .py_3()
         .child(

@@ -493,17 +493,7 @@ impl SettingsWindowView {
                 },
             ),
         );
-        let card = || {
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .flex_none()
-                .overflow_hidden()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.title_bar)
-        };
+        let card = || components::settings_group(theme);
         let header = |key: &str| {
             div()
                 .px_4()
@@ -512,16 +502,18 @@ impl SettingsWindowView {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text(key))
         };
-        let mut section = v_flex().w_full().min_w_0().flex_none().gap_4().child(
-            card()
-                .child(components::settings_page_header(
-                    theme,
-                    text("settings.page.data_management"),
-                    text("settings.data_management.description"),
-                    div(),
-                ))
-                .child(stats_dashboard),
-        );
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .gap_4()
+            .child(components::settings_page_header(
+                theme,
+                text("settings.page.data_management"),
+                text("settings.data_management.description"),
+                div(),
+            ))
+            .child(card().child(stats_dashboard));
         if self.data_busy {
             section = section.child(
                 div()
@@ -665,6 +657,7 @@ impl SettingsWindowView {
             ))
             .child(self.compact_setting_row(theme, text("migration.title"), legacy_button));
         let danger = card()
+            .border_1()
             .border_color(theme.danger.opacity(0.35))
             .child(header("settings.data_management.danger"))
             .child(

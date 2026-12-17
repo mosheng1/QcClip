@@ -8,7 +8,8 @@ use super::super::SETTINGS_SOUND_SLIDER_WIDTH;
 use super::super::{
     SettingsWindowView,
     components::{
-        settings_dropdown, settings_error_row, settings_page_header, settings_section_title,
+        settings_dropdown, settings_error_row, settings_group, settings_page_header,
+        settings_section_title,
     },
 };
 use crate::{
@@ -17,7 +18,7 @@ use crate::{
     services::sound,
     windows::menu::{DropdownItem, DropdownItemId},
 };
-use gpui::{App, Entity, SharedString, div, px};
+use gpui::{App, Entity, SharedString, div};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::slider::{Slider, SliderState};
@@ -201,30 +202,8 @@ impl SettingsWindowView {
             theme,
         );
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
-                theme,
-                translator.translate("settings.page.notifications"),
-                translator.translate("settings.notifications.description"),
-                reset_button,
-            ))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.notifications"),
-            ))
-            .children(self.render_notification_rows(cx))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.sound"),
-            ))
+        let notifications = settings_group(theme).children(self.render_notification_rows(cx));
+        let sound_options = settings_group(theme)
             .child(self.setting_row(
                 theme,
                 translator.translate("settings.sound.enabled"),
@@ -326,6 +305,27 @@ impl SettingsWindowView {
                         .on_click(|_, _, _| sound::open_sound_directory()),
                 ),
             );
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.notifications"),
+                translator.translate("settings.notifications.description"),
+                reset_button,
+            ))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.notifications"),
+            ))
+            .child(notifications)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.sound"),
+            ))
+            .child(sound_options);
+
         if let Some(error) = &self.notification_error {
             section = section.child(settings_error_row(theme, error));
         }

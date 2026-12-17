@@ -127,8 +127,6 @@ pub(super) fn open_item_display_sheet(
                     .gap_3()
                     .px_4()
                     .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(
                         div()
                             .min_w_0()
@@ -169,8 +167,6 @@ pub(super) fn open_item_display_sheet(
                 .items_center()
                 .px_4()
                 .py_2()
-                .border_b_1()
-                .border_color(theme.border)
                 .child(
                     div()
                         .min_w_0()

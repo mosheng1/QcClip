@@ -370,8 +370,6 @@ impl SettingsWindowView {
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .px_4()
                     .child(category_tabs)
                     .child(page_reset_button),
@@ -396,10 +394,7 @@ impl SettingsWindowView {
                                     .min_w_0()
                                     .flex_shrink_0()
                                     .overflow_hidden()
-                                    .rounded(px(8.0))
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(theme.title_bar)
+                                    .gap_4()
                                     .child(self.highlight_element(
                 theme,
                 translator.translate("settings.shortcuts.global_section"),
@@ -632,7 +627,6 @@ impl SettingsWindowView {
                 global_anchor,
                 None,
             )))
-                                    .child(div().h(px(1.0)).w_full().bg(theme.border))
                                     .child(self.highlight_element(
                 theme,
                 translator.translate("settings.shortcuts.session_section"),
@@ -749,8 +743,6 @@ impl SettingsWindowView {
             .flex_shrink_0()
             .gap_2()
             .py_2()
-            .border_b_1()
-            .border_color(theme.border)
             .child(
                 self.highlight_element(
                     theme,
@@ -1033,8 +1025,6 @@ fn shortcut_category(
         .gap_3()
         .px_4()
         .py_3()
-        .border_b_1()
-        .border_color(theme.border)
         .child(
             h_flex()
                 .min_w_0()
@@ -1061,15 +1051,11 @@ fn shortcut_category(
             this.child(h_flex().flex_shrink_0().child(control))
         });
 
-    v_flex()
+    super::super::components::settings_group(theme)
         .id(match category {
             ShortcutCategory::Global => "settings-global-shortcuts-section",
             ShortcutCategory::Temporary => "settings-session-shortcuts-section",
         })
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .overflow_hidden()
         .anchor_scroll(Some(anchor))
         .child(header)
         .child(content)

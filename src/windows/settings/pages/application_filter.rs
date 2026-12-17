@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use super::super::{
     SettingsWindowView,
-    components::{settings_error_row, settings_page_header, settings_section_title},
+    components::{
+        settings_error_row, settings_group, settings_page_header, settings_section_title,
+    },
 };
 use crate::{
     config::{ApplicationFilterApplication, ApplicationFilterConfig},
@@ -74,8 +76,6 @@ impl SettingsWindowView {
             .gap_2()
             .min_h(ui_rem(48.0))
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme.border)
             .px_4()
             .py_2()
             .child(
@@ -153,30 +153,8 @@ impl SettingsWindowView {
             })
             .collect::<Vec<_>>();
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
-                theme,
-                translator.translate("settings.page.capture"),
-                translator.translate("settings.capture.description"),
-                div(),
-            ))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.capture_formats"),
-            ))
-            .child(self.render_clipboard_formats(cx))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.page.application_filter"),
-            ))
+        let formats = settings_group(theme).child(self.render_clipboard_formats(cx));
+        let filters = settings_group(theme)
             .child(
                 self.setting_row(
                     theme,
@@ -198,8 +176,6 @@ impl SettingsWindowView {
                         .min_w_0()
                         .flex_shrink_0()
                         .gap_2()
-                        .border_b_1()
-                        .border_color(theme.border)
                         .px_4()
                         .py_3()
                         .child(
@@ -277,6 +253,26 @@ impl SettingsWindowView {
                         theme,
                     )),
             );
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.capture"),
+                translator.translate("settings.capture.description"),
+                div(),
+            ))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.capture_formats"),
+            ))
+            .child(formats)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.page.application_filter"),
+            ))
+            .child(filters);
 
         if self.application_filter_loading {
             section = section.child(

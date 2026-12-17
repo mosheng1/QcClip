@@ -2,13 +2,14 @@ use crate::ui::scale::ui_rem;
 
 use super::super::{SETTINGS_LINE_HEIGHT_SELECTOR_WIDTH, SettingsPage, notify_settings_error};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Entity, Window, div, px};
+use gpui::{AnyElement, App, Context, Entity, Window, div};
 
 use super::super::{
     SettingsWindowView,
     components::{
         clickable_setting_row, compact_clickable_setting_row, compact_setting_row,
-        settings_dropdown, settings_error_row, settings_page_header, settings_section_title,
+        settings_dropdown, settings_error_row, settings_group, settings_page_header,
+        settings_section_title,
     },
 };
 use super::main_window::persist_clipboard_change;
@@ -388,39 +389,20 @@ impl SettingsWindowView {
                 }
             });
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
+        let mut list = settings_group(theme).child(
+            self.setting_row(
                 theme,
-                translator.translate("settings.page.list_preview"),
-                translator.translate("settings.list_preview.description"),
-                reset_button,
-            ))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.list"),
-            ))
-            .child(
-                self.setting_row(
-                    theme,
-                    translator.translate("settings.personalization.list_item_style"),
-                    Some(
-                        translator
-                            .translate("settings.personalization.list_item_style_description")
-                            .into(),
-                    ),
-                    list_style_selector,
+                translator.translate("settings.personalization.list_item_style"),
+                Some(
+                    translator
+                        .translate("settings.personalization.list_item_style_description")
+                        .into(),
                 ),
-            );
+                list_style_selector,
+            ),
+        );
         if appearance.list_item_style == ListItemStyle::Card {
-            section = section.child(
+            list = list.child(
                 self.setting_row(
                     theme,
                     translator.translate("settings.personalization.card_item_gap"),
@@ -433,7 +415,7 @@ impl SettingsWindowView {
                 ),
             );
         }
-        section = section.child(
+        list = list.child(
             self.setting_row(
                 theme,
                 translator.translate("settings.personalization.list_item_height"),
@@ -446,7 +428,7 @@ impl SettingsWindowView {
             ),
         );
         if appearance.list_item_height == ListItemHeight::Adaptive {
-            section = section.child(
+            list = list.child(
                 self.setting_row(
                     theme,
                     translator.translate("settings.personalization.adaptive_max_lines"),
@@ -459,7 +441,7 @@ impl SettingsWindowView {
                 ),
             );
         }
-        section = section
+        list = list
             .child(
                 self.setting_row(
                     theme,
@@ -538,11 +520,8 @@ impl SettingsWindowView {
                     ),
                     gallery_gif_autoplay_switch,
                 ),
-            )
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.hover_preview"),
-            ))
+            );
+        let preview = settings_group(theme)
             .child(
                 self.setting_row(
                     theme,
@@ -626,6 +605,27 @@ impl SettingsWindowView {
                     },
                 ),
             ));
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.list_preview"),
+                translator.translate("settings.list_preview.description"),
+                reset_button,
+            ))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.list"),
+            ))
+            .child(list)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.hover_preview"),
+            ))
+            .child(preview);
+
         // 本页同时写入剪贴板与外观配置，两类保存错误都在这里展示。
         for error in [&self.clipboard_error, &self.appearance_error]
             .into_iter()

@@ -8,7 +8,8 @@ use gpui::{AnyElement, App, Context, Entity, div, img, px};
 use super::super::{
     SettingsWindowView,
     components::{
-        settings_dropdown, settings_error_row, settings_page_header, settings_section_title,
+        settings_dropdown, settings_error_row, settings_group, settings_page_header,
+        settings_section_title,
     },
 };
 use crate::ui::{SingleSelectOption, hover_icon, icon, single_select};
@@ -434,25 +435,7 @@ impl SettingsWindowView {
                     }
                 });
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
-                theme,
-                translator.translate("settings.page.main_window"),
-                translator.translate("settings.main_window.description"),
-                reset_button,
-            ))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.window_behavior"),
-            ))
+        let window_options = settings_group(theme)
             .child(
                 self.setting_row(
                     theme,
@@ -548,11 +531,8 @@ impl SettingsWindowView {
                     ),
                     auto_clear_search_switch,
                 ),
-            )
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.mouse_and_actions"),
-            ))
+            );
+        let actions = settings_group(theme)
             .child(
                 self.setting_row(
                     theme,
@@ -656,6 +636,27 @@ impl SettingsWindowView {
                 ),
             )
             .child(self.render_search_engines(&translator, &save_error, cx));
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.main_window"),
+                translator.translate("settings.main_window.description"),
+                reset_button,
+            ))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.window_behavior"),
+            ))
+            .child(window_options)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.mouse_and_actions"),
+            ))
+            .child(actions);
+
         if let Some(error) = &self.clipboard_error {
             section = section.child(settings_error_row(theme, error));
         }
@@ -863,8 +864,6 @@ impl SettingsWindowView {
             .gap_2()
             .px_4()
             .py_2()
-            .border_t_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .w(ui_rem(140.0))
@@ -928,8 +927,6 @@ impl SettingsWindowView {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .border_t_1()
-                    .border_color(theme.border)
                     .bg(theme.title_bar.opacity(0.5))
                     .child(list)
                     .child(form_row),
@@ -973,8 +970,6 @@ impl SettingsWindowView {
                 .gap_4()
                 .px_4()
                 .py_2()
-                .border_b_1()
-                .border_color(theme.border)
                 .child(
                     h_flex()
                         .id(format!("settings-clipboard-hover-delay-{title}"))
