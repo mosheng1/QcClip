@@ -368,7 +368,7 @@ fn tag_chip(
         .font_weight(FontWeight::MEDIUM)
         .text_color(foreground)
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.border.opacity(0.3))
         .overflow_hidden()
         .bg(if selected {
             theme.primary
@@ -546,7 +546,7 @@ fn render_tag_drag_preview(
         .gap(ui_rem(6.0))
         .rounded_lg()
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.border.opacity(0.3))
         .overflow_hidden()
         .text_size(ui_rem(11.0))
         .font_weight(FontWeight::MEDIUM)
@@ -672,11 +672,6 @@ fn render_panel(
         .as_ref()
         .expect("标签搜索输入框状态尚未初始化");
     let input_focused = tags_search_input.focus_handle(cx).is_focused(window);
-    let input_border = if input_focused {
-        theme.ring
-    } else {
-        theme.input
-    };
     let has_search_text = !main.tags_search_query.is_empty();
     let clear_button = if has_search_text {
         let tags_search_input_for_clear = tags_search_input.clone();
@@ -722,16 +717,10 @@ fn render_panel(
         tags_search_input_element = tags_search_input_element.suffix(clear_button);
     }
     let mut tags_search_box = Some(
-        div()
+        crate::ui::common::search_field(theme, input_focused)
             .h(ui_rem(26.0))
             .flex_1()
             .min_w_0()
-            .flex()
-            .items_center()
-            .rounded_lg()
-            .border_1()
-            .border_color(input_border)
-            .bg(theme.background)
             .capture_any_mouse_down(
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.window_drag_start = None;
@@ -846,8 +835,6 @@ fn render_panel(
                 .justify_between()
                 .gap(ui_rem(4.0))
                 .p(ui_rem(8.0))
-                .border_b(px(0.5))
-                .border_color(theme.border)
                 .children(if horizontal {
                     tags_search_box.take()
                 } else {

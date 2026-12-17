@@ -87,8 +87,6 @@ pub fn render(
         .flex()
         .items_center()
         .justify_between()
-        .border_t_1()
-        .border_color(theme.title_bar_border)
         .bg(theme.title_bar)
         .px_2()
         .child(

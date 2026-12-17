@@ -82,11 +82,6 @@ pub fn render(
             .as_ref()
             .expect("搜索输入框状态尚未初始化");
         let input_focused = search_input.focus_handle(cx).is_focused(window);
-        let input_border = if input_focused {
-            theme.ring
-        } else {
-            theme.input.opacity(0.32)
-        };
         let search_input_for_mouse = search_input.clone();
         let has_search_text = !search_input.read(cx).value().is_empty();
         let clear_button = if has_search_text {
@@ -149,13 +144,7 @@ pub fn render(
             .focus_bordered(false)
             .cleanable(false)
             .w_full();
-        let mut search_box = div()
-            .flex()
-            .items_center()
-            .rounded_lg()
-            .border_1()
-            .border_color(input_border)
-            .bg(theme.title_bar)
+        let mut search_box = crate::ui::common::search_field(theme, input_focused)
             .capture_any_mouse_down(
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.window_drag_start = None;

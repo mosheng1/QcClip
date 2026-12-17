@@ -155,6 +155,20 @@ fn window_control_button(
         .into_any_element()
 }
 
+pub(crate) fn search_field(theme: ThemeColor, focused: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .rounded(ui_rem(8.0))
+        .border_1()
+        .border_color(if focused {
+            theme.ring
+        } else {
+            theme.input.opacity(0.32)
+        })
+        .bg(theme.foreground.opacity(0.065))
+}
+
 pub fn divider(theme: ThemeColor) -> impl IntoElement {
     div()
         .flex_none()
