@@ -327,7 +327,7 @@ impl MenuWindowView {
                     div()
                         .h(gpui::rems(1.0 / 13.0))
                         .w_full()
-                        .bg(cx.theme().border),
+                        .bg(cx.theme().border.opacity(0.32)),
                 )
                 .into_any_element();
         }
@@ -356,7 +356,7 @@ impl MenuWindowView {
             .group(icon_group.clone())
             .w_full()
             .h(gpui::rems(MENU_ITEM_HEIGHT / 13.0))
-            .rounded(px(4.0))
+            .rounded(gpui::rems(6.0 / 13.0))
             .flex()
             .items_center()
             .cursor_pointer()

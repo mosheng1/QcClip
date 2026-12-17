@@ -754,8 +754,6 @@ impl OnboardingView {
             .py_4()
             .gap_3()
             .items_center()
-            .border_t_1()
-            .border_color(theme.border.opacity(0.6))
             .child(
                 Button::new("onboarding-skip")
                     .ghost()

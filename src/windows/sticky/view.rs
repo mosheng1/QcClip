@@ -1119,8 +1119,6 @@ impl StickyNote {
             .pl(px(10.0))
             .pr(px(5.0))
             .bg(paper.header)
-            .border_b_1()
-            .border_color(paper.border)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
@@ -1367,7 +1365,7 @@ impl StickyNote {
                 .rounded(px(8.0))
                 .bg(hint_background)
                 .border_1()
-                .border_color(paper.border.opacity(0.6))
+                .border_color(paper.border.opacity(0.32))
                 .shadow_sm()
                 .text_size(ui_rem(11.0))
                 .line_height(ui_rem(16.0))
@@ -2006,8 +2004,6 @@ impl StickyNote {
             div()
                 .w_full()
                 .flex_none()
-                .border_t_1()
-                .border_color(paper.border)
                 .bg(paper.header)
                 .child(row)
                 .into_any_element(),

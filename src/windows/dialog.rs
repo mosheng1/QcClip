@@ -104,8 +104,6 @@ pub(crate) fn dialog_header(title: impl Into<SharedString>, theme: ThemeColor) -
         .flex()
         .items_center()
         .px(px(DIALOG_PADDING))
-        .border_b(px(0.5))
-        .border_color(theme.title_bar_border)
         .window_control_area(WindowControlArea::Drag)
         // Windows 已通过标题栏命中测试进入原生移动循环，不能重复发起移动。
         .when(!cfg!(target_os = "windows"), |this| {
@@ -113,7 +111,7 @@ pub(crate) fn dialog_header(title: impl Into<SharedString>, theme: ThemeColor) -
         })
         .child(
             div()
-                .text_size(ui_rem(15.0))
+                .text_size(ui_rem(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
                 .child(title.into()),
@@ -129,13 +127,8 @@ pub(crate) fn dialog_footer(actions: Vec<AnyElement>, theme: ThemeColor) -> impl
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(
-            div()
-                .h(px(1.0))
-                .w_full()
-                .bg(gpui::Hsla::opacity(&theme.border, 0.72)),
-        )
-        .child(div().flex().justify_end().gap(px(6.0)).children(actions))
+        .child(div().h(px(1.0)).w_full().bg(theme.border.opacity(0.22)))
+        .child(div().flex().justify_end().gap(px(8.0)).children(actions))
 }
 
 pub(crate) fn dialog_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {

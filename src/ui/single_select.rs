@@ -130,10 +130,10 @@ where
         .flex()
         .flex_shrink_0()
         .overflow_hidden()
-        .rounded(px(7.0))
+        .rounded(ui_rem(8.0))
         .border_1()
-        .border_color(theme.input)
-        .bg(theme.background)
+        .border_color(theme.input.opacity(0.28))
+        .bg(theme.foreground.opacity(0.065))
         .relative()
         .child(single_select_indicator(
             (id.clone(), "indicator"),
@@ -295,10 +295,10 @@ where
                 button = button.rounded_br(px(6.0));
             }
             if !is_last_column {
-                button = button.border_r_1().border_color(theme.input);
+                button = button.border_r_1().border_color(theme.input.opacity(0.28));
             }
             if !is_last_row {
-                button = button.border_b_1().border_color(theme.input);
+                button = button.border_b_1().border_color(theme.input.opacity(0.28));
             }
         }
     }

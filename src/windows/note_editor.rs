@@ -126,8 +126,9 @@ impl Render for NoteEditor {
                             .h(px(220.0))
                             .w_full()
                             .border_1()
-                            .border_color(theme.input)
-                            .rounded(px(4.0))
+                            .border_color(theme.input.opacity(0.32))
+                            .bg(theme.foreground.opacity(0.055))
+                            .rounded(px(8.0))
                             .overflow_hidden()
                             .child(
                                 Textarea::new(&self.editor)

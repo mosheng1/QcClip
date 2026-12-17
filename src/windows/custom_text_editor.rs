@@ -417,8 +417,6 @@ impl CustomTextEditor {
         Collapsible::new()
             .open(self.tags_expanded)
             .w_full()
-            .border_t_1()
-            .border_color(editor_border)
             .child(header)
             .content(
                 div()
@@ -446,7 +444,7 @@ impl Render for CustomTextEditor {
         let theme = cx.theme().colors;
         let material_enabled = theme.background.a < 0.999;
         let editor_surface = material_surface(theme.background, material_enabled, 0.88);
-        let editor_border = material_surface(theme.input, material_enabled, 0.82);
+        let editor_border = material_surface(theme.input, material_enabled, 0.82).opacity(0.4);
         let translator = i18n::translator(cx);
         let zoom_percent = config_runtime::appearance_config(cx).editor_zoom_percent;
         let editor_font_size = cx.theme().mono_font_size * (f32::from(zoom_percent) / 100.0);
@@ -713,8 +711,6 @@ fn editor_title_bar(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .border_b_1()
-        .border_color(theme.title_bar_border)
         .bg(theme.title_bar)
         .child(
             div()
