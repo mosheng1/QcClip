@@ -338,7 +338,7 @@ pub(super) fn measure_text_lines(
     window
         .text_system()
         .shape_text(
-            text.to_owned(),
+            text.to_owned().into(),
             font_size,
             &runs,
             Some(available_width),

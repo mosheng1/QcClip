@@ -279,7 +279,7 @@ impl Render for MainWindow {
                         .absolute()
                         .inset_0()
                         .occlude()
-                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .child(if self.gallery_import_progress.is_some() {
                             gallery_picker::render_gallery_import_overlay(self, cx)
                         } else {
@@ -355,11 +355,12 @@ impl MainWindow {
             .min_h_0()
             .relative()
             .flex()
-            .on_prepaint(
-                cx.listener(|this, prepaint: &gpui::InteractivityPrepaint, _, _| {
-                    this.split_content_bounds = Some(prepaint.bounds);
-                }),
-            )
+            .on_prepaint_bounds({
+                let main = cx.entity().downgrade();
+                move |bounds, _, cx| {
+                    let _ = main.update(cx, |this, _| this.split_content_bounds = Some(bounds));
+                }
+            })
             .on_mouse_move_all({
                 let main = cx.entity().downgrade();
                 move |event: &gpui::MouseMoveEvent, phase, _, _, cx| {
@@ -590,7 +591,7 @@ fn render_blocking_operation_overlay(title_key: &str, cx: &App) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .bg(gpui::ColorExt::opacity(&theme.popover, 0.58))
+        .bg(gpui::Hsla::opacity(&theme.popover, 0.58))
         .child(
             div()
                 .w_full()
@@ -602,7 +603,7 @@ fn render_blocking_operation_overlay(title_key: &str, cx: &App) -> AnyElement {
                 .items_center()
                 .gap(ui_rem(16.0))
                 .rounded_xl()
-                .bg(theme.popover)
+                .map(|this| crate::window_material::overlay_surface(this, theme.popover, cx))
                 .shadow_lg()
                 .child(icon("refresh", 36.0, theme.primary))
                 .child(

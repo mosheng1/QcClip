@@ -1,16 +1,20 @@
-use std::rc::Rc;
+use gpui_base::A11yDisabledExt as _;
+use gpui_base::LogicalStyledExt as _;
+use gpui_base::TestSupportExt as _;
+use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, AppContext as _, AvailableSpace, Context, Entity, FocusHandle,
-    Focusable, FontFallbacks, FontFeatures, FontStyle, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, ListSizingBehavior, ParentElement, Pixels, Render, Role, ScrollStrategy,
-    SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription,
-    TextOverflow, WhiteSpace, Window, div, prelude::FluentBuilder as _, px, size,
+    AbsoluteLength, AnyElement, App, AppContext as _, AvailableSpace, Context, DefiniteLength,
+    Entity, FocusHandle, Focusable, FontFallbacks, FontFeatures, FontStyle, FontWeight,
+    InteractiveElement, IntoElement, KeyBinding, Keystroke, ListSizingBehavior, ParentElement,
+    Pixels, Render, Role, ScrollStrategy, SharedString, Size, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Subscription, TextOverflow, WhiteSpace, Window, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, Icon, IconName, IndexPath, StyledExt as _,
+    ActiveTheme as _, ElementExt as _, Icon, IconName, IndexPath, Sizable as _, StyledExt as _,
     VirtualListScrollHandle,
     actions::{Cancel, Confirm, SelectDown, SelectUp},
     command::{
@@ -38,6 +42,7 @@ pub(crate) struct CommandModel {
     pub(crate) entries: Vec<CommandEntry>,
     pub(crate) searchable: bool,
     pub(crate) filterable: bool,
+    pub(crate) highlight_matches: bool,
     pub(crate) on_query: Option<Rc<OnQuery>>,
     pub(crate) on_select: Option<Rc<OnIndex>>,
     pub(crate) on_confirm: Option<Rc<OnIndex>>,
@@ -50,6 +55,7 @@ impl Default for CommandModel {
             entries: Vec::new(),
             searchable: true,
             filterable: true,
+            highlight_matches: false,
             on_query: None,
             on_select: None,
             on_confirm: None,
@@ -94,11 +100,47 @@ struct TextShapeKey {
 }
 
 #[derive(Clone, PartialEq)]
-struct ListMeasurementKey {
-    content_width: Pixels,
+struct TemplateMeasurementKey {
     rem_size: Pixels,
     line_height: Pixels,
     text_shape: TextShapeKey,
+}
+
+impl TemplateMeasurementKey {
+    fn from_window(window: &Window) -> Self {
+        let text_style = window.text_style();
+        Self {
+            rem_size: window.rem_size(),
+            line_height: window.line_height(),
+            text_shape: TextShapeKey {
+                font_family: text_style.font_family,
+                font_features: text_style.font_features,
+                font_fallbacks: text_style.font_fallbacks,
+                font_size: text_style.font_size,
+                font_weight: text_style.font_weight,
+                font_style: text_style.font_style,
+                white_space: text_style.white_space,
+                text_overflow: text_style.text_overflow,
+                line_clamp: text_style.line_clamp,
+            },
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct ListMeasurementKey {
+    content_width: Pixels,
+    template: TemplateMeasurementKey,
+}
+
+/// Cached single-line heights for a template heading and a template standard
+/// item, used to seed `row_sizes` in O(1) layout work instead of laying out
+/// every row up front.
+#[derive(Clone)]
+struct TemplateRowHeights {
+    key: TemplateMeasurementKey,
+    heading: Option<Pixels>,
+    item: Option<Pixels>,
 }
 
 /// An item that survived the current query, and where it landed.
@@ -120,8 +162,17 @@ pub struct CommandState {
     model: CommandModel,
     rows: Vec<CommandRow>,
     row_sizes: Rc<Vec<Size<Pixels>>>,
+    template_heights: Option<TemplateRowHeights>,
     list_measurement_key: Option<ListMeasurementKey>,
     needs_measure: bool,
+    /// Rows that have been individually measured at `list_measurement_key`,
+    /// mapped to the keybinding hint they showed when measured (`None` for
+    /// headings and unbound items).
+    measured_rows: HashMap<usize, Option<Keystroke>>,
+    has_non_template_row_sizes: bool,
+    in_prepaint: bool,
+    layout_notify_scheduled: bool,
+    scrolled_row_this_frame: Option<usize>,
     matched: Vec<MatchedItem>,
     selected_index: Option<usize>,
     preserve_no_selection: bool,
@@ -151,8 +202,14 @@ impl CommandState {
             model: CommandModel::default(),
             rows: Vec::new(),
             row_sizes: Rc::new(Vec::new()),
+            template_heights: None,
             list_measurement_key: None,
             needs_measure: true,
+            measured_rows: HashMap::new(),
+            has_non_template_row_sizes: false,
+            in_prepaint: false,
+            layout_notify_scheduled: false,
+            scrolled_row_this_frame: None,
             matched: Vec::new(),
             selected_index: None,
             preserve_no_selection: false,
@@ -165,10 +222,32 @@ impl CommandState {
         }
     }
 
+    /// Apply the presentation of the latest [`crate::command::Command`] render.
+    pub(crate) fn set_options(&mut self, options: CommandOptions) {
+        if self.options.style.text != options.style.text {
+            self.needs_measure = true;
+        }
+        self.options = options;
+    }
+
     pub(crate) fn install_model(&mut self, model: CommandModel, cx: &mut Context<Self>) {
         let selected_index_path = self.selected_index();
+        // The model reinstalls on every host re-render, usually unchanged.
+        // Keep the rows and their measured sizes then: measuring lays out
+        // every row, not only the visible ones.
+        let same_layout = self.model.searchable == model.searchable
+            && self.model.filterable == model.filterable
+            && self.model.entries.len() == model.entries.len()
+            && self
+                .model
+                .entries
+                .iter()
+                .zip(&model.entries)
+                .all(|(entry, other)| entry.same_layout(other));
         self.model = model;
-        self.update_matches(cx);
+        if !same_layout {
+            self.update_matches(cx);
+        }
 
         let preserved_selection = selected_index_path.and_then(|selected_index_path| {
             self.matched
@@ -181,17 +260,17 @@ impl CommandState {
         });
 
         if let Some(matched_ix) = preserved_selection {
+            // Preserving the selection is not a navigation: the model
+            // reinstalls on every host re-render, so scrolling here would
+            // move the list one frame after a hover selection.
             self.selected_index = Some(matched_ix);
             self.preserve_no_selection = false;
-            self.pending_scroll = self.matched.get(matched_ix).map(|matched| matched.row_ix);
         } else if self.preserve_no_selection {
             self.selected_index = None;
             self.pending_scroll = None;
         } else {
             self.reset_selection();
         }
-
-        self.needs_measure = true;
     }
 
     /// The current search query.
@@ -301,11 +380,21 @@ impl CommandState {
 
     // MARK: Matching
 
-    fn item_matches(&self, item: &CommandItem, query: &str) -> bool {
-        if !self.model.searchable || !self.model.filterable || query.is_empty() {
+    fn item_matches(&self, item: &CommandItem, query_lower: &str) -> bool {
+        if !self.model.searchable || !self.model.filterable || query_lower.is_empty() {
             true
         } else {
-            item.matches(query)
+            item.matches_lowercase(query_lower)
+        }
+    }
+
+    /// The query the rows highlight in their labels: the one the palette
+    /// filtered by when `highlight_matches` is on, or none.
+    fn highlighted_query(&self) -> &str {
+        if self.model.highlight_matches && self.model.searchable && self.model.filterable {
+            self.applied_query.trim()
+        } else {
+            ""
         }
     }
 
@@ -324,6 +413,11 @@ impl CommandState {
     fn update_matches(&mut self, cx: &App) {
         let query = self.query(cx);
         let query = query.trim();
+        let query_lower = if self.model.searchable && self.model.filterable && !query.is_empty() {
+            query.to_lowercase()
+        } else {
+            String::new()
+        };
 
         let mut rows: Vec<CommandRow> = Vec::new();
         let mut matched: Vec<MatchedItem> = Vec::new();
@@ -344,7 +438,7 @@ impl CommandState {
                 CommandEntry::Item(item) => {
                     let item_ix = ungrouped_item_ix;
                     ungrouped_item_ix += 1;
-                    if !self.item_matches(item, query) {
+                    if !self.item_matches(item, &query_lower) {
                         continue;
                     }
 
@@ -366,35 +460,31 @@ impl CommandState {
                 CommandEntry::Group(group) => {
                     let section_ix = group_ix + usize::from(has_ungrouped_items);
                     group_ix += 1;
-                    let visible = group
-                        .items
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, item)| self.item_matches(item, query))
-                        .map(|(item_ix, item)| (item_ix, item.is_disabled()))
-                        .collect::<Vec<_>>();
+                    let mut group_started = false;
 
-                    if visible.is_empty() {
-                        continue;
-                    }
+                    for (item_ix, item) in group.items.iter().enumerate() {
+                        if !self.item_matches(item, &query_lower) {
+                            continue;
+                        }
 
-                    if pending_separator {
-                        rows.push(CommandRow::Separator);
-                        pending_separator = false;
-                    }
+                        if !group_started {
+                            group_started = true;
+                            if pending_separator {
+                                rows.push(CommandRow::Separator);
+                                pending_separator = false;
+                            }
+                            if let Some(heading) = group.heading() {
+                                rows.push(CommandRow::Heading(heading.clone()));
+                            }
+                        }
 
-                    if let Some(heading) = group.heading() {
-                        rows.push(CommandRow::Heading(heading.clone()));
-                    }
-
-                    for (item_ix, disabled) in visible {
                         let index_path = IndexPath::new(item_ix).section(section_ix);
                         matched.push(MatchedItem {
                             entry_ix,
                             item_ix,
                             index_path,
                             row_ix: rows.len(),
-                            disabled,
+                            disabled: item.is_disabled(),
                         });
                         rows.push(CommandRow::Item(matched.len() - 1));
                     }
@@ -470,15 +560,49 @@ impl CommandState {
     fn set_list_measurement_key(
         &mut self,
         measurement_key: ListMeasurementKey,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.in_prepaint = true;
+
         if self.list_measurement_key.as_ref() == Some(&measurement_key) {
             return;
         }
 
+        let typography_changed = self
+            .template_heights
+            .as_ref()
+            .is_some_and(|cached| cached.key != measurement_key.template);
+        let width_changed = self
+            .list_measurement_key
+            .as_ref()
+            .is_some_and(|prev| prev.content_width != measurement_key.content_width);
         self.list_measurement_key = Some(measurement_key);
-        self.needs_measure = true;
-        cx.notify();
+
+        if typography_changed {
+            self.template_heights = None;
+            self.seed_row_sizes(window, cx);
+            self.notify_on_next_frame(window, cx);
+        } else if width_changed {
+            if self.has_non_template_row_sizes {
+                self.seed_row_sizes(window, cx);
+                self.notify_on_next_frame(window, cx);
+            } else {
+                self.measured_rows.clear();
+            }
+        }
+    }
+
+    /// Schedule a redraw on the next frame so the virtual list lays out with
+    /// updated row heights. Called while the list is drawn, where a plain
+    /// notify schedules no new frame.
+    fn notify_on_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout_notify_scheduled {
+            return;
+        }
+        self.layout_notify_scheduled = true;
+        let entity_id = cx.entity_id();
+        window.on_next_frame(move |_, cx| cx.notify(entity_id));
     }
 
     // MARK: Actions
@@ -495,6 +619,9 @@ impl CommandState {
         self.model.on_select.clone().zip(index)
     }
 
+    /// Highlight an item without scrolling it into view. Hover goes through
+    /// here, and revealing a half-clipped edge row would slide the next row
+    /// under the resting cursor, hover-selecting and scrolling in a loop.
     fn select(&mut self, matched_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_index == Some(matched_ix) {
             return;
@@ -503,7 +630,6 @@ impl CommandState {
         let previous_index = self.selected_index();
         self.selected_index = Some(matched_ix);
         self.preserve_no_selection = false;
-        self.pending_scroll = self.matched.get(matched_ix).map(|matched| matched.row_ix);
 
         if let Some((on_select, index)) = self.on_select_if_changed(previous_index) {
             window.defer(cx, move |window, cx| on_select(index, window, cx));
@@ -532,7 +658,10 @@ impl CommandState {
             }
         }
 
-        if let Some(next) = enabled {
+        if let Some(next) = enabled
+            && self.selected_index != Some(next)
+        {
+            self.pending_scroll = self.matched.get(next).map(|matched| matched.row_ix);
             self.select(next, window, cx);
         }
     }
@@ -597,35 +726,273 @@ impl CommandState {
 
     // MARK: Row sizing
 
-    /// Measure each row before passing the sizes to the virtual list. Custom
-    /// item elements can have independent intrinsic heights.
-    fn measure_row_sizes(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Size<Pixels>> {
-        let available = size(
+    /// Measure and cache the single-line heights of a template heading and a
+    /// template standard item for the current typography.
+    fn ensure_template_heights(
+        &mut self,
+        need_heading: bool,
+        need_item: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Pixels, Pixels) {
+        let template_key = window
+            .with_text_style(Some(self.options.style.text.clone()), |window| {
+                TemplateMeasurementKey::from_window(window)
+            });
+        if self
+            .template_heights
+            .as_ref()
+            .is_none_or(|cached| cached.key != template_key)
+        {
+            self.template_heights = Some(TemplateRowHeights {
+                key: template_key,
+                heading: None,
+                item: None,
+            });
+        }
+
+        let available = size(AvailableSpace::MaxContent, AvailableSpace::MinContent);
+        let mut text_style = StyleRefinement::default();
+        text_style.text = self.options.style.text.clone();
+
+        let heading = if need_heading {
+            if let Some(height) = self.template_heights.as_ref().and_then(|t| t.heading) {
+                height
+            } else {
+                let height = div()
+                    .refine_style(&text_style)
+                    .child(self.heading_row("M".into(), cx))
+                    .into_any_element()
+                    .layout_as_root(available, window, cx)
+                    .height;
+                if let Some(cached) = self.template_heights.as_mut() {
+                    cached.heading = Some(height);
+                }
+                height
+            }
+        } else {
+            px(0.)
+        };
+
+        let item = if need_item {
+            if let Some(height) = self.template_heights.as_ref().and_then(|t| t.item) {
+                height
+            } else {
+                let height = div()
+                    .refine_style(&text_style)
+                    .child(
+                        self.item_row(false, window, cx).child(
+                            h_flex()
+                                .flex_row_dir(cx)
+                                .flex_1()
+                                .gap_2()
+                                .items_center()
+                                .child("M"),
+                        ),
+                    )
+                    .into_any_element()
+                    .layout_as_root(available, window, cx)
+                    .height;
+                if let Some(cached) = self.template_heights.as_mut() {
+                    cached.item = Some(height);
+                }
+                height
+            }
+        } else {
+            px(0.)
+        };
+
+        (heading, item)
+    }
+
+    /// Seed every row's height from the O(1) template heights without laying
+    /// out individual rows. Visible and custom rows are refined on demand.
+    fn seed_row_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut has_heading = false;
+        let mut has_item = false;
+        for row in &self.rows {
+            match row {
+                CommandRow::Heading(_) => has_heading = true,
+                CommandRow::Item(_) => has_item = true,
+                CommandRow::Separator => {}
+            }
+            if has_heading && has_item {
+                break;
+            }
+        }
+
+        let (heading_height, item_height) =
+            self.ensure_template_heights(has_heading, has_item, window, cx);
+
+        let row_sizes = self
+            .rows
+            .iter()
+            .map(|row| match row {
+                CommandRow::Separator => size(px(0.), px(SEPARATOR_ROW_HEIGHT)),
+                CommandRow::Heading(_) => size(px(0.), heading_height),
+                CommandRow::Item(_) => size(px(0.), item_height),
+            })
+            .collect::<Vec<_>>();
+
+        self.row_sizes = Rc::new(row_sizes);
+        self.measured_rows.clear();
+        self.has_non_template_row_sizes = false;
+    }
+
+    fn measurement_available_space(&self) -> Size<AvailableSpace> {
+        size(
             self.list_measurement_key
                 .as_ref()
                 .map_or(AvailableSpace::MinContent, |key| {
                     AvailableSpace::Definite(key.content_width)
                 }),
             AvailableSpace::MinContent,
-        );
+        )
+    }
+
+    fn estimated_visible_rows(&self, window: &Window) -> Range<usize> {
+        let len = self.rows.len();
+        if len == 0 {
+            return 0..0;
+        }
+
+        let viewport_height = {
+            let measured = self.scroll_handle.base_handle().bounds().size.height;
+            if measured > px(0.) {
+                measured
+            } else {
+                match self.options.max_h {
+                    DefiniteLength::Absolute(length) => length.to_pixels(window.rem_size()),
+                    DefiniteLength::Fraction(_) => window.viewport_size().height,
+                }
+            }
+        };
+        let target_height = viewport_height.max(px(0.));
+
+        if let Some(anchor) = self.pending_scroll {
+            let anchor = anchor.min(len - 1);
+            let mut start = anchor;
+            let mut above = px(0.);
+            while start > 0 && above < target_height {
+                start -= 1;
+                above += self.row_sizes[start].height;
+            }
+            let mut end = anchor;
+            let mut below = px(0.);
+            while end < len && below < target_height {
+                below += self.row_sizes[end].height;
+                end += 1;
+            }
+            return start..(end + 2).min(len);
+        }
+
+        let scroll_top = (-self.scroll_handle.offset().y).max(px(0.));
+        let mut y = px(0.);
+        let mut start = 0;
+        while start < len && y + self.row_sizes[start].height <= scroll_top {
+            y += self.row_sizes[start].height;
+            start += 1;
+        }
+        let mut end = start;
+        let viewport_end = scroll_top + target_height;
+        while end < len && y < viewport_end {
+            y += self.row_sizes[end].height;
+            end += 1;
+        }
+        start..(end + 2).min(len)
+    }
+
+    fn measure_row_height(
+        &self,
+        row_ix: usize,
+        binding: Option<Kbd>,
+        available: Size<AvailableSpace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Pixels {
+        let row = match self.rows.get(row_ix) {
+            None => return px(0.),
+            Some(CommandRow::Separator) => return px(SEPARATOR_ROW_HEIGHT),
+            Some(CommandRow::Heading(_)) => self.render_row(row_ix, window, cx),
+            Some(CommandRow::Item(matched_ix)) => {
+                self.render_item_with_binding(*matched_ix, binding, window, cx)
+            }
+        };
         let mut text_style = StyleRefinement::default();
         text_style.text = self.options.style.text.clone();
+        div()
+            .refine_style(&text_style)
+            .child(row)
+            .into_any_element()
+            .layout_as_root(available, window, cx)
+            .height
+    }
 
-        self.rows
-            .iter()
-            .enumerate()
-            .map(|(row_ix, row)| match row {
-                CommandRow::Separator => size(px(0.), px(SEPARATOR_ROW_HEIGHT)),
-                CommandRow::Heading(_) | CommandRow::Item(_) => {
-                    let row_size = div()
-                        .refine_style(&text_style)
-                        .child(self.render_row(row_ix, window, cx))
-                        .into_any_element()
-                        .layout_as_root(available, window, cx);
-                    size(px(0.), row_size.height)
+    /// Measure one row and update its slot in `row_sizes` when its height
+    /// differs from the current entry. Returns whether `row_sizes` changed.
+    fn update_measured_row(
+        &mut self,
+        row_ix: usize,
+        binding: Option<Kbd>,
+        available: Size<AvailableSpace>,
+        mark_measured: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if matches!(self.rows.get(row_ix), None | Some(CommandRow::Separator)) {
+            return false;
+        }
+
+        let keystroke = binding.as_ref().map(|kbd| kbd.keystroke().clone());
+        let height = self.measure_row_height(row_ix, binding, available, window, cx);
+
+        if mark_measured {
+            self.measured_rows.insert(row_ix, keystroke);
+        }
+
+        if self
+            .row_sizes
+            .get(row_ix)
+            .is_some_and(|row_size| row_size.height != height)
+        {
+            Rc::make_mut(&mut self.row_sizes)[row_ix] = size(px(0.), height);
+            self.has_non_template_row_sizes = true;
+            return true;
+        }
+
+        false
+    }
+
+    /// Seed row sizes in O(1) template layout work and pre-measure only the
+    /// rows expected to be visible. Off-screen rows are measured lazily when
+    /// scrolled into view.
+    fn measure_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.seed_row_sizes(window, cx);
+
+        let visible = self.estimated_visible_rows(window);
+        let known_width = self.list_measurement_key.is_some();
+        let available = self.measurement_available_space();
+
+        for row_ix in visible {
+            match self.rows.get(row_ix) {
+                Some(CommandRow::Separator) | None => continue,
+                Some(CommandRow::Heading(_)) => {
+                    if known_width {
+                        self.update_measured_row(row_ix, None, available, true, window, cx);
+                    }
                 }
-            })
-            .collect()
+                Some(&CommandRow::Item(matched_ix)) => {
+                    // Before the list width is known, every row keeps its
+                    // template height; prepaint measures the visible ones at
+                    // the real width, so measuring custom rows here would
+                    // build their content twice.
+                    if known_width {
+                        let binding = self.item_binding(matched_ix, window, cx);
+                        self.update_measured_row(row_ix, binding, available, true, window, cx);
+                    }
+                }
+            }
+        }
     }
 
     // MARK: Rendering
@@ -648,19 +1015,37 @@ impl CommandState {
         });
     }
 
+    /// Row corner radius, concentric with the frame: the list's `p_1` (plus the
+    /// border when bordered) sits between a row and the frame's corner. A
+    /// borderless command without its own radius keeps the theme radius, since
+    /// its frame belongs to the host.
+    fn item_radius(&self, window: &Window, cx: &App) -> Pixels {
+        let theme = cx.theme();
+        let rem_size = window.rem_size();
+        let own_radius = self.options.style.corner_radii.top_left;
+        let (outer, border) = match (self.options.bordered, own_radius) {
+            (true, radius) => (
+                radius.map_or(theme.radius_lg, |r| r.to_pixels(rem_size)),
+                px(1.),
+            ),
+            (false, Some(radius)) => (radius.to_pixels(rem_size), px(0.)),
+            (false, None) => return theme.radius,
+        };
+        (outer - rem_size * 0.25 - border).max(px(0.))
+    }
+
     /// The frame every item row shares, so that the measured height matches the
     /// rendered one.
-    fn item_row(&self, selected: bool, cx: &App) -> gpui::Div {
+    fn item_row(&self, selected: bool, window: &Window, cx: &App) -> gpui::Div {
         div()
-            .flex()
-            .flex_row()
+            .flex_row_dir(cx)
             .items_center()
             .w_full()
             .gap_2()
             .px_2()
             .py_1p5()
             .text_sm()
-            .rounded(cx.theme().radius)
+            .rounded(self.item_radius(window, cx))
             .when(selected, |this| {
                 this.bg(cx.theme().accent)
                     .text_color(cx.theme().accent_foreground)
@@ -693,9 +1078,95 @@ impl CommandState {
         }
     }
 
+    /// Render a row the virtual list shows. During prepaint, lazily measures
+    /// any visible row that has not been measured for the current list width
+    /// and typography, or whose resolved keybinding hint changed.
+    fn render_visible_row(
+        &mut self,
+        row_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.rows.get(row_ix) {
+            None | Some(CommandRow::Separator) => self.render_row(row_ix, window, cx),
+            Some(CommandRow::Heading(_)) => {
+                if self.in_prepaint && !self.measured_rows.contains_key(&row_ix) {
+                    let available = self.measurement_available_space();
+                    if self.update_measured_row(row_ix, None, available, true, window, cx) {
+                        self.on_visible_row_resized(row_ix, window, cx);
+                    }
+                }
+                self.render_row(row_ix, window, cx)
+            }
+            Some(&CommandRow::Item(matched_ix)) => {
+                let binding = self.item_binding(matched_ix, window, cx);
+                if self.in_prepaint {
+                    let needs_row_measure = match self.measured_rows.get(&row_ix) {
+                        None => true,
+                        Some(measured_binding) => {
+                            measured_binding.as_ref() != binding.as_ref().map(Kbd::keystroke)
+                        }
+                    };
+                    if needs_row_measure {
+                        let available = self.measurement_available_space();
+                        if self.update_measured_row(
+                            row_ix,
+                            binding.clone(),
+                            available,
+                            true,
+                            window,
+                            cx,
+                        ) {
+                            self.on_visible_row_resized(row_ix, window, cx);
+                        }
+                    }
+                }
+                self.render_item_with_binding(matched_ix, binding, window, cx)
+            }
+        }
+    }
+
+    fn on_visible_row_resized(
+        &mut self,
+        row_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target_row) = self.scrolled_row_this_frame
+            && row_ix <= target_row
+        {
+            self.pending_scroll = Some(target_row);
+        }
+        self.notify_on_next_frame(window, cx);
+    }
+
+    /// The keybinding hint an item shows in its trailing slot. A custom child
+    /// owns its complete presentation, so it has none.
+    fn item_binding(&self, matched_ix: usize, window: &Window, cx: &App) -> Option<Kbd> {
+        let item = self.item_at(matched_ix)?;
+        if item.content.is_some() {
+            return None;
+        }
+
+        let action = item.action.as_ref()?;
+        Kbd::binding_for_action_in(action.as_ref(), &self.focus_handle(cx), window)
+            .or_else(|| Kbd::binding_for_action(action.as_ref(), None, window))
+    }
+
     fn render_item(
         &self,
         matched_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let binding = self.item_binding(matched_ix, window, cx);
+        self.render_item_with_binding(matched_ix, binding, window, cx)
+    }
+
+    fn render_item_with_binding(
+        &self,
+        matched_ix: usize,
+        binding: Option<Kbd>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -711,31 +1182,35 @@ impl CommandState {
         } else {
             muted_foreground
         };
-        let binding = if item.content.is_none() {
-            item.action.as_ref().and_then(|action| {
-                Kbd::binding_for_action_in(action.as_ref(), &self.focus_handle(cx), window)
-                    .or_else(|| Kbd::binding_for_action(action.as_ref(), None, window))
-            })
-        } else {
-            None
-        };
-
         let content = match &item.content {
             Some(render) => render(window, cx),
             None => h_flex()
+                .flex_row_dir(cx)
                 .flex_1()
                 .gap_2()
                 .items_center()
                 .when_some(item.icon.clone(), |this, icon| {
                     this.child(icon.size_4().text_color(icon_color))
                 })
-                .when_some(item.label_text().cloned(), |this, label| this.child(label))
+                .when_some(item.label_text().cloned(), |this, label| {
+                    this.child(crate::label::highlight_matches(
+                        label,
+                        self.highlighted_query(),
+                        cx,
+                    ))
+                })
                 .into_any_element(),
         };
 
-        self.item_row(selected, cx)
+        self.item_row(selected, window, cx)
             .id(self.matched[matched_ix].index_path)
+            .test_support()
             .role(Role::ListBoxOption)
+            // The row's text is drawn by a child that isn't an accessibility
+            // node, so the row names itself.
+            .when_some(item.label_text().cloned(), |this, label| {
+                this.aria_label(label)
+            })
             .aria_selected(selected)
             .when(disabled, |this| this.text_color(muted_foreground))
             .when(!disabled, |this| {
@@ -751,13 +1226,16 @@ impl CommandState {
             })
             .child(content)
             .map(|this| match binding {
-                Some(binding) => this.child(binding.ml_auto()),
+                Some(binding) => this.child(binding.ms(gpui::Length::Auto, cx)),
                 // The binding owns the trailing slot, so only an item without
                 // one can show its check there.
                 None => this.when(item.checked, |this| {
-                    this.child(crate::Sizable::xsmall(Icon::new(IconName::Check).ml_auto()))
+                    this.child(crate::Sizable::xsmall(
+                        Icon::new(IconName::Check).ms(gpui::Length::Auto, cx),
+                    ))
                 }),
             })
+            .a11y_disabled(disabled)
             .into_any_element()
     }
 
@@ -792,12 +1270,15 @@ impl Focusable for CommandState {
 impl Render for CommandState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_placeholder(window, cx);
+        self.in_prepaint = false;
+        self.layout_notify_scheduled = false;
 
         if self.needs_measure {
             self.needs_measure = false;
-            self.row_sizes = Rc::new(self.measure_row_sizes(window, cx));
+            self.measure_rows(window, cx);
         }
 
+        self.scrolled_row_this_frame = self.pending_scroll;
         if let Some(row_ix) = self.pending_scroll.take() {
             self.scroll_handle
                 .scroll_to_item(row_ix, ScrollStrategy::Nearest);
@@ -809,6 +1290,7 @@ impl Render for CommandState {
 
         v_flex()
             .id("command")
+            .test_support()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_action_select_up))
@@ -837,6 +1319,10 @@ impl Render for CommandState {
                         .border_color(cx.theme().border)
                         .child(
                             Input::new(&self.query_input)
+                                .with_size(self.options.size)
+                                .when_some(self.options.aria_label.clone(), |this, label| {
+                                    this.aria_label(label)
+                                })
                                 .prefix(
                                     Icon::new(IconName::Search)
                                         .text_color(cx.theme().muted_foreground),
@@ -847,18 +1333,18 @@ impl Render for CommandState {
                 )
             })
             .child(
-                gpui_base::ElementExt::on_prepaint(
-                    v_flex()
-                        .id("command-list-container")
-                        .role(Role::ListBox)
-                        .relative()
-                        .flex_1()
-                        // The rows carry their inset on the virtual list itself so
-                        // that a mid-scroll clip edge sits flush against the
-                        // surrounding dividers; only the empty slot needs the
-                        // container padding.
-                        .when(rows_count == 0, |this| this.p_1()),
-                    {
+                v_flex()
+                    .id("command-list-container")
+                    .role(Role::ListBox)
+                    .relative()
+                    .flex_1()
+                    // The rows carry their inset on the virtual list itself so
+                    // that a mid-scroll clip edge sits flush against the
+                    // surrounding dividers; only the empty slot needs the
+                    // container padding, and only while it is shown, so a
+                    // loading list leaves no blank strip under the query.
+                    .when(rows_count == 0 && !self.loading, |this| this.p_1())
+                    .on_prepaint({
                         let measure_state = command_state.clone();
                         move |bounds, window, cx| {
                             measure_state.update(cx, |state, cx| {
@@ -866,32 +1352,19 @@ impl Render for CommandState {
                                 // side. Its rem-dependent padding and inherited
                                 // layout-relevant text style participate in
                                 // the row-size cache key.
-                                let text_style = window.text_style();
                                 state.set_list_measurement_key(
                                     ListMeasurementKey {
                                         content_width: (bounds.size.width
                                             - window.rem_size() * 0.5)
                                             .max(px(0.)),
-                                        rem_size: window.rem_size(),
-                                        line_height: window.line_height(),
-                                        text_shape: TextShapeKey {
-                                            font_family: text_style.font_family,
-                                            font_features: text_style.font_features,
-                                            font_fallbacks: text_style.font_fallbacks,
-                                            font_size: text_style.font_size,
-                                            font_weight: text_style.font_weight,
-                                            font_style: text_style.font_style,
-                                            white_space: text_style.white_space,
-                                            text_overflow: text_style.text_overflow,
-                                            line_clamp: text_style.line_clamp,
-                                        },
+                                        template: TemplateMeasurementKey::from_window(window),
                                     },
+                                    window,
                                     cx,
                                 )
                             })
                         }
-                        },
-                    )
+                    })
                     .max_h(self.options.max_h)
                     .overflow_hidden()
                     // While a search is in flight the list is empty because the
@@ -907,7 +1380,7 @@ impl Render for CommandState {
                                 row_sizes,
                                 move |this, visible_range, window, cx| {
                                     visible_range
-                                        .map(|row_ix| this.render_row(row_ix, window, cx))
+                                        .map(|row_ix| this.render_visible_row(row_ix, window, cx))
                                         .collect::<Vec<_>>()
                                 },
                             )
@@ -917,7 +1390,17 @@ impl Render for CommandState {
                             // list edge.
                             .p_1()
                             .with_sizing_behavior(ListSizingBehavior::Infer)
-                            .track_scroll(&self.scroll_handle),
+                            .track_scroll(&self.scroll_handle)
+                            .map(|list| {
+                                gpui_base::ScrollBounce::new(
+                                    "command-scroll-bounce",
+                                    &self.scroll_handle,
+                                    list,
+                                )
+                                .when_some(self.options.scroll_bounce, |bounce, on| {
+                                    bounce.enabled(on)
+                                })
+                            }),
                         )
                         .child(Scrollbar::vertical(&self.scroll_handle))
                     }),
@@ -945,7 +1428,7 @@ mod tests {
 
     use super::{CONTEXT, CommandModel, CommandRow, CommandState, SEPARATOR_ROW_HEIGHT};
     use crate::{
-        Disableable as _, IndexPath,
+        Disableable as _, Icon, IconName, IndexPath,
         actions::{Cancel, Confirm, SelectDown},
         command::{Command, CommandEntry, CommandGroup, CommandItem},
     };
@@ -1459,6 +1942,135 @@ mod tests {
                     0,
                 );
                 assert!(matches!(state.rows.first(), Some(CommandRow::Heading(_))));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn rows_highlight_the_query_the_palette_filtered_by(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+
+        cx.update(|window, cx| {
+            let plain = cx.new(|cx| command_state(window, cx, suggestion_entries()));
+            plain.update(cx, |state, cx| {
+                state.set_query("cal", window, cx);
+                assert_eq!(state.highlighted_query(), "");
+            });
+
+            let state = cx.new(|cx| {
+                let mut state = CommandState::new(window, cx);
+                state.install_model(
+                    CommandModel {
+                        entries: suggestion_entries(),
+                        highlight_matches: true,
+                        ..CommandModel::default()
+                    },
+                    cx,
+                );
+                state
+            });
+            state.update(cx, |state, cx| {
+                assert_eq!(state.highlighted_query(), "");
+                state.set_query(" cal ", window, cx);
+                assert_eq!(state.highlighted_query(), "cal");
+            });
+
+            let host_filtered = cx.new(|cx| {
+                let mut state = CommandState::new(window, cx);
+                state.install_model(
+                    CommandModel {
+                        entries: suggestion_entries(),
+                        filterable: false,
+                        highlight_matches: true,
+                        ..CommandModel::default()
+                    },
+                    cx,
+                );
+                state
+            });
+            host_filtered.update(cx, |state, cx| {
+                state.set_query("cal", window, cx);
+                assert_eq!(state.highlighted_query(), "");
+            });
+        });
+    }
+
+    fn custom_entries() -> Vec<CommandEntry> {
+        vec![CommandEntry::Item(
+            CommandItem::new().label("Custom").child(|_, _| div()),
+        )]
+    }
+
+    #[gpui::test]
+    fn reinstalling_an_unchanged_model_keeps_the_measured_rows(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+
+        cx.update(|window, cx| {
+            let state = cx.new(|cx| command_state(window, cx, suggestion_entries()));
+
+            state.update(cx, |state, cx| {
+                // A host re-render rebuilds an equal model: nothing to lay out again.
+                state.needs_measure = false;
+                state.install_model(
+                    CommandModel {
+                        entries: suggestion_entries(),
+                        ..CommandModel::default()
+                    },
+                    cx,
+                );
+                assert!(!state.needs_measure);
+                assert_eq!(state.matched_count(), 5);
+
+                // A custom child can read state outside the item, so it is
+                // always measured again.
+                state.install_model(
+                    CommandModel {
+                        entries: custom_entries(),
+                        ..CommandModel::default()
+                    },
+                    cx,
+                );
+                assert!(state.needs_measure);
+                assert_eq!(state.matched_count(), 1);
+
+                // Even when the host clones entries it built once, which
+                // keeps the same closure.
+                state.needs_measure = false;
+                let entries = state.model.entries.clone();
+                state.install_model(
+                    CommandModel {
+                        entries,
+                        ..CommandModel::default()
+                    },
+                    cx,
+                );
+                assert!(state.needs_measure);
+
+                // A changed label or icon style changes how the label wraps,
+                // and a changed disabled flag changes what can be highlighted.
+                let item = || CommandItem::new().label("Renamed");
+                let icon = || Icon::new(IconName::Check);
+                for entries in [
+                    vec![CommandEntry::Item(item())],
+                    vec![CommandEntry::Item(item().icon(icon()))],
+                    vec![CommandEntry::Item(item().icon(icon().ml_2()))],
+                    vec![CommandEntry::Item(
+                        item().icon(icon().ml_2()).disabled(true),
+                    )],
+                ] {
+                    state.needs_measure = false;
+                    state.install_model(
+                        CommandModel {
+                            entries,
+                            ..CommandModel::default()
+                        },
+                        cx,
+                    );
+                    assert!(state.needs_measure);
+                }
+                assert_eq!(state.selected_index(), None);
             });
         });
     }
@@ -2447,6 +3059,242 @@ mod tests {
         assert!(
             state.read_with(cx, |state, _| state.scroll_handle.base_handle().offset().y) < px(0.),
             "selecting the last row should have scrolled the list",
+        );
+    }
+
+    #[gpui::test]
+    fn a_reinstalled_model_does_not_scroll_a_preserved_selection(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+
+        let (harness, cx) = cx.add_window_view(|window, cx| Harness {
+            state: cx.new(|cx| CommandState::new(window, cx)),
+            command: Rc::new(|state| {
+                Command::new(state)
+                    .items((0..50).map(|ix| CommandItem::new().label(format!("Item {ix}"))))
+            }),
+        });
+
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+
+        let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+        // Hover selection does not scroll, and the host re-render it notifies
+        // reinstalls the model with the selection preserved. That reinstall
+        // must not scroll either, or the hover still moves the list one frame
+        // later.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.select(10, window, cx));
+        });
+        cx.update(|window, cx| _ = window.draw(cx));
+
+        assert_eq!(
+            state.read_with(cx, |state, _| state.scroll_handle.base_handle().offset().y),
+            px(0.),
+            "reinstalling the model must keep the scroll position",
+        );
+    }
+
+    struct ItemRowDirectionHarness {
+        state: Entity<CommandState>,
+    }
+
+    impl Render for ItemRowDirectionHarness {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(320.)).child(
+                Command::new(&self.state).item(
+                    CommandItem::new()
+                        .label("Item")
+                        .action(Box::new(OpenTestItem)),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_right_to_left_command_puts_its_shortcut_on_the_left(cx: &mut TestAppContext) {
+        use gpui::Keystroke;
+        use gpui_base::LayoutDirection;
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.bind_keys([KeyBinding::new("ctrl-o", OpenTestItem, None)]);
+        });
+        let (harness, cx) = cx.add_window_view(|window, cx| ItemRowDirectionHarness {
+            state: cx.new(|cx| CommandState::new(window, cx)),
+        });
+        let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+        cx.update(|window, cx| state.update(cx, |state, cx| state.focus(window, cx)));
+        cx.update(|window, cx| _ = window.draw(cx));
+
+        let selector = cx.update(|_, cx| {
+            let os = cx.platform_info().os;
+            let stroke = Keystroke::parse("ctrl-o").expect("valid keystroke");
+            Box::leak(format!("kbd:{}", stroke.unparse(os)).into_boxed_str()) as &'static str
+        });
+
+        let ltr = cx
+            .debug_bounds(selector)
+            .expect("the shortcut hint should paint");
+        assert!(
+            ltr.center().x > px(160.),
+            "LTR keeps the hint on the right: {ltr:?}"
+        );
+
+        cx.update(|_, cx| LayoutDirection::Rtl.set_global(cx));
+        cx.update(|window, cx| _ = window.draw(cx));
+        let rtl = cx
+            .debug_bounds(selector)
+            .expect("the shortcut hint should paint");
+        assert!(
+            rtl.center().x < px(160.),
+            "RTL moves the hint to the left: {rtl:?}"
+        );
+    }
+
+    struct LazyMeasureHarness {
+        state: Entity<CommandState>,
+        width: Pixels,
+        off_screen_calls: Rc<Cell<usize>>,
+        include_action_on_first: bool,
+    }
+
+    impl Render for LazyMeasureHarness {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let off_screen_calls = self.off_screen_calls.clone();
+            let mut command = Command::new(&self.state).max_h(px(200.));
+            for ix in 0..100 {
+                let mut item = CommandItem::new().label(format!("Command item {ix}"));
+                if ix == 0 && self.include_action_on_first {
+                    item = item.action(Box::new(OpenTestItem));
+                }
+                if ix == 99 {
+                    let calls = off_screen_calls.clone();
+                    item = item.child(move |_, _| {
+                        calls.set(calls.get() + 1);
+                        div().h(px(72.)).child("Tall off-screen item")
+                    });
+                }
+                command = command.item(item);
+            }
+            div().size_full().child(div().w(self.width).child(command))
+        }
+    }
+
+    #[gpui::test]
+    fn off_screen_custom_rows_are_not_measured_until_scrolled_into_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let off_screen_calls = Rc::new(Cell::new(0));
+        let (harness, cx) = cx.add_window_view({
+            let off_screen_calls = off_screen_calls.clone();
+            move |window, cx| LazyMeasureHarness {
+                state: cx.new(|cx| CommandState::new(window, cx)),
+                width: px(360.),
+                off_screen_calls,
+                include_action_on_first: false,
+            }
+        });
+        let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+        // Open (2 frames), search query, width resize, and parent re-render
+        // must never build or lay out the off-screen custom row.
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+        assert_eq!(off_screen_calls.get(), 0);
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_query("Command", window, cx));
+            _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+        assert_eq!(off_screen_calls.get(), 0);
+
+        cx.update(|window, cx| {
+            harness.update(cx, |harness, cx| {
+                harness.width = px(280.);
+                cx.notify();
+            });
+            _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+        assert_eq!(off_screen_calls.get(), 0);
+
+        // Bringing row 99 into view lazily measures its custom height.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_selected_index(Some(IndexPath::new(99).section(0)), window, cx);
+            });
+            _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+
+        assert!(off_screen_calls.get() > 0);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.row_sizes[99].height),
+            px(84.),
+        );
+    }
+
+    #[gpui::test]
+    fn keybinding_change_remeasures_visible_row_without_measuring_off_screen_rows(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let off_screen_calls = Rc::new(Cell::new(0));
+        let (harness, cx) = cx.add_window_view({
+            let off_screen_calls = off_screen_calls.clone();
+            move |window, cx| LazyMeasureHarness {
+                state: cx.new(|cx| CommandState::new(window, cx)),
+                width: px(360.),
+                off_screen_calls,
+                include_action_on_first: true,
+            }
+        });
+        let state = cx.update(|_, cx| harness.read(cx).state.clone());
+
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+
+        assert_eq!(
+            state.read_with(cx, |state, _| state
+                .measured_rows
+                .get(&0)
+                .and_then(|binding| binding.as_ref())
+                .cloned()),
+            None,
+        );
+        assert_eq!(off_screen_calls.get(), 0);
+
+        cx.update(|window, cx| {
+            cx.bind_keys([KeyBinding::new("ctrl-o", OpenTestItem, None)]);
+            state.update(cx, |_, cx| cx.notify());
+            _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| _ = window.draw(cx));
+
+        assert!(
+            state.read_with(cx, |state, _| state
+                .measured_rows
+                .get(&0)
+                .and_then(|binding| binding.as_ref())
+                .is_some()),
+            "the visible row should record the newly bound keystroke",
+        );
+        assert_eq!(
+            off_screen_calls.get(),
+            0,
+            "a keybinding change on row 0 must not measure off-screen rows",
         );
     }
 }

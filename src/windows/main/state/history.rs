@@ -318,7 +318,7 @@ impl MainWindow {
 
     pub(crate) fn handle_list_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -340,7 +340,7 @@ impl MainWindow {
 
     pub(crate) fn handle_emoji_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -360,7 +360,7 @@ impl MainWindow {
 
     pub(crate) fn handle_symbol_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -380,7 +380,7 @@ impl MainWindow {
 
     pub(crate) fn handle_gallery_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

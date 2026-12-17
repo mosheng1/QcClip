@@ -3,7 +3,7 @@ use gpui_component::tooltip::ManagedTooltipExt as _;
 
 use super::super::{SettingsPage, notify_settings_error};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ColorExt as _, Context, Entity, div, img, px};
+use gpui::{AnyElement, App, Context, Entity, div, img, px};
 
 use super::super::{
     SettingsWindowView,

@@ -12,7 +12,7 @@
 //! [`From<gpui::Menu>`]).
 //!
 //! ```ignore
-//! use gpui_component::native_menu::NativeMenu;
+//! use gpui_kit::component::native_menu::NativeMenu;
 //!
 //! NativeMenu::new()
 //!     .menu("Copy", Box::new(Copy))
@@ -25,6 +25,8 @@
 #[cfg(target_os = "windows")]
 use crate::ActiveTheme as _;
 use crate::Icon;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use crate::icon::IconSource;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use gpui::AssetSource;
@@ -106,6 +108,7 @@ impl NativeMenu {
     ///
     /// Native platform menus load absolute paths ([`Path::is_absolute`]) from the filesystem,
     /// and every other path through the application [`gpui::AssetSource`].
+    /// Icons created with [`Icon::data`] use their SVG bytes directly, without an asset lookup.
     /// [`crate::IconName`] resolves as an asset and works across all backends.
     /// - **macOS**: loaded into an `NSImage` as a template image, so it tints with the item
     /// text and assigned to the item ([`NSMenuItem::image`]).
@@ -190,6 +193,19 @@ impl NativeMenu {
         self.items.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn labels(&self) -> Vec<Option<SharedString>> {
+        self.items
+            .iter()
+            .map(|item| match item {
+                NativeMenuItem::Separator => None,
+                NativeMenuItem::Item { label, .. } | NativeMenuItem::Submenu { label, .. } => {
+                    Some(label.clone())
+                }
+            })
+            .collect()
+    }
+
     /// Pop up the menu at `position` (window coordinates, in logical pixels).
     ///
     /// The menu is shown without blocking the caller: the OS tracking loop runs
@@ -222,9 +238,18 @@ impl NativeMenu {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn resolve_icon_image(
-    path: &SharedString,
+    icon: &Icon,
     asset_source: &dyn AssetSource,
 ) -> Option<Arc<Image>> {
+    let path = match icon.source_ref() {
+        IconSource::Path(path) => path,
+        IconSource::Data(bytes) => {
+            return Some(Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                bytes.to_vec(),
+            )));
+        }
+    };
     if path.is_empty() {
         return None;
     }
@@ -299,10 +324,17 @@ fn image_format_from_bytes(bytes: &[u8]) -> Option<ImageFormat> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn is_svg_bytes(bytes: &[u8]) -> bool {
-    let text = match std::str::from_utf8(&bytes[..bytes.len().min(256)]) {
-        Ok(text) => text.trim_start(),
+    let head = &bytes[..bytes.len().min(256)];
+    let text = match std::str::from_utf8(head) {
+        Ok(text) => text,
+        // The 256-byte cut can land inside a multi-byte character; keep the
+        // complete characters before it.
+        Err(err) if err.error_len().is_none() => {
+            std::str::from_utf8(&head[..err.valid_up_to()]).unwrap_or_default()
+        }
         Err(_) => return false,
-    };
+    }
+    .trim_start();
     text.starts_with("<svg") || text.starts_with("<?xml")
 }
 
@@ -372,7 +404,7 @@ mod tests {
         assert_eq!(label, "Github");
         assert!(!disabled);
         assert!(!checked);
-        assert_eq!(icon.path_ref().as_ref(), "icons/github.svg");
+        assert!(matches!(icon.source_ref(), IconSource::Path(path) if path == "icons/github.svg"));
     }
 
     #[test]
@@ -399,7 +431,7 @@ mod tests {
         assert_eq!(label, "Inbox");
         assert!(disabled);
         assert!(!checked);
-        assert!(icon.path_ref().ends_with("inbox.svg"));
+        assert!(matches!(icon.source_ref(), IconSource::Path(path) if path.ends_with("inbox.svg")));
     }
 
     /// Icon resolution is only compiled for the platforms with an OS-native menu.
@@ -452,7 +484,7 @@ mod tests {
         #[test]
         fn test_native_menu_icon_asset_resolves_to_bytes() {
             let icon = Icon::new(IconName::Github);
-            let image = resolve_icon_image(icon.path_ref(), &gpui_component_assets::Assets)
+            let image = resolve_icon_image(&icon, &gpui_kit_assets::Assets)
                 .expect("icon asset should resolve");
 
             assert_eq!(image.format, ImageFormat::Svg);
@@ -464,11 +496,12 @@ mod tests {
             let path: SharedString = "native-menu-relative-shadow-test.svg".into();
             let _file = TestIconFile::create(path.as_ref(), FILE_SVG);
 
-            let image = resolve_icon_image(&path, &TestAssetSource(Some(ASSET_SVG)))
+            let icon = Icon::default().path(path);
+            let image = resolve_icon_image(&icon, &TestAssetSource(Some(ASSET_SVG)))
                 .expect("relative icon should resolve from the asset source");
             assert_eq!(image.bytes, ASSET_SVG);
 
-            assert!(resolve_icon_image(&path, &TestAssetSource(None)).is_none());
+            assert!(resolve_icon_image(&icon, &TestAssetSource(None)).is_none());
         }
 
         #[test]
@@ -479,9 +512,36 @@ mod tests {
             let _file = TestIconFile::create(&path, FILE_SVG);
             let path: SharedString = path.to_string_lossy().into_owned().into();
 
-            let image = resolve_icon_image(&path, &TestAssetSource(Some(ASSET_SVG)))
-                .expect("absolute icon should resolve from the filesystem");
+            let image = resolve_icon_image(
+                &Icon::default().path(path),
+                &TestAssetSource(Some(ASSET_SVG)),
+            )
+            .expect("absolute icon should resolve from the filesystem");
             assert_eq!(image.bytes, FILE_SVG);
+        }
+
+        #[test]
+        fn test_svg_bytes_detected_when_256_byte_cut_splits_a_character() {
+            // 255 ASCII bytes, then a 3-byte character across the 256-byte cut.
+            let mut svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><title>"#.to_vec();
+            svg.resize(255, b'a');
+            svg.extend_from_slice("가</title></svg>".as_bytes());
+
+            assert_eq!(image_format_from_bytes(&svg), Some(ImageFormat::Svg));
+        }
+
+        #[test]
+        fn test_native_menu_icon_data_replaces_path_and_survives_clone() {
+            let icon = Icon::default().path("icons/previous.png").data(FILE_SVG);
+            let image = resolve_icon_image(&icon, &TestAssetSource(None))
+                .expect("SVG data should resolve without an asset source");
+            assert_eq!(image.format, ImageFormat::Svg);
+            assert_eq!(image.bytes, FILE_SVG);
+
+            let icon = icon.path("icons/replacement.svg");
+            let image = resolve_icon_image(&icon, &TestAssetSource(Some(ASSET_SVG)))
+                .expect("a later path should replace the data source");
+            assert_eq!(image.bytes, ASSET_SVG);
         }
     }
 }

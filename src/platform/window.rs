@@ -404,7 +404,7 @@ where
     #[cfg(target_os = "windows")]
     let options = borderless_popup_options(initial_bounds, display_id, false, false);
 
-    cx.open_window(options, move |window, cx| {
+    cx.open_window_sync(options, move |window, cx| {
         configure_borderless_popup(window, false);
         if let Err(error) = set_window_shadow_visible(window, false) {
             tracing::error!("关闭便捷粘贴窗口阴影失败：{error}");
@@ -429,7 +429,7 @@ fn open_borderless_popup_with_options<V>(
 where
     V: 'static + Render,
 {
-    cx.open_window(
+    cx.open_window_sync(
         borderless_popup_options(
             initial_bounds,
             display_id,
@@ -467,7 +467,7 @@ where
     V: 'static + Render,
 {
     let window = cx
-        .open_window(
+        .open_window_sync(
             borderless_normal_window_options(initial_bounds, display_id),
             move |window, cx| {
                 configure_frameless_window(window, false);
@@ -3003,12 +3003,14 @@ mod native_resize_tests {
         use windows::Win32::UI::WindowsAndMessaging::{
             GW_HWNDPREV, GW_OWNER, GetWindow, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SWP_NOMOVE,
             SWP_NOSIZE, SWP_SHOWWINDOW, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST,
         };
         let create = || {
             // SAFETY: 当前线程在屏幕外创建测试窗口，不激活窗口或显示任务栏按钮。
             TestWindow(unsafe {
                 CreateWindowExW(
-                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    // 与 GPUI 的置顶弹窗一致，验证同一置顶层内的双向切换。
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                     windows::core::w!("STATIC"),
                     windows::core::w!("标签面板层级测试"),
                     WS_POPUP,

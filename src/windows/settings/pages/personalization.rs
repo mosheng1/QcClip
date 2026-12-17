@@ -23,15 +23,14 @@ use crate::{
     ui::{SingleSelectOption, single_select},
     windows::menu::{DropdownItem, DropdownItemId},
 };
-use gpui::DurationWithEasing as _;
 use gpui::{App, Entity, FontWeight, Hsla, SharedString, Window, div, px, relative};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, ThemeMode, WindowExt as _, h_flex, v_flex};
-use gpui_component::{Colorize as _, ThemeColor, tooltip::Tooltip};
-use std::{rc::Rc, time::Duration};
+use gpui_component::{ThemeColor, tooltip::Tooltip};
+use std::rc::Rc;
 
 impl SettingsWindowView {
     pub(in crate::windows::settings) fn render_appearance(
@@ -1075,7 +1074,6 @@ fn theme_swatches(
         .find(|option| option.value.as_ref() == current)
         .map(|option| option.label.clone());
     let mode_key = if mode.is_dark() { "dark" } else { "light" };
-    let hover_motion = Duration::from_millis(140).with_easing(gpui::ease_in_out);
 
     h_flex()
         .max_w_full()
@@ -1129,7 +1127,15 @@ fn theme_swatches(
                         })
                         .when(!disabled, |this| this.cursor_pointer())
                         .when(hover_animation && !disabled, |this| {
-                            this.transitions(|transitions| transitions.p(hover_motion.clone()))
+                            this.animate_layout(|style, window, cx| {
+                                let target = if style.padding.top == px(1.).into() {
+                                    1.
+                                } else {
+                                    3.
+                                };
+                                let padding = crate::ui::hover_transition(target, 140, window, cx);
+                                style.padding = gpui::Edges::all(px(padding).into());
+                            })
                         })
                         .when(!selected && !disabled, |this| {
                             this.hover(|style| style.p(px(1.0)))

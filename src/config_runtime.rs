@@ -855,6 +855,13 @@ pub(crate) fn set_appearance_config(
 }
 
 fn apply_appearance_change(previous: &AppearanceConfig, current: &AppearanceConfig, cx: &mut App) {
+    #[cfg(windows)]
+    if previous.background_image_blur != current.background_image_blur
+        && !appearance_requires_theme_refresh(previous, current)
+    {
+        cx.refresh_windows();
+        return;
+    }
     if appearance_requires_global_refresh(previous, current) {
         if background_image_needs_refresh(previous, current) {
             crate::window_material::refresh_background_image(cx);
@@ -875,6 +882,14 @@ fn appearance_requires_global_refresh(
     previous: &AppearanceConfig,
     current: &AppearanceConfig,
 ) -> bool {
+    previous.background_image_blur != current.background_image_blur
+        || appearance_requires_theme_refresh(previous, current)
+}
+
+fn appearance_requires_theme_refresh(
+    previous: &AppearanceConfig,
+    current: &AppearanceConfig,
+) -> bool {
     previous.ui_scale_percent != current.ui_scale_percent
         || previous.app_font_family != current.app_font_family
         || previous.mode != current.mode
@@ -883,12 +898,12 @@ fn appearance_requires_global_refresh(
         || previous.window_material != current.window_material
         || previous.window_material_opacity != current.window_material_opacity
         || previous.background_image_path != current.background_image_path
-        || previous.background_image_blur != current.background_image_blur
         || previous.window_material_brightness != current.window_material_brightness
 }
 
 fn background_image_needs_refresh(current: &AppearanceConfig, next: &AppearanceConfig) -> bool {
     current.background_image_path != next.background_image_path
+        || (!cfg!(windows) && current.background_image_blur != next.background_image_blur)
         || (current.window_material != WindowMaterial::CustomImage
             && next.window_material == WindowMaterial::CustomImage)
 }
@@ -1300,6 +1315,17 @@ mod tests {
         next.app_font_family = Some("Microsoft YaHei".to_owned());
         assert!(appearance_requires_global_refresh(&current, &next));
         assert!(appearance_requires_global_refresh(&next, &current));
+        assert!(!background_image_needs_refresh(&current, &next));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn changing_gpu_blur_keeps_the_loaded_background() {
+        let mut current = AppConfig::default().appearance;
+        current.window_material = WindowMaterial::CustomImage;
+        let mut next = current.clone();
+        next.background_image_blur += 1.0;
+        assert!(appearance_requires_global_refresh(&current, &next));
         assert!(!background_image_needs_refresh(&current, &next));
     }
 

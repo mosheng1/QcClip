@@ -107,8 +107,9 @@ pub(crate) fn dialog_header(title: impl Into<SharedString>, theme: ThemeColor) -
         .border_b(px(0.5))
         .border_color(theme.title_bar_border)
         .window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, |_, window: &mut Window, _| {
-            window.start_window_move()
+        // Windows 已通过标题栏命中测试进入原生移动循环，不能重复发起移动。
+        .when(!cfg!(target_os = "windows"), |this| {
+            this.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
         })
         .child(
             div()
@@ -132,7 +133,7 @@ pub(crate) fn dialog_footer(actions: Vec<AnyElement>, theme: ThemeColor) -> impl
             div()
                 .h(px(1.0))
                 .w_full()
-                .bg(gpui::ColorExt::opacity(&theme.border, 0.72)),
+                .bg(gpui::Hsla::opacity(&theme.border, 0.72)),
         )
         .child(div().flex().justify_end().gap(px(6.0)).children(actions))
 }

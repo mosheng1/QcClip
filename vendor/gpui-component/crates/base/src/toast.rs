@@ -1,3 +1,4 @@
+use crate::TestSupportExt as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Duration};
@@ -12,7 +13,7 @@ use gpui::{
 };
 
 use crate::{
-    StyledExt as _,
+    ElementExt as _, StyledExt as _,
     motion::{Spring, spring},
 };
 
@@ -280,7 +281,7 @@ impl<I: Clone + Eq, T> ToastManager<I, T> {
 #[derive(IntoElement)]
 pub struct ToastStack {
     id: ElementId,
-    base: Stateful<Div>,
+    base: crate::ObservedElement<Stateful<Div>>,
     style: StyleRefinement,
     state: ToastStackState,
     motion: ToastMotion,
@@ -294,7 +295,7 @@ impl ToastStack {
     pub fn new(id: impl Into<ElementId>, state: ToastStackState) -> Self {
         let id = id.into();
         Self {
-            base: div().id(id.clone()),
+            base: div().id(id.clone()).test_support(),
             id,
             style: StyleRefinement::default(),
             state,
@@ -338,10 +339,11 @@ impl Styled for ToastStack {
 
 impl ParentElement for ToastStack {
     fn extend(&mut self, children: impl IntoIterator<Item = AnyElement>) {
+        let first = self.children.len();
         self.children
             .extend(children.into_iter().enumerate().map(|(index, child)| {
                 (
-                    ElementId::NamedInteger("toast-stack-child".into(), index as u64),
+                    ElementId::NamedInteger("toast-stack-child".into(), (first + index) as u64),
                     child,
                 )
             }));
@@ -351,6 +353,11 @@ impl ParentElement for ToastStack {
 impl InteractiveElement for ToastStack {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.base.interactivity()
+    }
+
+    fn track_focus(mut self, handle: &gpui::FocusHandle) -> Self {
+        self.base = self.base.track_focus(handle);
+        self
     }
 }
 
@@ -516,29 +523,27 @@ impl RenderOnce for ToastStack {
                     window,
                     cx,
                 );
-                crate::ElementExt::on_prepaint(
-                    div()
-                        .id(item_id.clone())
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .top(offset)
-                        .left(inset)
-                        .right(inset)
-                        .opacity(opacity)
-                        .when(!expanded && rank >= collapsed_visible, |this| {
-                            this.invisible()
-                        }),
-                    move |bounds, _, cx| {
+                div()
+                    .id(item_id)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .top(offset)
+                    .left(inset)
+                    .right(inset)
+                    .opacity(opacity)
+                    .when(!expanded && rank >= collapsed_visible, |this| {
+                        this.invisible()
+                    })
+                    .on_prepaint(move |bounds, _, cx| {
                         let mut heights = measured.borrow_mut();
                         if heights.get(&measured_id).copied() != Some(bounds.size.height) {
                             heights.insert(measured_id.clone(), bounds.size.height);
                             cx.refresh_windows();
                         }
-                    },
-                )
-                .child(child)
+                    })
+                    .child(child)
             });
 
         let hovered_state = self.state.hovered.clone();
@@ -560,7 +565,6 @@ impl RenderOnce for ToastStack {
                             }
                             bounds.size.height = collapsed_height;
                         }
-                        let hovered_state = hovered_state.clone();
                         window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
                             let hovered = bounds.contains(&event.position);
                             if hovered_state.replace(hovered) != hovered {
@@ -592,7 +596,7 @@ pub enum ToastTransitionStatus {
 /// An unstyled semantic toast root. Applications own all presentation and motion.
 #[derive(IntoElement)]
 pub struct Toast {
-    base: Stateful<Div>,
+    base: crate::ObservedElement<Stateful<Div>>,
     style: StyleRefinement,
     transition_status: ToastTransitionStatus,
     children: Vec<AnyElement>,
@@ -602,7 +606,7 @@ impl Toast {
     /// Create an unstyled semantic toast in the starting transition phase.
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
-            base: div().id(id),
+            base: div().id(id).test_support(),
             style: StyleRefinement::default(),
             transition_status: ToastTransitionStatus::Starting,
             children: Vec::new(),
@@ -636,6 +640,11 @@ impl ParentElement for Toast {
 impl InteractiveElement for Toast {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.base.interactivity()
+    }
+
+    fn track_focus(mut self, handle: &gpui::FocusHandle) -> Self {
+        self.base = self.base.track_focus(handle);
+        self
     }
 }
 
@@ -998,6 +1007,26 @@ mod tests {
         assert_eq!(
             cx.debug_bounds("bottom-first-toast").unwrap().origin.y,
             initial_y - px(14.)
+        );
+    }
+
+    #[test]
+    fn separately_extended_stack_children_keep_distinct_ids() {
+        let stack = ToastStack::new("stack", ToastStackState::default())
+            .children([div().h(px(10.)), div().h(px(20.))])
+            .child(div().h(px(30.)))
+            .children([div().h(px(40.))]);
+        let ids = stack
+            .children
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 4);
+        let distinct = ids.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            distinct.len(),
+            ids.len(),
+            "children added by separate extend calls must not share one id: {ids:?}"
         );
     }
 }

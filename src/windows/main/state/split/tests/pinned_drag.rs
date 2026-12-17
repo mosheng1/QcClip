@@ -248,6 +248,9 @@ fn pinned_drag_outside_matches_inside_on_each_source_frame(cx: &mut gpui::TestAp
             } else {
                 visual.simulate_mouse_move(point(start.x, y), Some(Left), Modifiers::default());
             }
+            // 官方 GPUI 动画读取测试调度器的时钟，模拟帧本身不会推进时间。
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
             cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
                 .unwrap();
             cx.update_window(window, |_, window, cx| {

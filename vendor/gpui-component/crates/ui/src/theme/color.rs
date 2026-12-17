@@ -3,7 +3,6 @@ use std::{collections::HashMap, fmt::Display};
 use gpui::{
     Background, Hsla, LinearColorStop, SharedString, hsla, linear_color_stop, linear_gradient,
 };
-use palette::IntoColor as _;
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use anyhow::{Error, Result, anyhow};
@@ -89,9 +88,9 @@ mod oklab {
     #[allow(non_snake_case)]
     pub fn rgb_to_oklab(rgb: Rgba) -> (f32, f32, f32) {
         // sRGB to linear RGB
-        let lr = to_linear(rgb.color.red);
-        let lg = to_linear(rgb.color.green);
-        let lb = to_linear(rgb.color.blue);
+        let lr = to_linear(rgb.r);
+        let lg = to_linear(rgb.g);
+        let lb = to_linear(rgb.b);
 
         // Linear RGB to LMS
         let l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
@@ -128,77 +127,81 @@ mod oklab {
         let lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
 
         // Linear RGB to sRGB
-        Rgba::new(
-            from_linear(lr).clamp(0.0, 1.0),
-            from_linear(lg).clamp(0.0, 1.0),
-            from_linear(lb).clamp(0.0, 1.0),
-            1.0,
-        )
+        Rgba {
+            r: from_linear(lr).clamp(0.0, 1.0),
+            g: from_linear(lg).clamp(0.0, 1.0),
+            b: from_linear(lb).clamp(0.0, 1.0),
+            a: 1.0,
+        }
     }
+}
+
+/// Builds a color from OkLCH, the cylindrical form of the perceptually uniform
+/// Oklab color space.
+///
+/// Unlike HSL, rotating `hue` while holding `lightness` and `chroma` keeps the
+/// perceived brightness and vividness of every hue equal, so a generated color
+/// ring reads as one family instead of a raw rainbow.
+///
+/// `lightness` is `0.0 .. 1.0`, `chroma` is an absolute Oklab distance
+/// (roughly `0.0 .. 0.37`), and `hue` is in degrees. A request outside the sRGB
+/// gamut is clipped per channel, which costs a little chroma but not the hue.
+pub fn oklch(lightness: f32, chroma: f32, hue: f32) -> Hsla {
+    let hue = hue.to_radians();
+    let rgb = oklab::oklab_to_rgb(lightness, chroma * hue.cos(), chroma * hue.sin());
+    rgb.into()
 }
 
 impl Colorize for Hsla {
     fn opacity(&self, factor: f32) -> Self {
-        hsla(
-            hue(*self),
-            self.color.saturation,
-            self.color.lightness,
-            self.alpha * factor.clamp(0., 1.),
-        )
+        Self {
+            a: self.a * factor.clamp(0.0, 1.0),
+            ..*self
+        }
     }
 
     fn divide(&self, divisor: f32) -> Self {
-        hsla(
-            hue(*self),
-            self.color.saturation,
-            self.color.lightness,
-            divisor,
-        )
+        Self {
+            a: divisor,
+            ..*self
+        }
     }
 
     fn invert(&self) -> Self {
-        hsla(
-            1. - hue(*self),
-            1. - self.color.saturation,
-            1. - self.color.lightness,
-            self.alpha,
-        )
+        Self {
+            h: 1.0 - self.h,
+            s: 1.0 - self.s,
+            l: 1.0 - self.l,
+            a: self.a,
+        }
     }
 
     fn invert_l(&self) -> Self {
-        hsla(
-            hue(*self),
-            self.color.saturation,
-            1. - self.color.lightness,
-            self.alpha,
-        )
+        Self {
+            l: 1.0 - self.l,
+            ..*self
+        }
     }
 
     fn lighten(&self, factor: f32) -> Self {
-        hsla(
-            hue(*self),
-            self.color.saturation,
-            self.color.lightness * (1. + factor.clamp(0., 1.)),
-            self.alpha,
-        )
+        let l = self.l * (1.0 + factor.clamp(0.0, 1.0));
+
+        Hsla { l, ..*self }
     }
 
     fn darken(&self, factor: f32) -> Self {
-        hsla(
-            hue(*self),
-            self.color.saturation,
-            self.color.lightness * (1. - factor.clamp(0., 1.)),
-            self.alpha,
-        )
+        let l = self.l * (1.0 - factor.clamp(0.0, 1.0));
+
+        Self { l, ..*self }
     }
 
     fn apply(&self, new_color: Self) -> Self {
-        hsla(
-            hue(new_color),
-            new_color.color.saturation,
-            self.color.lightness,
-            self.alpha,
-        )
+        Hsla {
+            h: new_color.h,
+            s: new_color.s,
+            l: self.l,
+            a: self.a,
+        }
     }
 
     /// Reference:
@@ -213,12 +216,12 @@ impl Colorize for Hsla {
             (a + diff * t).rem_euclid(360.0)
         }
 
-        hsla(
-            lerp_hue(hue(*self) * 360., hue(other) * 360., factor) / 360.,
-            self.color.saturation * factor + other.color.saturation * inv,
-            self.color.lightness * factor + other.color.lightness * inv,
-            self.alpha * factor + other.alpha * inv,
-        )
+        Hsla {
+            h: lerp_hue(self.h * 360., other.h * 360., factor) / 360.,
+            s: self.s * inv + other.s * factor,
+            l: self.l * inv + other.l * factor,
+            a: self.a * inv + other.a * factor,
+        }
     }
 
     #[allow(non_snake_case)]
@@ -227,16 +230,21 @@ impl Colorize for Hsla {
         let inv = 1.0 - factor;
 
         // Interpolate alpha first
-        let result_alpha = self.alpha * factor + other.alpha * inv;
+        let result_alpha = self.a * factor + other.a * inv;
 
         // Handle the case where result alpha is zero
         if result_alpha == 0.0 {
-            return hsla(0., 0., 0., 0.);
+            return Self {
+                h: 0.0,
+                s: 0.0,
+                l: 0.0,
+                a: 0.0,
+            };
         }
 
         // Convert both colors to RGB
-        let rgb1: gpui::Rgba = (*self).into_color();
-        let rgb2: gpui::Rgba = other.into_color();
+        let rgb1 = self.to_rgb();
+        let rgb2 = other.to_rgb();
 
         // Convert to Oklab color space
         let (l1, a1, b1) = oklab::rgb_to_oklab(rgb1);
@@ -244,8 +252,8 @@ impl Colorize for Hsla {
 
         // Premultiply alpha in Oklab space (using alpha-premultiplied interpolation)
         // This matches CSS color-mix behavior
-        let alpha1 = self.alpha;
-        let alpha2 = other.alpha;
+        let alpha1 = self.a;
+        let alpha2 = other.a;
 
         // Premultiply
         let l1_pm = l1 * alpha1;
@@ -268,38 +276,39 @@ impl Colorize for Hsla {
 
         // Convert back to RGB
         let mut rgb = oklab::oklab_to_rgb(L, a, b);
-        rgb.alpha = result_alpha;
+        rgb.a = result_alpha;
 
         // Convert RGB to HSLA
-        let color: Hsla = rgb.into_color();
-        color
+        rgb.into()
     }
 
     fn to_hex(&self) -> String {
-        let rgb: gpui::Rgba = (*self).into_color();
+        let rgb = self.to_rgb();
 
-        if rgb.alpha < 1. {
+        if rgb.a < 1. {
             return format!(
                 "#{:02X}{:02X}{:02X}{:02X}",
-                (rgb.color.red * 255.).round() as u32,
-                (rgb.color.green * 255.).round() as u32,
-                (rgb.color.blue * 255.).round() as u32,
-                (self.alpha * 255.).round() as u32
+                (rgb.r.clamp(0., 1.) * 255.).round() as u8,
+                (rgb.g.clamp(0., 1.) * 255.).round() as u8,
+                (rgb.b.clamp(0., 1.) * 255.).round() as u8,
+                (self.a.clamp(0., 1.) * 255.).round() as u8
             );
         }
 
         format!(
             "#{:02X}{:02X}{:02X}",
-            (rgb.color.red * 255.).round() as u32,
-            (rgb.color.green * 255.).round() as u32,
-            (rgb.color.blue * 255.).round() as u32
+            (rgb.r.clamp(0., 1.) * 255.).round() as u8,
+            (rgb.g.clamp(0., 1.) * 255.).round() as u8,
+            (rgb.b.clamp(0., 1.) * 255.).round() as u8
         )
     }
 
     fn parse_hex(hex: &str) -> Result<Self> {
         let hex = hex.trim_start_matches('#');
         let len = hex.len();
-        if len != 6 && len != 8 {
+        // Check the digits before slicing: a non-ASCII character would make
+        // the byte slices below panic, and `from_str_radix` accepts a sign.
+        if (len != 6 && len != 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(anyhow::anyhow!("invalid hex color"));
         }
 
@@ -312,42 +321,28 @@ impl Colorize for Hsla {
             1.
         };
 
-        let v = gpui::Rgba::new(r, g, b, a);
-        let color: Hsla = v.into_color();
+        let v = gpui::Rgba { r, g, b, a };
+        let color: Hsla = v.into();
         Ok(color)
     }
 
     fn hue(&self, hue: f32) -> Self {
-        hsla(
-            hue.clamp(0., 1.),
-            self.color.saturation,
-            self.color.lightness,
-            self.alpha,
-        )
+        let mut color = *self;
+        color.h = hue.clamp(0., 1.);
+        color
     }
 
     fn saturation(&self, saturation: f32) -> Self {
-        hsla(
-            hue(*self),
-            saturation.clamp(0., 1.),
-            self.color.lightness,
-            self.alpha,
-        )
+        let mut color = *self;
+        color.s = saturation.clamp(0., 1.);
+        color
     }
 
     fn lightness(&self, lightness: f32) -> Self {
-        hsla(
-            hue(*self),
-            self.color.saturation,
-            lightness.clamp(0., 1.),
-            self.alpha,
-        )
+        let mut color = *self;
+        color.l = lightness.clamp(0., 1.);
+        color
     }
-}
-
-#[inline]
-fn hue(color: Hsla) -> f32 {
-    color.color.hue.into_degrees().rem_euclid(360.) / 360.
 }
 
 pub(crate) static DEFAULT_COLORS: once_cell::sync::Lazy<ShadcnColors> =
@@ -516,7 +511,7 @@ impl ColorName {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub(crate) struct ShadcnColors {
     pub(crate) black: ShadcnColor,
     pub(crate) white: ShadcnColor,
@@ -566,7 +561,7 @@ pub(crate) struct ShadcnColors {
     pub(crate) rose: ColorScales,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
 pub(crate) struct ShadcnColor {
     #[serde(default)]
     pub(crate) scale: usize,
@@ -579,7 +574,7 @@ fn from_hsl_channel<'de, D>(deserializer: D) -> Result<Hsla, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let s: String = Deserialize::deserialize(deserializer).unwrap();
+    let s: String = Deserialize::deserialize(deserializer)?;
 
     let mut parts = s.split_whitespace();
     if parts.clone().count() != 3 {
@@ -588,19 +583,23 @@ where
         ));
     }
 
-    fn parse_number(s: &str) -> f32 {
+    fn parse_number(s: &str) -> Option<f32> {
         s.trim_end_matches('%')
-            .parse()
-            .expect("failed to parse number")
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
     }
 
-    let (h, s, l) = (
+    match (
         parse_number(parts.next().unwrap()),
         parse_number(parts.next().unwrap()),
         parse_number(parts.next().unwrap()),
-    );
-
-    Ok(hsl(h, s, l))
+    ) {
+        (Some(h), Some(s), Some(l)) => Ok(hsl(h, s, l)),
+        _ => Err(D::Error::custom(
+            "expected numeric hslChannel values, e.g: '210 40% 98%'",
+        )),
+    }
 }
 
 macro_rules! color_method {
@@ -699,7 +698,8 @@ color_methods!(rose);
 ///
 pub fn try_parse_color(color: &str) -> Result<Hsla> {
     if color.starts_with("#") {
-        return Hsla::parse_hex(color);
+        let rgba = gpui::Rgba::try_from(color)?;
+        return Ok(rgba.into());
     }
 
     let mut name = String::new();
@@ -762,18 +762,6 @@ pub fn try_parse_color(color: &str) -> Result<Hsla> {
     Ok(hsla)
 }
 
-/// Deserialize theme colors from the string syntax accepted by
-/// [`try_parse_color`]. Palette's structural `Hsla` deserializer cannot read
-/// the hex and named colors used by GPUI theme files.
-pub(crate) fn deserialize_optional_hsla<'de, D>(deserializer: D) -> Result<Option<Hsla>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer)?.map_or(Ok(None), |value| {
-        try_parse_color(&value).map(Some).map_err(serde::de::Error::custom)
-    })
-}
-
 /// Try to parse a theme background value.
 ///
 /// Supports all values accepted by [`try_parse_color`] and CSS-style two-stop
@@ -794,16 +782,12 @@ pub fn try_parse_background(background: &str) -> Result<Background> {
 /// transparent `from` stop) can never push the rendered highlight past `max`.
 pub(crate) fn try_parse_background_clamped(background: &str, max: f32) -> Result<Background> {
     if let Ok(color) = try_parse_color(background) {
-        let mut color = color;
-        color.alpha = color.alpha.min(max);
-        return Ok(color.into());
+        return Ok(color.alpha(color.a.min(max)).into());
     }
 
     let gradient = parse_linear_gradient(background)?;
     let clamp = |stop: LinearColorStop| {
-        let mut color: Hsla = stop.color.into();
-        color.alpha = color.alpha.min(max);
-        linear_color_stop(color, stop.percentage)
+        linear_color_stop(stop.color.alpha(stop.color.a.min(max)), stop.percentage)
     };
     Ok(linear_gradient(
         gradient.angle,
@@ -817,7 +801,7 @@ pub(crate) fn try_parse_theme_color(color: &str) -> Result<Hsla> {
         return Ok(color);
     }
 
-    Ok(parse_linear_gradient(color)?.from.color.into())
+    Ok(parse_linear_gradient(color)?.from.color)
 }
 
 struct ParsedLinearGradient {
@@ -977,46 +961,76 @@ mod tests {
 
     #[test]
     fn test_to_hex_string() {
-        let color: Hsla = rgb(0xf8fafc).into_color();
+        let color: Hsla = rgb(0xf8fafc).into();
         assert_eq!(color.to_hex(), "#F8FAFC");
 
-        let color: Hsla = rgb(0xfef2f2).into_color();
+        let color: Hsla = rgb(0xfef2f2).into();
         assert_eq!(color.to_hex(), "#FEF2F2");
 
-        let color: Hsla = rgba(0x0413fcaa).into_color();
+        let color: Hsla = rgba(0x0413fcaa).into();
         assert_eq!(color.to_hex(), "#0413FCAA");
+    }
+
+    #[test]
+    fn test_to_hex_round_trip_without_truncation_drift() {
+        for hex in [
+            "#000000",
+            "#FFFFFF",
+            "#FEFEFE",
+            "#010101",
+            "#1A2B3C",
+            "#7F7F7F",
+            "#8040C080",
+            "#FF8040CC",
+            "#12345678",
+            "#F8FAFC",
+            "#FEF2F2",
+            "#0413FCAA",
+        ] {
+            let parsed = Hsla::parse_hex(hex).unwrap();
+            assert_eq!(parsed.to_hex(), hex, "round-trip drift for {hex}");
+        }
     }
 
     #[test]
     fn test_from_hex_string() {
         let color: Hsla = Hsla::parse_hex("#F8FAFC").unwrap();
-        assert_eq!(color, rgb(0xf8fafc).into_color());
+        assert_eq!(color, rgb(0xf8fafc).into());
 
         let color: Hsla = Hsla::parse_hex("#FEF2F2").unwrap();
-        assert_eq!(color, rgb(0xfef2f2).into_color());
+        assert_eq!(color, rgb(0xfef2f2).into());
 
         let color: Hsla = Hsla::parse_hex("#0413FCAA").unwrap();
-        assert_eq!(color, rgba(0x0413fcaa).into_color());
+        assert_eq!(color, rgba(0x0413fcaa).into());
+    }
+
+    #[test]
+    fn test_parse_hex_rejects_non_hex_digits() {
+        assert!(Hsla::parse_hex("#+f+f+f").is_err());
+        assert!(Hsla::parse_hex("#ff00+f").is_err());
+        // Six bytes, but the second character is two bytes wide.
+        assert!(Hsla::parse_hex("#a\u{e9}aaa").is_err());
+        assert!(Hsla::parse_hex("#a\u{e9}aaaaa").is_err());
     }
 
     #[test]
     fn test_lighten() {
         let color = super::hsl(240.0, 5.0, 30.0);
         let color = color.lighten(0.5);
-        assert_eq!(color.color.lightness, 0.45000002);
+        assert_eq!(color.l, 0.45000002);
         let color = color.lighten(0.5);
-        assert_eq!(color.color.lightness, 0.675);
+        assert_eq!(color.l, 0.675);
         let color = color.lighten(0.1);
-        assert_eq!(color.color.lightness, 0.7425);
+        assert_eq!(color.l, 0.7425);
     }
 
     #[test]
     fn test_darken() {
         let color = super::hsl(240.0, 5.0, 96.0);
         let color = color.darken(0.5);
-        assert_eq!(color.color.lightness, 0.48);
+        assert_eq!(color.l, 0.48);
         let color = color.darken(0.5);
-        assert_eq!(color.color.lightness, 0.24);
+        assert_eq!(color.l, 0.24);
     }
 
     #[test]
@@ -1032,32 +1046,49 @@ mod tests {
     }
 
     #[test]
+    fn test_mix_uses_the_same_weight_for_every_channel() {
+        let green = Hsla::parse_hex("#00FF00").unwrap();
+        let gray = Hsla::parse_hex("#808080").unwrap();
+
+        // The factor is the weight of `other` for the hue and the other
+        // channels alike, so 0 is `self` and 1 is `other` for all of them.
+        // Weighting only some channels the other way returns a color that is
+        // neither endpoint: green mixed with gray used to give gray at 0 and
+        // red at 1.
+        assert_eq!(green.mix(gray, 0.0).to_hex(), green.to_hex());
+        assert_eq!(green.mix(gray, 1.0).to_hex(), gray.to_hex());
+
+        let transparent_gray = Hsla { a: 0.0, ..gray };
+        assert_eq!(green.mix(transparent_gray, 0.0).a, green.a);
+        assert_eq!(green.mix(transparent_gray, 1.0).a, transparent_gray.a);
+    }
+
+    #[test]
     fn test_mix_oklab() {
         let red = Hsla::parse_hex("#FF0000").unwrap();
         let blue = Hsla::parse_hex("#0000FF").unwrap();
-        let transparent = gpui::hsla(0., 0., 0., 0.);
+        let transparent = gpui::Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: 0.0,
+        };
 
         // Test mixing red with transparent (similar to CSS color-mix example)
         // color-mix(in oklab, red 20%, transparent) should give red with 20% opacity
         let result = red.mix_oklab(transparent, 0.2);
-        assert!((result.alpha - 0.2).abs() < 0.01); // Alpha should be 20%
+        assert!((result.a - 0.2).abs() < 0.01); // Alpha should be 20%
 
         // The color should remain red (hue should be preserved)
-        let rgb_result: gpui::Rgba = result.into_color();
-        let rgb_red: gpui::Rgba = red.into_color();
+        let rgb_result = result.to_rgb();
+        let rgb_red = red.to_rgb();
         // Allow some tolerance due to color space conversions
         assert!(
-            (rgb_result.color.red - rgb_red.color.red).abs() < 0.05,
+            (rgb_result.r - rgb_red.r).abs() < 0.05,
             "Red channel should be preserved"
         );
-        assert!(
-            rgb_result.color.green < 0.05,
-            "Green channel should be near 0"
-        );
-        assert!(
-            rgb_result.color.blue < 0.05,
-            "Blue channel should be near 0"
-        );
+        assert!(rgb_result.g < 0.05, "Green channel should be near 0");
+        assert!(rgb_result.b < 0.05, "Blue channel should be near 0");
 
         // Test basic color mixing in Oklab space
         let purple = red.mix_oklab(blue, 0.5);
@@ -1070,17 +1101,17 @@ mod tests {
         let result_1 = red.mix_oklab(blue, 1.0);
 
         // Check that result is close to expected (within 1 color unit per channel)
-        let rgb_0: gpui::Rgba = result_0.into_color();
-        let rgb_blue: gpui::Rgba = blue.into_color();
-        assert!((rgb_0.color.red - rgb_blue.color.red).abs() < 0.01);
-        assert!((rgb_0.color.green - rgb_blue.color.green).abs() < 0.01);
-        assert!((rgb_0.color.blue - rgb_blue.color.blue).abs() < 0.01);
+        let rgb_0 = result_0.to_rgb();
+        let rgb_blue = blue.to_rgb();
+        assert!((rgb_0.r - rgb_blue.r).abs() < 0.01);
+        assert!((rgb_0.g - rgb_blue.g).abs() < 0.01);
+        assert!((rgb_0.b - rgb_blue.b).abs() < 0.01);
 
-        let rgb_1: gpui::Rgba = result_1.into_color();
-        let rgb_red: gpui::Rgba = red.into_color();
-        assert!((rgb_1.color.red - rgb_red.color.red).abs() < 0.01);
-        assert!((rgb_1.color.green - rgb_red.color.green).abs() < 0.01);
-        assert!((rgb_1.color.blue - rgb_red.color.blue).abs() < 0.01);
+        let rgb_1 = result_1.to_rgb();
+        let rgb_red = red.to_rgb();
+        assert!((rgb_1.r - rgb_red.r).abs() < 0.01);
+        assert!((rgb_1.g - rgb_red.g).abs() < 0.01);
+        assert!((rgb_1.b - rgb_red.b).abs() < 0.01);
     }
 
     #[test]
@@ -1156,5 +1187,25 @@ mod tests {
                 gpui::linear_color_stop(crate::blue_600(), 0.75)
             )
         );
+    }
+
+    #[test]
+    fn test_hsl_channel_deserialization_rejects_malformed_values() {
+        // A malformed channel used to panic inside the deserializer, or to
+        // produce a NaN color. Deserializing must report an error instead.
+        for value in [
+            r#"{"hsla": "not-a-number 40% 98%"}"#,
+            r#"{"hsla": "210 40%"}"#,
+            r#"{"hsla": "NaN 40% 98%"}"#,
+            r#"{"hsla": 210}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ShadcnColor>(value).is_err(),
+                "{value} should not deserialize"
+            );
+        }
+
+        let color: ShadcnColor = serde_json::from_str(r#"{"hsla": "210 40% 98%"}"#).unwrap();
+        assert_eq!(color.hsla, hsl(210., 40., 98.));
     }
 }

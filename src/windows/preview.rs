@@ -7,8 +7,8 @@ use gpui::prelude::*;
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Global,
     IntoElement, LineFragment, ListAlignment, ListSizingBehavior, ListState, ObjectFit, Pixels,
-    Point, Render, RenderImage, ScrollHandle, ScrollWheelEvent, Size, StatefulInteractiveElement,
-    Task, Window, WindowHandle, anchored, canvas, deferred, div, img, list, point, px, size,
+    Point, Render, RenderImage, ScrollEvent, ScrollHandle, Size, StatefulInteractiveElement, Task,
+    Window, WindowHandle, anchored, canvas, deferred, div, img, list, point, px, size,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -435,7 +435,7 @@ impl PreviewWindowService {
 
     pub(crate) fn handle_wheel(
         source: PreviewSource,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &Window,
         cx: &mut App,
     ) {
@@ -1183,9 +1183,9 @@ impl PreviewWindow {
                         };
                         let row_background_opacity = if missing { 0.12 } else { 0.42 };
                         let row_border = if missing {
-                            gpui::ColorExt::opacity(&theme.danger, 0.55)
+                            gpui::Hsla::opacity(&theme.danger, 0.55)
                         } else {
-                            gpui::ColorExt::opacity(&theme.border, 0.55)
+                            gpui::Hsla::opacity(&theme.border, 0.55)
                         };
                         let file_name_color = if missing {
                             theme.danger
@@ -1198,9 +1198,9 @@ impl PreviewWindow {
                             gpui::transparent_black()
                         };
                         let status_border = if missing {
-                            gpui::ColorExt::opacity(&theme.danger, 0.65)
+                            gpui::Hsla::opacity(&theme.danger, 0.65)
                         } else {
-                            gpui::ColorExt::opacity(&theme.border, 0.6)
+                            gpui::Hsla::opacity(&theme.border, 0.6)
                         };
                         let status_color = if missing {
                             theme.danger_foreground
@@ -1229,10 +1229,7 @@ impl PreviewWindow {
                             .rounded_md()
                             .border_1()
                             .border_color(row_border)
-                            .bg(gpui::ColorExt::opacity(
-                                &row_background,
-                                row_background_opacity,
-                            ))
+                            .bg(gpui::Hsla::opacity(&row_background, row_background_opacity))
                             .child(
                                 div()
                                     .size(ui_rem(32.0))
@@ -1711,7 +1708,7 @@ impl PreviewWindow {
                                 .px(px(chip_padding))
                                 .rounded(px(4.0 * ui_scale))
                                 .border_1()
-                                .border_color(gpui::ColorExt::opacity(&theme.border, 0.75))
+                                .border_color(gpui::Hsla::opacity(&theme.border, 0.75))
                                 .bg(theme.background)
                                 .shadow(preview_information_shadow())
                                 .text_color(if *hint {
@@ -1847,7 +1844,7 @@ impl Render for PreviewWindow {
             text_style.font_family = cx.theme().font_family.clone();
             let runs = [text_style.to_run(note_text.len())];
             let layout = window.text_system().shape_text(
-                note_text.clone(),
+                note_text.clone().into(),
                 ui_rem(14.0).to_pixels(window.rem_size()),
                 &runs,
                 Some(px((max_width
@@ -2277,8 +2274,8 @@ fn connector_element(
         return div().into_any_element();
     };
     let line_color = line_color;
-    let source_glow = gpui::ColorExt::opacity(&source_color, 0.3);
-    let target_glow = gpui::ColorExt::opacity(&target_color, 0.3);
+    let source_glow = gpui::Hsla::opacity(&source_color, 0.3);
+    let target_glow = gpui::Hsla::opacity(&target_color, 0.3);
     let source = path.source;
     let target = path.target;
     let source_dot = div()
@@ -2995,7 +2992,9 @@ fn wrapped_text_line_ranges(
     for line_range in text_line_ranges(text) {
         let line = &text[line_range.clone()];
         let mut start = 0;
-        for boundary in line_wrapper.wrap_line(&[LineFragment::text(line)], wrap_width) {
+        for boundary in
+            line_wrapper.wrap_line(&[LineFragment::text(line)], wrap_width, Default::default())
+        {
             if boundary.ix > start {
                 ranges.push((line_range.start + start)..(line_range.start + boundary.ix));
                 start = boundary.ix;
@@ -3070,7 +3069,7 @@ trait ScrollWheelDelta {
     fn delta_y(&self, line_height: Pixels) -> f32;
 }
 
-impl ScrollWheelDelta for ScrollWheelEvent {
+impl ScrollWheelDelta for ScrollEvent {
     fn delta_y(&self, line_height: Pixels) -> f32 {
         f32::from(crate::ui::smooth_scroll::vertical_wheel_delta(
             self.delta.pixel_delta(line_height),

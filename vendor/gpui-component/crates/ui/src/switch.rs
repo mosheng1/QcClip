@@ -1,19 +1,16 @@
 use crate::{
-    ActiveTheme, Disableable, Side, Sizable, Size, StyledExt, text::Text, tooltip::ComponentTooltip,
+    ActiveTheme, Disableable, FocusableExt, Side, Sizable, Size, StyleSized as _, StyledExt,
+    ThemeStyled as _, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip,
 };
 use gpui::{
     App, Background, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement as _,
     RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
     px,
 };
-use gpui_base::{Spring, Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring};
+use gpui_base::{
+    LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring,
+};
 use std::{rc::Rc, time::Duration};
-
-/// Thumb travel motion.
-///
-/// Critically damped: the thumb slides inside a track it must not leave, so an
-/// overshoot would push it through the border.
-const THUMB_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_epsilon(0.1);
 
 /// A Switch element that can be toggled on or off.
 #[derive(IntoElement)]
@@ -30,6 +27,9 @@ pub struct Switch {
     size: Size,
     color: Option<Hsla>,
     tooltip: ComponentTooltip,
+    tab_stop: bool,
+    tab_index: isize,
+    focus_ring_enabled: bool,
 }
 
 impl Switch {
@@ -37,7 +37,7 @@ impl Switch {
     pub fn new(id: impl Into<ElementId>) -> Self {
         let id: ElementId = id.into();
         Self {
-            id: id.clone(),
+            id,
             style: StyleRefinement::default(),
             checked: false,
             disabled: false,
@@ -48,6 +48,9 @@ impl Switch {
             size: Size::Medium,
             color: None,
             tooltip: ComponentTooltip::default(),
+            tab_stop: true,
+            tab_index: 0,
+            focus_ring_enabled: true,
         }
     }
 
@@ -63,19 +66,43 @@ impl Switch {
         self
     }
 
+    /// Set which side of the switch track the label appears on.
+    ///
+    /// Defaults to [`Side::Right`]. In right-to-left layouts, placement mirrors
+    /// logically so [`Side::Right`] remains after the track and [`Side::Left`]
+    /// remains before it.
+    pub fn label_side(mut self, side: Side) -> Self {
+        self.label_side = side;
+        self
+    }
+
     /// Set the name a screen reader announces, when the visible label is not
     /// it.
     ///
     /// A switch's name comes from its [`label`](Self::label) by default.
     /// Setting this replaces the announced name without changing what is
-    /// displayed.
+    /// displayed. A switch without a label has no accessible name, so set this
+    /// whenever the switch is drawn without visible text.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
         self
     }
 
-    /// Add a click handler for the switch.
-    pub fn on_click<F>(mut self, handler: F) -> Self
+    /// Alias for [`Self::on_change`]. The last callback registered with either name wins.
+    pub fn on_click<F>(self, handler: F) -> Self
+    where
+        F: Fn(&bool, &mut Window, &mut App) + 'static,
+    {
+        self.on_change(handler)
+    }
+
+    /// Handle a requested checked value from pointer or keyboard activation.
+    ///
+    /// This is a controlled value: the owner must write the requested value and
+    /// call `cx.notify()` to render it. Disabled controls do not call the handler.
+    /// This and [`Self::on_click`] share one callback; chaining them replaces
+    /// the previous handler instead of calling both.
+    pub fn on_change<F>(mut self, handler: F) -> Self
     where
         F: Fn(&bool, &mut Window, &mut App) + 'static,
     {
@@ -93,6 +120,27 @@ impl Switch {
     /// Set tooltip text for the switch.
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip.text = Some((tooltip.into(), None));
+        self
+    }
+
+    /// Overrides how long the pointer must rest before the tooltip shows.
+    ///
+    /// Defaults to [`gpui_base::TooltipDefaults::show_delay`].
+    pub fn tooltip_show_delay(mut self, delay: Duration) -> Self {
+        self.tooltip.show_delay = Some(delay);
+        self
+    }
+
+    /// Set whether the switch participates in keyboard focus traversal,
+    /// default is true.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
+        self
+    }
+
+    /// Set the focus traversal index within a GPUI tab group, default is 0.
+    pub fn tab_index(mut self, tab_index: isize) -> Self {
+        self.tab_index = tab_index;
         self
     }
 }
@@ -117,6 +165,17 @@ impl Disableable for Switch {
     }
 }
 
+impl FocusableExt for Switch {
+    fn focus_ring(mut self, enabled: bool) -> Self {
+        self.focus_ring_enabled = enabled;
+        self
+    }
+
+    fn is_focus_ring_enabled(&self) -> bool {
+        self.focus_ring_enabled
+    }
+}
+
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
@@ -125,21 +184,33 @@ impl RenderOnce for Switch {
             .accessibility_label
             .clone()
             .or_else(|| self.label.as_ref().map(|label| label.get_text(cx)));
+        let focus_handle = window
+            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let focus_visible = is_focus_visible(&focus_handle, window);
 
         let checked_bg = self
             .color
             .map(Background::from)
             .unwrap_or(cx.theme().tokens.primary.into());
         let unchecked_bg: Background = cx.theme().tokens.switch.into();
-        let disabled_checked_bg = checked_bg.clone().opacity(0.5);
+        // GPUI's element opacity multiplies each primitive's alpha instead of
+        // compositing the subtree as one group, so fading the whole control
+        // would let the track show through the thumb. Fading the track alone
+        // lands on the pixels a grouped fade would: the thumb is `background`.
+        let disabled_bg = if checked { checked_bg } else { unchecked_bg }.opacity(0.5);
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
+        let disabled_label_color = cx.theme().muted_foreground;
 
         let (bg_width, bg_height) = match self.size {
             Size::XSmall | Size::Small => (px(28.), px(16.)),
+            Size::Large => (px(44.), px(24.)),
             _ => (px(36.), px(20.)),
         };
         let bar_width = match self.size {
             Size::XSmall | Size::Small => px(12.),
+            Size::Large => px(20.),
             _ => px(16.),
         };
         let inset = px(2.);
@@ -161,25 +232,44 @@ impl RenderOnce for Switch {
             } else {
                 px(0.)
             },
-            THUMB_SPRING,
+            cx.theme()
+                .motion_tokens()
+                .spring_move
+                .with_travel(!self.disabled),
             window,
             cx,
         );
 
+        let rtl = LayoutDirection::global(cx).is_rtl();
         div().refine_style(&self.style).child(
             BaseSwitch::new(self.id.clone())
                 .checked(checked)
                 .disabled(self.disabled)
+                .styles(|styles| {
+                    styles.disabled(|style| {
+                        style.text_color(disabled_label_color).cursor_not_allowed()
+                    })
+                })
                 .when_some(accessibility_label, |this, label| {
                     this.accessibility_label(label)
                 })
                 .when_some(on_click, |this, on_click| {
                     this.on_change(move |next, _, window, cx| on_click(&next, window, cx))
                 })
+                .tab_stop(self.tab_stop)
+                .tab_index(self.tab_index)
+                .track_focus(&focus_handle)
                 .h_flex()
                 .gap_2()
                 .items_start()
-                .when(self.label_side.is_left(), |this| this.flex_row_reverse())
+                // The tooltip belongs to the whole control, label included,
+                // not just the track.
+                .map(|this| self.tooltip.apply(this))
+                // `label_side` is logical: Right means after the track, which
+                // is its left in a right-to-left layout.
+                .when(self.label_side.is_left() != rtl, |this| {
+                    this.flex_row_reverse()
+                })
                 .child(
                     // Switch Bar
                     SwitchTrack::new((self.id.clone(), "track"))
@@ -190,31 +280,42 @@ impl RenderOnce for Switch {
                         })
                         .w(bg_width)
                         .h(bg_height)
+                        .flex_shrink_0()
                         .rounded(radius)
-                        .flex()
+                        // The thumb rests on the start edge and travels to the end.
+                        .flex_row_dir(cx)
                         .items_center()
-                        .border(inset)
+                        // The thumb inset is a 1px border plus 1px padding,
+                        // not a 2px border: the focus ring tints the border
+                        // solid, and that 1px line is what keeps the ring
+                        // visible on an unchecked track. Its 50% halo alone
+                        // lands within a few values of `switch.background`
+                        // in both default modes.
+                        .border_1()
                         .border_color(cx.theme().transparent)
+                        .p(inset - px(1.))
                         .when(!checked, |this| this.bg(unchecked_bg))
                         .styles(|styles| {
                             styles
                                 .checked(|style| style.bg(checked_bg))
-                                .disabled(|style| {
-                                    style.when(checked, |style| style.bg(disabled_checked_bg))
-                                })
+                                .disabled(|style| style.bg(disabled_bg))
                         })
-                        .map(|this| self.tooltip.apply(this))
+                        // The ring hugs the track, not the row, so the label
+                        // stays outside it.
+                        .when(focus_visible && self.focus_ring_enabled, |this| {
+                            this.focus_ring_style(window, cx)
+                        })
                         .child(
                             // Switch Toggle
                             SwitchThumb::new(checked)
-                                .disabled(self.disabled)
                                 .rounded(radius)
                                 .size(bar_width)
-                                .left(thumb_x)
-                                .when(!self.disabled, |this| this.bg(toggle_bg))
-                                .styles(|styles| {
-                                    styles
-                                        .disabled(|style| style.bg(toggle_bg.clone().opacity(0.35)))
+                                .inset_s(thumb_x, cx)
+                                .bg(toggle_bg)
+                                .when(cfg!(test), |this| {
+                                    this.child(
+                                        div().size_full().debug_selector(|| "switch-thumb".into()),
+                                    )
                                 }),
                         ),
                 )
@@ -224,11 +325,12 @@ impl RenderOnce for Switch {
                             .when(cfg!(test), |this| {
                                 this.debug_selector(|| "switch-label".into())
                             })
+                            .min_w_0()
                             .line_height(bg_height)
                             .child(label)
                             .map(|this| match self.size {
-                                Size::XSmall | Size::Small => this.text_sm(),
-                                _ => this.text_base(),
+                                Size::Size(_) => this.input_text_size(Size::Medium),
+                                size => this.input_text_size(size),
                             }),
                     )
                 }),
@@ -318,7 +420,8 @@ mod tests {
     }
 
     fn activate_key(cx: &mut VisualTestContext, key: &str) {
-        let keystroke = Keystroke::parse(key).unwrap();
+        let keystroke =
+            cx.update(|_, cx| Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
@@ -358,6 +461,163 @@ mod tests {
         cx.update(|window, cx| assert!(window.focused(cx).is_none()));
     }
 
+    struct FocusRingHarness {
+        disabled: bool,
+        focus_ring: bool,
+    }
+
+    impl Render for FocusRingHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().id("switch-parent").tab_group().size(px(100.)).child(
+                Switch::new("switch")
+                    .label("Airplane mode")
+                    .disabled(self.disabled)
+                    .focus_ring(self.focus_ring),
+            )
+        }
+    }
+
+    fn focus_ring_harness(
+        cx: &mut TestAppContext,
+        disabled: bool,
+        focus_ring: bool,
+    ) -> &mut VisualTestContext {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(move |_, _| FocusRingHarness {
+            disabled,
+            focus_ring,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx
+    }
+
+    /// Moves focus the way Tab does. The harness has no Root, which binds Tab,
+    /// so press a key first to make the keyboard the last input.
+    fn keyboard_focus_next(cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.focus_next(cx));
+    }
+
+    #[gpui::test]
+    fn focus_ring_hugs_the_track_when_the_switch_is_focused(cx: &mut TestAppContext) {
+        let cx = focus_ring_harness(cx, false, true);
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "an unfocused switch draws no ring"
+        );
+
+        keyboard_focus_next(cx);
+        cx.update(|window, cx| {
+            assert!(window.focused(cx).is_some());
+            window.draw(cx).clear(cx);
+        });
+
+        let ring = cx
+            .debug_bounds("focus-ring")
+            .expect("a focused switch must draw its focus ring");
+        let bar = cx.debug_bounds("switch-bar").unwrap();
+        let label = cx.debug_bounds("switch-label").unwrap();
+        assert!(ring.contains(&bar.origin), "the ring surrounds the track");
+        assert!(
+            ring.right() < label.origin.x,
+            "the ring hugs the track and leaves the label outside"
+        );
+    }
+
+    #[gpui::test]
+    fn focus_not_from_the_keyboard_draws_no_ring(cx: &mut TestAppContext) {
+        let cx = focus_ring_harness(cx, false, true);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| {
+            assert!(window.focused(cx).is_some());
+            assert!(!window.last_input_was_keyboard());
+            window.draw(cx).clear(cx);
+        });
+
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "a switch focused by a click or by code draws no ring"
+        );
+    }
+
+    #[gpui::test]
+    fn focus_ring_can_be_turned_off(cx: &mut TestAppContext) {
+        let cx = focus_ring_harness(cx, false, false);
+        keyboard_focus_next(cx);
+        cx.update(|window, cx| {
+            assert!(window.focused(cx).is_some());
+            window.draw(cx).clear(cx);
+        });
+
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "`focus_ring(false)` must not draw a ring"
+        );
+    }
+
+    #[gpui::test]
+    fn disabled_switch_takes_no_focus_and_draws_no_ring(cx: &mut TestAppContext) {
+        let cx = focus_ring_harness(cx, true, true);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, cx| {
+            assert!(window.focused(cx).is_none());
+            window.draw(cx).clear(cx);
+        });
+
+        assert!(cx.debug_bounds("focus-ring").is_none());
+    }
+
+    #[gpui::test]
+    fn long_labels_preserve_track_size_in_narrow_containers(cx: &mut TestAppContext) {
+        struct NarrowSwitch {
+            size: Size,
+            checked: bool,
+            disabled: bool,
+        }
+
+        impl Render for NarrowSwitch {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(160.))
+                    .debug_selector(|| "narrow-switch".into())
+                    .child(
+                        Switch::new("switch")
+                            .with_size(self.size)
+                            .checked(self.checked)
+                            .disabled(self.disabled)
+                            .label("Automatically transcribe downloaded episodes"),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        for (size, width, height) in [
+            (Size::Small, 28., 16.),
+            (Size::Medium, 36., 20.),
+            (Size::Large, 44., 24.),
+        ] {
+            for checked in [false, true] {
+                for disabled in [false, true] {
+                    let (_, cx) = cx.add_window_view(move |_, _| NarrowSwitch {
+                        size,
+                        checked,
+                        disabled,
+                    });
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+                    let container = cx.debug_bounds("narrow-switch").unwrap();
+                    let track = cx.debug_bounds("switch-bar").unwrap();
+                    let label = cx.debug_bounds("switch-label").unwrap();
+                    assert_eq!(track.size.width, px(width), "the track must not shrink");
+                    assert_eq!(track.size.height, px(height));
+                    assert!(label.origin.x >= track.right());
+                    assert!(label.right() <= container.right());
+                    assert!(label.size.height > track.size.height, "the label must wrap");
+                }
+            }
+        }
+    }
+
     #[gpui::test]
     fn label_prepaints_with_the_base_switch_content(cx: &mut TestAppContext) {
         struct LabelHarness;
@@ -385,5 +645,152 @@ mod tests {
             .debug_bounds("switch-label")
             .expect("the Switch label must participate in prepaint");
         assert_eq!(bar.origin.y, label.origin.y);
+    }
+
+    #[gpui::test]
+    fn label_side_places_label_before_or_after_track(cx: &mut TestAppContext) {
+        struct LabelSideHarness {
+            side: Side,
+        }
+
+        impl Render for LabelSideHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(240.)).child(
+                    Switch::new("switch")
+                        .label("Airplane mode")
+                        .label_side(self.side),
+                )
+            }
+        }
+
+        assert_eq!(Switch::new("default").label_side, Side::Right);
+        assert_eq!(
+            Switch::new("left").label_side(Side::Left).label_side,
+            Side::Left
+        );
+
+        cx.update(crate::init);
+
+        let (_, cx_right) = cx.add_window_view(|_, _| LabelSideHarness { side: Side::Right });
+        cx_right.update(|window, cx| window.draw(cx).clear(cx));
+        let bar_right = cx_right.debug_bounds("switch-bar").unwrap();
+        let label_right = cx_right.debug_bounds("switch-label").unwrap();
+        assert!(
+            label_right.left() >= bar_right.right(),
+            "Side::Right must place the label to the right of the track in LTR"
+        );
+
+        let (_, cx_left) = cx.add_window_view(|_, _| LabelSideHarness { side: Side::Left });
+        cx_left.update(|window, cx| window.draw(cx).clear(cx));
+        let bar_left = cx_left.debug_bounds("switch-bar").unwrap();
+        let label_left = cx_left.debug_bounds("switch-label").unwrap();
+        assert!(
+            label_left.right() <= bar_left.left(),
+            "Side::Left must place the label to the left of the track in LTR"
+        );
+    }
+
+    struct DisabledMotionHarness {
+        disabled: bool,
+        checked: bool,
+    }
+
+    impl Render for DisabledMotionHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                Switch::new("switch")
+                    .disabled(self.disabled)
+                    .checked(self.checked),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_disabled_switch_adopts_the_new_thumb_position_without_animating(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for disabled in [false, true] {
+            let (entity, cx) = cx.add_window_view(|_, _| DisabledMotionHarness {
+                disabled,
+                checked: false,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.checked = true;
+                    cx.notify();
+                });
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let thumb = cx
+                .debug_bounds("switch-thumb")
+                .expect("the thumb must participate in prepaint");
+            if disabled {
+                assert_eq!(
+                    thumb.left(),
+                    px(18.),
+                    "a disabled switch must adopt the new position on the first frame"
+                );
+            } else {
+                assert!(
+                    thumb.left() < px(18.),
+                    "an enabled switch must still animate toward the new position"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_tooltip_covers_the_whole_switch_including_its_label(cx: &mut TestAppContext) {
+        use gpui::AppContext as _;
+        use std::time::Duration;
+
+        struct TooltipHarness;
+
+        impl Render for TooltipHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(20.)).child(
+                    Switch::new("switch")
+                        .label("Airplane mode")
+                        .tooltip("Explain the switch"),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let probe = cx.new(|_| TooltipHarness);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let probe = probe.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(probe.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        let painted_quads =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.painted_quads().len());
+        let before = painted_quads(&mut cx);
+
+        let label = cx
+            .debug_bounds("switch-label")
+            .expect("the label must participate in prepaint");
+        cx.simulate_mouse_move(label.center(), None, Default::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        let after = painted_quads(&mut cx);
+        assert!(
+            after > before,
+            "hovering the label must show the switch's tooltip: painted quads {before} -> {after}"
+        );
     }
 }

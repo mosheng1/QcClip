@@ -222,7 +222,7 @@ pub(crate) fn render_gallery_import_overlay(
         .flex()
         .items_center()
         .justify_center()
-        .bg(gpui::ColorExt::opacity(&theme.popover, 0.58))
+        .bg(gpui::Hsla::opacity(&theme.popover, 0.58))
         .child(
             div()
                 .w(ui_rem(320.0))
@@ -233,7 +233,7 @@ pub(crate) fn render_gallery_import_overlay(
                 .items_center()
                 .gap(ui_rem(18.0))
                 .rounded_xl()
-                .bg(theme.popover)
+                .map(|this| crate::window_material::overlay_surface(this, theme.popover, cx))
                 .shadow_lg()
                 .child(icon("refresh", 44.0, theme.primary))
                 .child(
@@ -922,13 +922,15 @@ fn render_gallery_drop_target(
                 .justify_center()
                 .border_2()
                 .border_color(theme.primary)
-                .bg(gpui::ColorExt::opacity(&theme.primary, 0.1))
+                .bg(gpui::Hsla::opacity(&theme.primary, 0.1))
                 .child(
                     div()
                         .px(ui_rem(28.0))
                         .py(ui_rem(16.0))
                         .rounded_xl()
-                        .bg(theme.popover)
+                        .map(|this| {
+                            crate::window_material::overlay_surface(this, theme.popover, cx)
+                        })
                         .shadow_lg()
                         .flex()
                         .items_center()
@@ -1143,16 +1145,16 @@ fn render_gallery_image(
         .overflow_hidden()
         .cursor_pointer()
         .managed_tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .ring_2()
-        .ring_color(transparent_black())
-        .hover(|this| this.bg(theme.secondary_hover).ring_color(theme.primary))
+        .border_2()
+        .border_color(transparent_black())
+        .hover(|this| this.bg(theme.secondary_hover).border_color(theme.primary))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.paste_gallery_image(click_path.clone(), cx);
         }))
         .child(image_content);
     let preview_size_for_prepaint = preview_size.clone();
-    tile = tile.on_prepaint(move |prepaint, _, _| {
-        preview_size_for_prepaint.set(Some(prepaint.bounds.size));
+    tile = tile.on_prepaint_bounds(move |prepaint, _, _| {
+        preview_size_for_prepaint.set(Some(prepaint.size));
     });
     if is_gif {
         tile = tile.on_hover(cx.listener(move |this, hovered, _, cx| {
@@ -1369,8 +1371,8 @@ fn render_gallery_sort_button(
         .aria_label(label)
         .hover(|this| this.bg(theme.secondary_hover))
         .managed_tooltip(move |window, cx| Tooltip::new(sort_label.clone()).build(window, cx))
-        .on_prepaint(move |prepaint, _, _| {
-            trigger_bounds_for_paint.set(Some(prepaint.bounds));
+        .on_prepaint_bounds(move |prepaint, _, _| {
+            trigger_bounds_for_paint.set(Some(prepaint));
         })
         .on_click(move |_, window, cx| {
             let Some(bounds) = trigger_bounds_for_click.get() else {
@@ -1647,7 +1649,7 @@ fn gallery_drag_preview_bounds(
     Some((bounds, display_id, cursor_offset_physical))
 }
 
-fn begin_external_file_drag(path: &PathBuf, window: &mut Window, cx: &mut App) {
+fn begin_external_file_drag(path: &PathBuf, window: &Window, cx: &mut App) {
     #[cfg(target_os = "windows")]
     {
         use crate::platform::{

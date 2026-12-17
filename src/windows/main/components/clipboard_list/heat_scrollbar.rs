@@ -47,7 +47,7 @@ fn heat_level(count: u64) -> u8 {
 }
 
 fn heat_color(level: u8, dark: bool) -> gpui::Hsla {
-    gpui::rgb_to_hsla(gpui::rgb(match level {
+    gpui::Hsla::from(gpui::rgb(match level {
         0 if dark => 0x29352f,
         1 if dark => 0x42664d,
         2 if dark => 0x4c8a5a,
@@ -243,11 +243,10 @@ pub(super) fn render(
     let expanded = scrollable && state.expanded() && (window_hovered || pressed);
     let animations_enabled = !cx.reduce_motion()
         && config_runtime::animation_enabled(cx, crate::config::AnimationKind::ListItemHover);
-    let motion = Duration::from_millis(180).with_easing(gpui::ease_in_out);
     let mut rail_background = theme.background;
-    rail_background.alpha = 1.0;
+    rail_background.a = 1.0;
     let rail_background = crate::window_material::overlay_surface_color(cx, rail_background);
-    let thumb_color = gpui::rgb_to_hsla(gpui::rgb(if dark { 0xafc9b5 } else { 0x4f6658 }));
+    let thumb_color = gpui::Hsla::from(gpui::rgb(if dark { 0xafc9b5 } else { 0x4f6658 }));
 
     let rail = div()
         .id("clipboard-heat-scrollbar")
@@ -467,20 +466,33 @@ pub(super) fn render(
                         .w(ui_rem(if expanded { 24.0 } else { 12.0 }))
                 })
                 .when(expanded, |this| {
-                    this.bg(rail_background)
-                        .map(|this| crate::window_material::with_backdrop_blur(this, cx))
+                    crate::window_material::blur_overlay(this, cx)
+                        .bg(rail_background)
                         .when(horizontal, |this| this.border_t_1())
                         .when(!horizontal, |this| this.border_l_1())
-                        .border_color(gpui::ColorExt::opacity(&theme.muted_foreground, 0.16))
+                        .border_color(gpui::Hsla::opacity(&theme.muted_foreground, 0.16))
                 })
                 .opacity(if visible { 1.0 } else { 0.0 })
                 .when(animations_enabled, |this| {
-                    this.transitions(|transitions| {
+                    this.animate_layout(move |style, window, cx| {
+                        let thickness = crate::ui::hover_transition(
+                            if expanded { 24. } else { 12. },
+                            180,
+                            window,
+                            cx,
+                        );
                         if horizontal {
-                            transitions.h(motion.clone()).opacity(motion)
+                            style.size.height = ui_rem(thickness).into();
                         } else {
-                            transitions.w(motion.clone()).opacity(motion)
+                            style.size.width = ui_rem(thickness).into();
                         }
+                        style.opacity = Some(gpui::base::motion::transition(
+                            "rail-opacity",
+                            if visible { 1.0 } else { 0.0 },
+                            gpui::base::motion::Transition::new(Duration::from_millis(180)),
+                            window,
+                            cx,
+                        ));
                     })
                 })
                 .child(
@@ -566,7 +578,7 @@ pub(super) fn render(
                                             (end - start - px(0.7 * scale)).max(px(0.0))
                                         }),
                                     ),
-                                    gpui::ColorExt::opacity(&heat_color(*level, dark), 0.94),
+                                    gpui::Hsla::opacity(&heat_color(*level, dark), 0.94),
                                 ));
                             }
                             if let Some(bucket) = state
@@ -627,12 +639,12 @@ pub(super) fn render(
                                 );
                             }
                             let thumb_background = if expanded {
-                                gpui::ColorExt::opacity(
+                                gpui::Hsla::opacity(
                                     &theme.background,
                                     if state.dragging { 0.12 } else { 0.28 },
                                 )
                             } else {
-                                gpui::ColorExt::opacity(&thumb_color, 0.35)
+                                gpui::Hsla::opacity(&thumb_color, 0.35)
                             };
                             window.paint_quad(
                                 gpui::fill(thumb, thumb_background)
@@ -696,14 +708,14 @@ pub(super) fn render(
             .max(px(0.0)),
         );
         let mut background = theme.popover;
-        background.alpha = 1.0;
+        background.a = 1.0;
         let background = crate::window_material::overlay_surface_color(cx, background);
         let foreground = theme.popover_foreground;
-        let secondary = gpui::ColorExt::opacity(&foreground, 0.7);
+        let secondary = gpui::Hsla::opacity(&foreground, 0.7);
         // 纯展示元素不注册命中区域，鼠标可穿透到下方列表。
         overlay = overlay.child(
             gpui::deferred(
-                div()
+                crate::window_material::blur_overlay(div(), cx)
                     .absolute()
                     .when(horizontal, |this| this.left(position).bottom(ui_rem(30.0)))
                     .when(!horizontal, |this| this.right(ui_rem(30.0)).top(position))
@@ -716,9 +728,8 @@ pub(super) fn render(
                     .gap(ui_rem(3.0))
                     .rounded_md()
                     .border_1()
-                    .border_color(gpui::ColorExt::opacity(&foreground, 0.12))
+                    .border_color(gpui::Hsla::opacity(&foreground, 0.12))
                     .bg(background)
-                    .map(|this| crate::window_material::with_backdrop_blur(this, cx))
                     .text_color(foreground)
                     .text_xs()
                     .child(region)

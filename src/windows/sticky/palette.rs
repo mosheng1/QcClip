@@ -1,4 +1,4 @@
-use gpui::{App, ColorExt as _, Hsla, hsla, rgb};
+use gpui::{App, Hsla, hsla, rgb};
 use gpui_component::ActiveTheme as _;
 
 /// 便签窗口配色。
@@ -51,10 +51,10 @@ impl Paper {
     }
 
     fn from_color(color: u32, dark: bool) -> Self {
-        let source = gpui::rgb_to_hsla(rgb(color));
-        let hue = f32::from(source.color.hue.into_positive_degrees()) / 360.0;
+        let source = gpui::Hsla::from(rgb(color));
+        let hue = source.h;
         // 灰色等低饱和度颜色保持中性，不额外染色。
-        let saturation = source.color.saturation;
+        let saturation = source.s;
         let tone = |s: f32, l: f32| hsla(hue, (saturation * s).min(s), l, 1.0);
         let accent_saturation = saturation.clamp(0.0, 0.85);
         if dark {
@@ -95,16 +95,16 @@ impl Paper {
 
 /// 材质处理后的主题表面相对原始主题色保留的透明度比例。
 fn surface_ratio(current: Hsla, base: Hsla) -> f32 {
-    if base.alpha <= f32::EPSILON {
+    if base.a <= f32::EPSILON {
         return 1.0;
     }
-    (current.alpha / base.alpha).clamp(0.0, 1.0)
+    (current.a / base.a).clamp(0.0, 1.0)
 }
 
 pub(super) fn hsla_to_rgb(color: Hsla) -> u32 {
-    let color = gpui::hsla_to_rgba(color);
+    let color = gpui::Rgba::from(color);
     let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
-    (channel(color.color.red) << 16) | (channel(color.color.green) << 8) | channel(color.color.blue)
+    (channel(color.r) << 16) | (channel(color.g) << 8) | channel(color.b)
 }
 
 #[cfg(test)]
@@ -112,7 +112,7 @@ mod tests {
     use super::*;
 
     fn lightness(color: Hsla) -> f32 {
-        color.color.lightness
+        color.l
     }
 
     #[test]
@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn neutral_colors_stay_neutral() {
         let paper = Paper::from_color(0x808080, false);
-        assert!(paper.background.color.saturation < 0.01);
+        assert!(paper.background.s < 0.01);
     }
 
     #[test]
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn rgb_round_trips_through_hsla() {
         for color in [0x000000, 0xFFFFFF, 0x3B82F6, 0xDB2D6A] {
-            assert_eq!(hsla_to_rgb(gpui::rgb_to_hsla(rgb(color))), color);
+            assert_eq!(hsla_to_rgb(gpui::Hsla::from(rgb(color))), color);
         }
     }
 }

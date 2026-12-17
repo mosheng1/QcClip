@@ -616,16 +616,19 @@ pub fn render(
             }
             cx.notify();
         }))
-        .on_prepaint(
-            cx.listener(|this, prepaint: &gpui::InteractivityPrepaint, _, cx| {
-                if this.tags_button_bounds != Some(prepaint.bounds) {
-                    this.tags_button_bounds = Some(prepaint.bounds);
-                    if this.tags_panel_open {
-                        cx.notify();
+        .on_prepaint_bounds({
+            let main = cx.entity().downgrade();
+            move |prepaint, _, cx| {
+                let _ = main.update(cx, |this, cx| {
+                    if this.tags_button_bounds != Some(prepaint) {
+                        this.tags_button_bounds = Some(prepaint);
+                        if this.tags_panel_open {
+                            cx.notify();
+                        }
                     }
-                }
-            }),
-        );
+                });
+            }
+        });
 
     if sidebar_layout {
         tags_button = tags_button

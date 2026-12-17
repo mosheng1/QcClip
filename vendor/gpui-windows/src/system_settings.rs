@@ -38,7 +38,6 @@ impl WindowsSystemSettings {
 
     pub(crate) fn update(&self, wparam: usize) {
         match SYSTEM_PARAMETERS_INFO_ACTION(wparam as u32) {
-            // WM_SETTINGCHANGE 的 wParam 是触发变更的 SPI_SET* 动作，不是 SPI_GET*。
             SPI_SETWHEELSCROLLLINES | SPI_SETWHEELSCROLLCHARS => self.update_mouse_wheel_settings(),
             _ => {}
         }

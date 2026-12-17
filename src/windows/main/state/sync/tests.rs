@@ -29,7 +29,7 @@ fn remote_updates_preserve_browsing_and_only_update_related_rows() {
     let root = directory.path().to_path_buf();
     let database = Database::open(root.join("qcclip.sqlite3")).unwrap();
     let blobs = RawBlobStore::new(&root).unwrap();
-    gpui_platform::application().run(move |cx| {
+    gpui::application().run(move |cx| {
         gpui_component::init(cx);
         crate::config_runtime::ConfigRuntime::install(root.join("config.json"), cx);
         crate::state_runtime::StateRuntime::install(root.join("state.json"), cx);

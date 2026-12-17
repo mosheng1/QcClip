@@ -1,12 +1,12 @@
 use gpui::{
     AnyElement, App, Entity, Focusable, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, RenderOnce, Styled as _, Window, div, prelude::FluentBuilder, px,
+    ParentElement as _, RenderOnce, Styled as _, Window, div, prelude::FluentBuilder,
 };
 
 use super::input::input_style;
 use super::state::sync_focused_input_registry;
-use crate::ThemeStyled as _;
 use crate::{ActiveTheme, Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
+use crate::{StyleSized as _, ThemeStyled as _};
 use gpui_base::OtpInput as BaseOtpInput;
 pub use gpui_base::{OtpEvent, OtpState};
 
@@ -48,6 +48,19 @@ impl OtpInput {
     fn resolved_groups(length: usize, requested: usize) -> usize {
         requested.max(1).min(length.max(1))
     }
+
+    /// The number of cells in each of `groups` groups of `length` digits.
+    ///
+    /// The split is as even as the digits allow: the first `length % groups`
+    /// groups take one more than the rest, so no group is left empty while
+    /// another holds two.
+    fn group_sizes(length: usize, groups: usize) -> Vec<usize> {
+        let base = length / groups;
+        let extra = length % groups;
+        (0..groups)
+            .map(|group| base + usize::from(group < extra))
+            .collect()
+    }
 }
 impl Disableable for OtpInput {
     fn disabled(mut self, disabled: bool) -> Self {
@@ -78,14 +91,6 @@ impl RenderOnce for OtpInput {
         let blink_show = state.cursor_visible(cx);
         let is_focused = state.focus_handle(cx).is_focused(window);
 
-        let text_size = match self.size {
-            Size::XSmall => px(14.),
-            Size::Small => px(14.),
-            Size::Medium => px(16.),
-            Size::Large => px(18.),
-            Size::Size(v) => v * 0.5,
-        };
-
         let cursor_ix = state
             .value()
             .chars()
@@ -94,7 +99,7 @@ impl RenderOnce for OtpInput {
         let number_of_groups = Self::resolved_groups(state.len(), self.number_of_groups);
         let mut groups: Vec<Vec<AnyElement>> = Vec::with_capacity(number_of_groups);
         let mut group_ix = 0;
-        let group_items_count = state.len().div_ceil(number_of_groups).max(1);
+        let group_sizes = Self::group_sizes(state.len(), number_of_groups);
         for _ in 0..number_of_groups {
             groups.push(vec![]);
         }
@@ -103,7 +108,7 @@ impl RenderOnce for OtpInput {
 
         for ix in 0..state.len() {
             let c = state.value().chars().nth(ix);
-            if ix % group_items_count == 0 && ix != 0 {
+            if group_ix + 1 < number_of_groups && groups[group_ix].len() == group_sizes[group_ix] {
                 group_ix += 1;
             }
 
@@ -122,7 +127,10 @@ impl RenderOnce for OtpInput {
                     .items_center()
                     .justify_center()
                     .rounded(cx.theme().radius)
-                    .text_size(text_size)
+                    .map(|this| match self.size {
+                        Size::Size(v) => this.text_size(v * 0.5),
+                        size => this.input_text_size(size),
+                    })
                     .map(|this| match self.size {
                         Size::XSmall => this.w_6().h_6(),
                         Size::Small => this.w_6().h_6(),
@@ -143,8 +151,7 @@ impl RenderOnce for OtpInput {
                                         .text_color(cx.theme().secondary_foreground)
                                         .when(self.disabled, |this| {
                                             this.text_color(cx.theme().muted_foreground)
-                                        })
-                                        .with_size(text_size),
+                                        }),
                                 )
                             } else {
                                 this.child(c.to_string())
@@ -191,5 +198,29 @@ mod tests {
         assert_eq!(OtpInput::resolved_groups(6, 20), 6);
         assert_eq!(OtpInput::resolved_groups(0, 0), 1);
         assert_eq!(OtpInput::resolved_groups(5, 2), 2);
+    }
+
+    #[test]
+    fn groups_split_the_digits_evenly() {
+        assert_eq!(OtpInput::group_sizes(6, 2), [3, 3]);
+        assert_eq!(OtpInput::group_sizes(6, 3), [2, 2, 2]);
+        assert_eq!(OtpInput::group_sizes(5, 2), [3, 2]);
+        // Fixed-size chunks left the trailing groups empty: 4 = 2 + 2 + 0.
+        assert_eq!(OtpInput::group_sizes(4, 3), [2, 1, 1]);
+        assert_eq!(OtpInput::group_sizes(6, 4), [2, 2, 1, 1]);
+
+        for length in 1..=12 {
+            for groups in 1..=length {
+                let sizes = OtpInput::group_sizes(length, groups);
+                assert_eq!(sizes.len(), groups);
+                assert_eq!(sizes.iter().sum::<usize>(), length);
+                let smallest = sizes.iter().min().copied().unwrap();
+                let largest = sizes.iter().max().copied().unwrap();
+                assert!(
+                    smallest > 0 && largest - smallest <= 1,
+                    "{length} digits in {groups} groups: {sizes:?}"
+                );
+            }
+        }
     }
 }

@@ -660,7 +660,7 @@ impl TagManager {
         let manager = cx.entity();
         let delete_disabled = self.loading || self.deleting || selected_count == 0;
         let delete_icon_color = if delete_disabled {
-            gpui::ColorExt::opacity(&theme.muted_foreground, 0.5)
+            gpui::Hsla::opacity(&theme.muted_foreground, 0.5)
         } else {
             theme.danger_foreground
         };
@@ -789,19 +789,14 @@ impl TagManager {
             manager_status(translator.translate("main.tags.manager.empty"), theme)
         } else {
             v_flex()
-                .flex_1()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(v_flex().size_full().overflow_y_scrollbar().children(rows)),
-                )
+                .w_full()
+                .max_h(px(TABLE_MAX_HEIGHT))
+                .overflow_y_scrollbar()
+                .children(rows)
                 .into_any_element()
         };
         div()
             .w_full()
-            .max_h(px(TABLE_MAX_HEIGHT + 36.0))
             .flex()
             .flex_col()
             .border_1()
@@ -1087,7 +1082,7 @@ impl TagManager {
             .flex()
             .items_center()
             .flex_none()
-            .bg(gpui::ColorExt::opacity(&theme.primary, 0.06))
+            .bg(gpui::Hsla::opacity(&theme.primary, 0.06))
             .border_b(px(0.5))
             .border_color(theme.table_row_border)
             .on_mouse_down_out(move |_, _, cx| {
@@ -1251,7 +1246,7 @@ fn inline_action(
         .rounded_md()
         .cursor_pointer()
         .text_color(color)
-        .hover(|this| this.bg(gpui::ColorExt::opacity(&color, 0.12)))
+        .hover(|this| this.bg(gpui::Hsla::opacity(&color, 0.12)))
         .on_click(on_click)
         .child(hover_icon(group, icon_name, 13.0, color))
 }
@@ -1360,10 +1355,10 @@ fn parse_hex_color(value: &str) -> Option<u32> {
 }
 
 fn hsla_to_rgb(color: Hsla) -> u32 {
-    let color = gpui::hsla_to_rgba(color);
-    (color.color.red * 255.0).round() as u32 * 0x010000
-        + (color.color.green * 255.0).round() as u32 * 0x000100
-        + (color.color.blue * 255.0).round() as u32
+    let color = gpui::Rgba::from(color);
+    (color.r * 255.0).round() as u32 * 0x010000
+        + (color.g * 255.0).round() as u32 * 0x000100
+        + (color.b * 255.0).round() as u32
 }
 
 fn format_timestamp(timestamp: i64) -> String {

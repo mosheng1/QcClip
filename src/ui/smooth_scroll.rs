@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use gpui::{
-    Along as _, Axis, Bounds, IsZero, Pixels, Point, ScrollHandle, ScrollWheelEvent, TouchPhase,
-    Window, px,
+    Along as _, Axis, Bounds, IsZero, Pixels, Point, ScrollEvent, ScrollHandle, TouchPhase, Window,
+    px,
 };
 use gpui_component::VirtualListScrollHandle;
 
@@ -97,7 +97,7 @@ impl SmoothScroll {
     pub(crate) fn handle_wheel<T: SmoothScrollTarget>(
         &mut self,
         scroll_handle: &T,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &Window,
         animations_enabled: bool,
     ) -> bool {

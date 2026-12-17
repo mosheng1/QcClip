@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, AppContext, ColorExt as _, Context, Entity, FontWeight, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,

@@ -1006,11 +1006,12 @@ fn all_screen_edges_render_split_panes_with_the_correct_scroll_axis_and_shared_f
                 .as_ref()
                 .set_offset(gpui::point(px(0.0), px(0.0)));
         });
-        visual.simulate_event(ScrollWheelEvent {
+        visual.simulate_event(ScrollEvent {
             position: bounds[0].center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-80.0))),
             modifiers: Modifiers::default(),
             touch_phase: gpui::TouchPhase::Started,
+            source: gpui::ScrollSource::Pointer,
         });
         panes[0].read_with(cx, |pane, _| {
             let offset = pane.list_scroll_handle.offset();
@@ -1358,6 +1359,17 @@ fn tags_panel_visibility_changes_only_on_click_in_both_modes(cx: &mut gpui::Test
             "悬停标签按钮不应展开面板"
         );
 
+        visual.simulate_mouse_down(button, gpui::MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_move(
+            button + gpui::point(px(6.0), px(0.0)),
+            Some(gpui::MouseButton::Left),
+            Modifiers::default(),
+        );
+        visual.simulate_mouse_up(button, gpui::MouseButton::Left, Modifiers::default());
+        assert!(
+            !fixture.main.read_with(cx, |main, _| main.tags_panel_open),
+            "拖动窗口后在原按钮上松手不应展开面板"
+        );
         visual.simulate_click(button, Modifiers::default());
         draw_window(window, cx);
         assert!(fixture.main.read_with(cx, |main, _| main.tags_panel_open));

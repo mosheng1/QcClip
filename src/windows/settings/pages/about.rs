@@ -556,7 +556,7 @@ impl SettingsWindowView {
                     .child(icon(
                         "brand-wechat",
                         18.0,
-                        gpui::rgb_to_hsla(gpui::rgb(0x07C160)),
+                        gpui::Hsla::from(gpui::rgb(0x07C160)),
                     ))
                     .child(
                         div()
@@ -672,7 +672,7 @@ fn open_community(window: &mut Window, cx: &mut App) {
     let title = i18n::translator(cx).translate("settings.about.community_title");
     let window_size = size(px(COMMUNITY_WINDOW_WIDTH), px(COMMUNITY_WINDOW_HEIGHT));
     let display_id = window.display(cx).map(|display| display.id());
-    let result = cx.open_window(
+    let result = cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 display_id,

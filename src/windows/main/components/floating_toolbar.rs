@@ -1,7 +1,6 @@
 use crate::ui::scale::ui_rem;
 use gpui_component::tooltip::ManagedTooltipExt as _;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnimationExt, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
     SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, div, px,
@@ -67,7 +66,7 @@ pub fn render(
     };
     let show_scroll_top = scroll_offset < px(-SCROLL_TOP_THRESHOLD);
     let mut toolbar_background = theme.popover;
-    toolbar_background.alpha = 1.0;
+    toolbar_background.a = 1.0;
     let toolbar_background = crate::window_material::overlay_surface_color(cx, toolbar_background);
     let ui_scale = crate::ui::scale::theme_scale(cx);
     let toolbar_height = toolbar_height(show_scroll_top, show_new_favorite) * ui_scale;
@@ -169,7 +168,7 @@ pub fn render(
         );
 
     // 工具栏容器：绝对定位于右下角，bottom 可拖拽调整
-    let toolbar = div()
+    let toolbar = crate::window_material::blur_overlay(div(), cx)
         .absolute()
         .right(ui_rem(RIGHT_INSET))
         .bottom(bottom)
@@ -179,7 +178,6 @@ pub fn render(
         .p_1()
         .rounded_md()
         .bg(toolbar_background)
-        .map(|this| crate::window_material::with_backdrop_blur(this, cx))
         .border_1()
         .border_color(theme.border)
         .shadow_lg()
@@ -236,7 +234,7 @@ pub fn render(
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .on_scroll_wheel(|_, _, cx| {
+        .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
         .child({

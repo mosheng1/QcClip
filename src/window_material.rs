@@ -38,6 +38,7 @@ impl Global for WindowMaterialRuntime {}
 
 pub(crate) fn install(cx: &mut App) {
     let appearance = crate::config_runtime::appearance_config(cx);
+    let blur_radius = appearance.background_image_blur;
     let background_image = (appearance.window_material == WindowMaterial::CustomImage)
         .then(|| {
             appearance
@@ -47,13 +48,13 @@ pub(crate) fn install(cx: &mut App) {
         })
         .flatten()
         .as_deref()
-        .and_then(load_background_image);
+        .and_then(|path| load_background_image(path, blur_radius));
     let (background_image, background_palette) = match background_image {
         Some((image, palette)) => (Some(image), palette),
         None => (None, None),
     };
     cx.set_global(WindowMaterialRuntime {
-        base_colors: [ThemeColor::default(); 2],
+        base_colors: [*ThemeColor::light(), *ThemeColor::dark()],
         windows: HashMap::new(),
         background_image,
         background_palette,
@@ -89,18 +90,6 @@ impl Render for BackgroundRoot {
             .size_full()
             .child(background)
             .child(self.view.clone())
-            .children(
-                Root::render_sheet_layer(window, cx)
-                    .map(|layer| div().absolute().inset_0().size_full().child(layer)),
-            )
-            .children(
-                Root::render_dialog_layer(window, cx)
-                    .map(|layer| div().absolute().inset_0().size_full().child(layer)),
-            )
-            .children(
-                Root::render_notification_layer(window, cx)
-                    .map(|layer| div().absolute().inset_0().size_full().child(layer)),
-            )
             .child(window_frame())
     }
 }
@@ -176,11 +165,6 @@ pub(crate) fn tinted_background_element(tint: Option<Hsla>, cx: &App) -> gpui::A
 fn backdrop_element(cx: &App) -> gpui::AnyElement {
     let appearance = crate::config_runtime::appearance_config(cx);
     let custom_image = uses_custom_image_background(cx);
-    let blur_radius = if appearance.background_image_blur.is_finite() {
-        appearance.background_image_blur
-    } else {
-        BACKGROUND_IMAGE_BLUR_FALLBACK
-    };
     let brightness = effective_brightness(&appearance);
     let material = supported_material(appearance.window_material);
     if !custom_image {
@@ -198,12 +182,27 @@ fn backdrop_element(cx: &App) -> gpui::AnyElement {
     else {
         return div().absolute().inset_0().into_any_element();
     };
-    let mut container = div().absolute().inset_0().overflow_hidden().child(
-        img(image)
-            .size_full()
-            .object_fit(gpui::ObjectFit::Cover)
-            .blur(px(blur_radius)),
-    );
+    #[cfg(windows)]
+    let image_id = image.id;
+    let mut container = div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(img(image).size_full().object_fit(gpui::ObjectFit::Cover));
+    #[cfg(windows)]
+    if appearance.background_image_blur > 0.0 {
+        let radius = px(appearance.background_image_blur);
+        container = container.child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    window.paint_image_blur(bounds, image_id, radius);
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+    }
     if let Some(color) = brightness_overlay(brightness).map(gpui::rgba) {
         container = container.child(div().absolute().inset_0().bg(color));
     }
@@ -232,6 +231,7 @@ pub(crate) fn uses_custom_image_background(cx: &App) -> bool {
 
 fn load_background_image(
     path: &std::path::Path,
+    blur_radius: f32,
 ) -> Option<(Arc<RenderImage>, Option<BackgroundPalette>)> {
     // 以文件内容为准识别格式，避免图片扩展名与真实格式不一致时加载失败。
     let reader =
@@ -249,10 +249,10 @@ fn load_background_image(
             return None;
         }
     };
-    // 模糊交给 GPU 的 `blur()`，这里只降采样到最长边限制。
+    // 限制底图尺寸，Windows 保留原图供 GPU 按半径处理。
     let (w, h) = image.dimensions();
     let longest = w.max(h);
-    let mut image = if longest > BACKGROUND_IMAGE_MAX_DIMENSION {
+    let image = if longest > BACKGROUND_IMAGE_MAX_DIMENSION {
         let scale = BACKGROUND_IMAGE_MAX_DIMENSION as f32 / longest as f32;
         image::imageops::resize(
             &image,
@@ -264,6 +264,16 @@ fn load_background_image(
         image
     };
     let palette = BackgroundPalette::from_image(&image);
+    let radius = if blur_radius.is_finite() {
+        blur_radius
+    } else {
+        BACKGROUND_IMAGE_BLUR_FALLBACK
+    };
+    let mut image = if !cfg!(windows) && radius > 0.0 {
+        image::imageops::fast_blur(&image, radius)
+    } else {
+        image
+    };
     for pixel in image.pixels_mut() {
         pixel.0.swap(0, 2);
     }
@@ -278,9 +288,9 @@ pub(crate) fn background_palette(cx: &App) -> Option<BackgroundPalette> {
 }
 
 pub(crate) fn refresh_background_image(cx: &mut App) {
-    let configured_path = crate::config_runtime::appearance_config(cx)
-        .background_image_path
-        .map(PathBuf::from);
+    let appearance = crate::config_runtime::appearance_config(cx);
+    let blur_radius = appearance.background_image_blur;
+    let configured_path = appearance.background_image_path.map(PathBuf::from);
     if configured_path.as_ref().is_some_and(|path| !path.is_file()) {
         tracing::warn!("背景图片文件不存在，已使用纯色背景");
     }
@@ -294,7 +304,7 @@ pub(crate) fn refresh_background_image(cx: &mut App) {
         configured_path
             .filter(|path| path.is_file())
             .as_deref()
-            .and_then(load_background_image)
+            .and_then(|path| load_background_image(path, blur_radius))
     });
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -388,7 +398,7 @@ pub(crate) fn menu_window_colors(cx: &App) -> ThemeColor {
 fn menu_colors(mut colors: ThemeColor, material: WindowMaterial) -> ThemeColor {
     if material != WindowMaterial::Disabled {
         // 独立菜单已有窗口主遮罩，只沿用普通表面的 Alpha，保留菜单自己的色相。
-        colors.popover = with_alpha(colors.popover, colors.background.alpha);
+        colors.popover = with_alpha(colors.popover, colors.background.a);
     }
     colors
 }
@@ -500,10 +510,10 @@ fn apply_theme_colors(cx: &mut App) {
 
 fn material_window_color(base: Hsla, window_opacity: f32) -> Hsla {
     let opacity = window_opacity.clamp(WINDOW_MATERIAL_OPACITY_MIN, WINDOW_MATERIAL_OPACITY_MAX);
-    with_alpha(base, base.alpha * opacity)
+    with_alpha(base, base.a * opacity)
 }
 
-/// 浮于列表之上的毛玻璃表面：开启材质时与窗口色调一致并跟随材质不透明度，
+/// 浮于列表之上的表面：开启材质时与窗口色调一致并跟随材质不透明度，
 /// 关闭材质时使用调用方给出的颜色。
 pub(crate) fn overlay_surface_color(cx: &App, fallback: Hsla) -> Hsla {
     let appearance = crate::config_runtime::appearance_config(cx);
@@ -517,20 +527,26 @@ pub(crate) fn overlay_surface_color(cx: &App, fallback: Hsla) -> Hsla {
     )
 }
 
-/// 背景模糊跟随窗口材质，关闭材质时不创建模糊滤镜。
-pub(crate) fn with_backdrop_blur<E: Styled>(element: E, cx: &App) -> E {
-    let material = supported_material(crate::config_runtime::appearance_config(cx).window_material);
-    if material == WindowMaterial::Disabled {
-        element
-    } else {
-        element.backdrop_blur(px(18.0))
+/// 仅在材质开启时采样窗口内浮层下的内容，独立窗口沿用系统材质。
+pub(crate) fn blur_overlay<E: Styled>(mut element: E, cx: &App) -> E {
+    if cfg!(windows)
+        && supported_material(crate::config_runtime::appearance_config(cx).window_material)
+            != WindowMaterial::Disabled
+    {
+        element.style().backdrop_blur = Some(px(18.0));
     }
+    element
 }
 
-/// 设置页抽屉表面：开启材质时与浮层一致（窗口色调 + 背景模糊），关闭材质时完全不透明。
+/// 浮层与窗口共用材质色调，关闭材质时保持控件原有背景。
+pub(crate) fn overlay_surface<E: Styled>(element: E, fallback: Hsla, cx: &App) -> E {
+    blur_overlay(element.bg(overlay_surface_color(cx, fallback)), cx)
+}
+
+/// 设置页抽屉表面沿用浮层的窗口色调。
 pub(crate) fn sheet_surface<E: Styled>(element: E, cx: &App) -> E {
     let fallback = excluded_window_theme(cx).background;
-    with_backdrop_blur(element.bg(overlay_surface_color(cx, fallback)), cx)
+    overlay_surface(element, fallback, cx)
 }
 
 pub(crate) fn material_tint_color(
@@ -539,16 +555,16 @@ pub(crate) fn material_tint_color(
     window_opacity: f32,
 ) -> Hsla {
     let tint = material_window_color(base_background, window_opacity);
-    with_alpha(theme_background, tint.alpha)
+    with_alpha(theme_background, tint.a)
 }
 
 /// 普通表面轻覆盖，交互状态保留辨识度，浮层独立保证可读性。
 fn material_colors(base: ThemeColor) -> ThemeColor {
     let mut colors = base;
 
-    let surface = |color: Hsla, opacity| with_alpha(color, color.alpha * opacity);
-    let hover = |color: Hsla| with_alpha(color, color.alpha.min(0.20));
-    let active = |color: Hsla| with_alpha(color, color.alpha.min(0.28));
+    let surface = |color: Hsla, opacity| with_alpha(color, color.a * opacity);
+    let hover = |color: Hsla| with_alpha(color, color.a.min(0.20));
+    let active = |color: Hsla| with_alpha(color, color.a.min(0.28));
 
     colors.background = surface(base.background, 0.06);
     colors.title_bar = surface(base.title_bar, 0.08);
@@ -569,7 +585,6 @@ fn material_colors(base: ThemeColor) -> ThemeColor {
     colors.group_box = surface(base.group_box, 0.06);
     colors.description_list_label = surface(base.description_list_label, 0.06);
     colors.status_bar = surface(base.status_bar, 0.08);
-    colors.tiles = surface(base.tiles, 0.06);
     colors.button = surface(base.button, 0.12);
     colors.button_secondary = surface(base.button_secondary, 0.12);
     colors.skeleton = surface(base.skeleton, 0.12);
@@ -614,7 +629,7 @@ pub(crate) fn current_brightness(cx: &App) -> f32 {
 }
 
 fn with_alpha(mut color: Hsla, alpha: f32) -> Hsla {
-    color.alpha = alpha.clamp(0.0, 1.0);
+    color.a = alpha.clamp(0.0, 1.0);
     color
 }
 
@@ -659,40 +674,36 @@ mod tests {
 
     #[test]
     fn material_surfaces_preserve_theme_hues_and_existing_transparency() {
-        let base = ThemeColor {
-            background: gpui::hsla(0.6, 0.4, 0.3, 0.8),
-            secondary: gpui::hsla(0.2, 0.5, 0.6, 0.5),
-            tab: gpui::transparent_black(),
-            ..ThemeColor::default()
-        };
+        let mut base = *ThemeColor::light();
+        base.background = gpui::hsla(0.6, 0.4, 0.3, 0.8);
+        base.secondary = gpui::hsla(0.2, 0.5, 0.6, 0.5);
+        base.tab = gpui::transparent_black();
         let colors = material_colors(base);
 
         assert_eq!(colors.background, with_alpha(base.background, 0.8 * 0.06));
         assert_eq!(colors.secondary, with_alpha(base.secondary, 0.5 * 0.08));
-        assert_eq!(colors.tab.alpha, 0.0);
+        assert_eq!(colors.tab.a, 0.0);
     }
 
     #[test]
     fn nested_material_surfaces_keep_the_backdrop_visible() {
-        let base = ThemeColor::default();
+        let base = *ThemeColor::light();
         let colors = material_colors(base);
         let window = material_window_color(base.background, 0.5);
         let combined_alpha = 1.0
-            - (1.0 - window.alpha)
-                * (1.0 - colors.background.alpha)
-                * (1.0 - colors.secondary.alpha)
-                * (1.0 - colors.background.alpha);
+            - (1.0 - window.a)
+                * (1.0 - colors.background.a)
+                * (1.0 - colors.secondary.a)
+                * (1.0 - colors.background.a);
 
         assert!((0.5..0.6).contains(&combined_alpha));
-        assert!(colors.popover.alpha >= 0.9);
+        assert!(colors.popover.a >= 0.9);
     }
 
     #[test]
     fn standalone_menus_do_not_stack_a_dense_popover_over_the_window_tint() {
-        let base = ThemeColor {
-            popover: gpui::hsla(0.6, 0.4, 0.3, 1.0),
-            ..ThemeColor::default()
-        };
+        let mut base = *ThemeColor::light();
+        base.popover = gpui::hsla(0.6, 0.4, 0.3, 1.0);
         let colors = material_colors(base);
         for material in [
             WindowMaterial::Transparent,
@@ -702,25 +713,20 @@ mod tests {
         ] {
             let menu = menu_colors(colors, material);
             let window = material_window_color(base.background, 0.5);
-            let combined_alpha = 1.0 - (1.0 - window.alpha) * (1.0 - menu.popover.alpha);
+            let combined_alpha = 1.0 - (1.0 - window.a) * (1.0 - menu.popover.a);
 
             assert!((0.5..0.6).contains(&combined_alpha));
-            assert_eq!(
-                menu.popover,
-                with_alpha(base.popover, menu.background.alpha)
-            );
+            assert_eq!(menu.popover, with_alpha(base.popover, menu.background.a));
             assert_eq!(menu.popover_foreground, colors.popover_foreground);
         }
-        assert!(colors.popover.alpha >= 0.9);
+        assert!(colors.popover.a >= 0.9);
     }
 
     #[test]
     fn standalone_menus_preserve_the_original_surface_when_material_is_disabled() {
-        let base = ThemeColor {
-            background: gpui::hsla(0.1, 0.2, 0.3, 0.8),
-            popover: gpui::hsla(0.6, 0.4, 0.3, 0.7),
-            ..ThemeColor::default()
-        };
+        let mut base = *ThemeColor::light();
+        base.background = gpui::hsla(0.1, 0.2, 0.3, 0.8);
+        base.popover = gpui::hsla(0.6, 0.4, 0.3, 0.7);
         let menu = menu_colors(base, WindowMaterial::Disabled);
 
         assert_eq!(menu.popover, base.popover);
@@ -729,7 +735,7 @@ mod tests {
 
     #[test]
     fn material_preserves_text_borders_and_semantic_controls() {
-        let base = ThemeColor::default();
+        let base = *ThemeColor::light();
         let colors = material_colors(base);
 
         assert_eq!(colors.foreground, base.foreground);
@@ -745,17 +751,15 @@ mod tests {
 
     #[test]
     fn material_interaction_states_keep_authored_low_alpha() {
-        let base = ThemeColor {
-            list_hover: gpui::hsla(0.6, 0.5, 0.5, 0.16),
-            list_active: gpui::hsla(0.6, 0.5, 0.5, 0.12),
-            ..ThemeColor::default()
-        };
+        let mut base = *ThemeColor::light();
+        base.list_hover = gpui::hsla(0.6, 0.5, 0.5, 0.16);
+        base.list_active = gpui::hsla(0.6, 0.5, 0.5, 0.12);
         let colors = material_colors(base);
 
         assert_eq!(colors.list_hover, base.list_hover);
         assert_eq!(colors.list_active, base.list_active);
-        assert!(colors.button_active.alpha > colors.button_hover.alpha);
-        assert!(colors.button_hover.alpha > colors.button.alpha);
+        assert!(colors.button_active.a > colors.button_hover.a);
+        assert!(colors.button_hover.a > colors.button.a);
     }
 
     #[test]
@@ -763,7 +767,7 @@ mod tests {
         let base = gpui::hsla(0.6, 0.4, 0.3, 1.0);
         assert_eq!(material_window_color(base, 0.5), with_alpha(base, 0.5));
         assert_eq!(material_window_color(base, 1.0), base);
-        assert_eq!(material_window_color(with_alpha(base, 0.8), 0.5).alpha, 0.4);
+        assert_eq!(material_window_color(with_alpha(base, 0.8), 0.5).a, 0.4);
     }
 
     #[test]
@@ -781,10 +785,10 @@ mod tests {
     fn material_opacity_is_clamped_to_the_configured_range() {
         let base = gpui::hsla(0.6, 0.4, 0.3, 1.0);
         let lowest = material_window_color(base, 0.0);
-        assert_eq!(lowest.alpha, WINDOW_MATERIAL_OPACITY_MIN);
+        assert_eq!(lowest.a, WINDOW_MATERIAL_OPACITY_MIN);
 
         let highest = material_window_color(base, 10.0);
-        assert_eq!(highest.alpha, WINDOW_MATERIAL_OPACITY_MAX);
+        assert_eq!(highest.a, WINDOW_MATERIAL_OPACITY_MAX);
     }
 
     #[test]
@@ -795,6 +799,6 @@ mod tests {
             .save_with_format(&path, image::ImageFormat::Jpeg)
             .expect("应写入测试图片");
 
-        assert!(load_background_image(&path).is_some());
+        assert!(load_background_image(&path, 0.0).is_some());
     }
 }

@@ -1,17 +1,15 @@
 use crate::{ActiveTheme, Sizable, Size, StyledExt};
 use gpui::Bounds;
-use gpui::ColorExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, IntoElement, ParentElement,
     Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas, ease_in_out, px,
     relative,
 };
-use gpui_base::Progress as BaseProgress;
-use web_time::Duration;
+use gpui_base::{Progress as BaseProgress, Transition, transition};
 use std::f32::consts::TAU;
+use std::time::Duration;
 
-use super::ProgressState;
 use crate::plot::shape::{Arc, ArcData};
 
 /// A circular progress indicator element.
@@ -59,9 +57,14 @@ impl ProgressCircle {
 
     /// Set the percentage value of the progress circle.
     ///
-    /// The value should be between 0.0 and 100.0.
+    /// The value should be between 0.0 and 100.0. Values outside the range are
+    /// clamped, and `NaN` is treated as `0.0`.
     pub fn value(mut self, value: f32) -> Self {
-        self.value = value.clamp(0., 100.);
+        self.value = if value.is_nan() {
+            0.
+        } else {
+            value.clamp(0., 100.)
+        };
         self
     }
 
@@ -101,17 +104,8 @@ impl ProgressCircle {
                     .outer_radius(prepaint.actual_outer_radius);
 
                 arc.paint(
-                    &ArcData {
-                        data: &(),
-                        index: 0,
-                        value: 100.,
-                        start_angle: 0.,
-                        end_angle: TAU,
-                        pad_angle: 0.,
-                    },
+                    &ArcData::new(&(), 0, 100., 0., TAU),
                     color.opacity(0.2),
-                    None,
-                    None,
                     &prepaint.bounds,
                     window,
                 );
@@ -120,17 +114,8 @@ impl ProgressCircle {
                     let start_angle = (prepaint.start_value / 100.) * TAU;
                     let end_angle = (prepaint.end_value / 100.) * TAU;
                     arc.paint(
-                        &ArcData {
-                            data: &(),
-                            index: 1,
-                            value: prepaint.end_value,
-                            start_angle,
-                            end_angle,
-                            pad_angle: 0.,
-                        },
+                        &ArcData::new(&(), 1, prepaint.end_value, start_angle, end_angle),
                         color,
-                        None,
-                        None,
                         &prepaint.bounds,
                         window,
                     );
@@ -166,9 +151,17 @@ impl RenderOnce for ProgressCircle {
         let value = self.value;
         let loading = self.loading;
         let accessibility_label = self.accessibility_label;
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| ProgressState::new(value));
-        let prev_target = state.read(cx).target();
-        let has_changed = prev_target != value;
+        let animated_value = transition(
+            (self.id.clone(), "value"),
+            value,
+            Transition::new(cx.theme().motion_tokens().duration_normal)
+                .easing(cx.theme().motion_tokens().easing_move.clone()),
+            window,
+            cx,
+        )
+        // An overshooting theme curve may carry the value past either end, but
+        // the ring cannot sweep more than once around.
+        .clamp(0., 100.);
 
         let color = self.color.unwrap_or(cx.theme().progress_bar);
 
@@ -192,32 +185,7 @@ impl RenderOnce for ProgressCircle {
             .refine_style(&self.style)
             .children(self.children)
             .map(|this| {
-                if has_changed {
-                    let from = prev_target;
-                    state.read(cx).set_target(value);
-
-                    let duration = Duration::from_secs_f64(0.15);
-                    cx.spawn({
-                        let state = state.clone();
-                        async move |cx| {
-                            cx.background_executor().timer(duration).await;
-                            _ = state.update(cx, |this, _| {
-                                this.value = this.target();
-                            });
-                        }
-                    })
-                    .detach();
-
-                    this.with_animation(
-                        format!("progress-circle-{}", from),
-                        Animation::new(duration),
-                        move |this, delta| {
-                            let v = from + (value - from) * delta;
-                            this.child(Self::render_circle(0., v, color))
-                        },
-                    )
-                    .into_any_element()
-                } else if loading {
+                if loading {
                     this.with_animation(
                         "progress-circle-loading",
                         Animation::new(Duration::from_secs(1)).repeat(),
@@ -229,7 +197,7 @@ impl RenderOnce for ProgressCircle {
                     )
                     .into_any_element()
                 } else {
-                    this.child(Self::render_circle(0., value, color))
+                    this.child(Self::render_circle(0., animated_value, color))
                         .into_any_element()
                 }
             })
@@ -239,6 +207,21 @@ impl RenderOnce for ProgressCircle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_finite_values_clamp_to_the_range() {
+        assert_eq!(ProgressCircle::new("progress").value(f32::NAN).value, 0.);
+        assert_eq!(
+            ProgressCircle::new("progress").value(f32::INFINITY).value,
+            100.
+        );
+        assert_eq!(
+            ProgressCircle::new("progress")
+                .value(f32::NEG_INFINITY)
+                .value,
+            0.
+        );
+    }
 
     #[test]
     fn stores_an_explicit_accessibility_label() {

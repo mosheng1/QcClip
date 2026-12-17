@@ -119,14 +119,6 @@ struct TagReorderOffsetElement {
     delta: f32,
 }
 
-impl IntoElement for TagReorderOffsetElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TagReorderOffsetElement {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -285,7 +277,7 @@ fn parse_tag_color(color: &str, fallback: Hsla) -> Hsla {
         && value.chars().all(|character| character.is_ascii_hexdigit())
         && let Ok(value) = u32::from_str_radix(value, 16)
     {
-        return gpui::rgb_to_hsla(rgb(value));
+        return gpui::Hsla::from(rgb(value));
     }
     fallback
 }
@@ -397,8 +389,8 @@ fn tag_chip(
         }));
 
     let preview_size_for_prepaint = preview_size.clone();
-    chip = chip.on_prepaint(move |prepaint, _, _| {
-        preview_size_for_prepaint.set(Some(prepaint.bounds.size));
+    chip = chip.on_prepaint_bounds(move |prepaint, _, _| {
+        preview_size_for_prepaint.set(Some(prepaint.size));
     });
     if dragging {
         chip = chip.invisible();
@@ -559,7 +551,7 @@ fn render_tag_drag_preview(
         .text_size(ui_rem(11.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(foreground)
-        .bg(gpui::ColorExt::opacity(
+        .bg(gpui::Hsla::opacity(
             if selected {
                 &theme.primary
             } else {
@@ -770,10 +762,9 @@ fn render_panel(
         .overflow_hidden()
         .occlude()
         .bg(panel_background)
-        .when(
-            !(external.is_some() && appearance.window_material == WindowMaterial::CustomImage),
-            |this| crate::window_material::with_backdrop_blur(this, cx),
-        )
+        .when(external.is_none(), |this| {
+            crate::window_material::blur_overlay(this, cx)
+        })
         .border(px(0.5))
         .border_color(theme.border)
         .when(!material_enabled, |this| this.shadow_lg())

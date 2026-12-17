@@ -82,7 +82,7 @@ mod native {
     };
 
     const SUBCLASS_ID: usize = 1;
-    /// 与 vendor/gpui-windows 渲染器约定的窗口属性，值为物理像素圆角半径。
+    /// 与 vendor/gpui-renderer-d3d11 渲染器约定的窗口属性，值为物理像素圆角半径。
     const CORNER_RADIUS_PROP: windows::core::PCWSTR = windows::core::w!("GpuiWindowCornerRadius");
 
     fn physical_radius(dpi: u32) -> usize {

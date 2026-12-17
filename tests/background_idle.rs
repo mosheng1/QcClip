@@ -1,5 +1,7 @@
 #![allow(dead_code, unused_imports)]
 
+extern crate gpui_kit as gpui;
+
 #[path = "../src/platform/input.rs"]
 mod input;
 #[path = "../src/services/updates/schedule.rs"]

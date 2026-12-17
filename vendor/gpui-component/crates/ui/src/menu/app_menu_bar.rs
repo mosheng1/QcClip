@@ -1,3 +1,4 @@
+use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     InteractiveElementExt as _, Selectable, Sizable,
     actions::{Cancel, SelectLeft, SelectRight},
@@ -5,12 +6,13 @@ use crate::{
     global_state::GlobalState,
     h_flex,
     menu::PopupMenu,
+    scroll::ScrollableMask,
 };
 use gpui::{
     App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, OwnedMenu, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
-    deferred, div, prelude::FluentBuilder, px,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
 const CONTEXT: &str = "AppMenuBar";
@@ -27,6 +29,7 @@ pub struct AppMenuBar {
     menus: Vec<Entity<AppMenu>>,
     selected_index: Option<usize>,
     action_context: Option<FocusHandle>,
+    scroll_handle: ScrollHandle,
 }
 
 impl AppMenuBar {
@@ -37,6 +40,7 @@ impl AppMenuBar {
                 selected_index: None,
                 action_context: None,
                 menus: Vec::new(),
+                scroll_handle: ScrollHandle::new(),
             };
             this.reload(cx);
             this
@@ -118,18 +122,25 @@ impl AppMenuBar {
 
 impl Render for AppMenuBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .id("app-menu-bar")
-            .role(Role::MenuBar)
-            .key_context(CONTEXT)
-            .on_action(cx.listener(Self::on_move_left))
-            .on_action(cx.listener(Self::on_move_right))
-            .on_action(cx.listener(Self::on_cancel))
+        div()
+            .relative()
             .size_full()
-            .gap_x_1()
-            .overflow_x_scroll()
-            .lock_scroll_axis()
-            .children(self.menus.clone())
+            .child(
+                h_flex()
+                    .id("app-menu-bar")
+                    .role(Role::MenuBar)
+                    .key_context(CONTEXT)
+                    .on_action(cx.listener(Self::on_move_left))
+                    .on_action(cx.listener(Self::on_move_right))
+                    .on_action(cx.listener(Self::on_cancel))
+                    .size_full()
+                    .gap_x_1()
+                    .overflow_x_scroll()
+                    .lock_scroll_axis()
+                    .track_scroll(&self.scroll_handle)
+                    .children(self.menus.clone()),
+            )
+            .child(ScrollableMask::vertical_wheel(&self.scroll_handle))
     }
 }
 
@@ -162,7 +173,8 @@ impl AppMenu {
         })
     }
 
-    fn is_selected(&self, cx: &App) -> bool {
+    /// Whether this menu's popup is the one the menu bar currently has open.
+    fn is_open(&self, cx: &App) -> bool {
         self.menu_bar.read(cx).selected_index == Some(self.ix)
     }
 
@@ -175,8 +187,10 @@ impl AppMenu {
         let popup_menu = match self.popup_menu.as_ref() {
             None => {
                 let items = self.menu.items.clone();
+                let name = self.name.clone();
                 let popup_menu = PopupMenu::build(window, cx, |menu, window, cx| {
-                    menu.with_menu_items(items, window, cx)
+                    menu.accessibility_label(name)
+                        .with_menu_items(items, window, cx)
                 });
                 popup_menu.update(cx, |menu, cx| {
                     menu.set_action_context(action_context.clone(), cx);
@@ -231,9 +245,9 @@ impl AppMenu {
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_selected = self.is_selected(cx);
+        let is_open = self.is_open(cx);
         _ = self.menu_bar.update(cx, |state, cx| {
-            let new_ix = if is_selected { None } else { Some(self.ix) };
+            let new_ix = if is_open { None } else { Some(self.ix) };
             state.set_selected_index(new_ix, window, cx);
         });
     }
@@ -256,7 +270,7 @@ impl AppMenu {
 
 impl Render for AppMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_selected = self.is_selected(cx);
+        let is_open = self.is_open(cx);
 
         div()
             .id(self.ix)
@@ -268,7 +282,7 @@ impl Render for AppMenu {
                     .compact()
                     .ghost()
                     .label(self.name.clone())
-                    .selected(is_selected)
+                    .open(is_open)
                     .on_mouse_down(
                         MouseButton::Left,
                         window.listener_for(&cx.entity(), move |this, _, window, cx| {
@@ -281,19 +295,22 @@ impl Render for AppMenu {
                     .on_click(cx.listener(Self::handle_trigger_click)),
             )
             .on_hover(cx.listener(Self::handle_hover))
-            .when(is_selected, |this| {
-                this.child(deferred(
-                    anchored()
-                        .anchor(gpui::Anchor::TopLeft)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(
-                            div()
-                                .size_full()
-                                .occlude()
-                                .top_1()
-                                .child(self.build_popup_menu(window, cx)),
-                        ),
-                ))
+            .when(is_open, |this| {
+                this.child(
+                    deferred(
+                        anchored()
+                            .anchor(gpui::Anchor::TopLeft)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .occlude()
+                                    .top_1()
+                                    .child(self.build_popup_menu(window, cx)),
+                            ),
+                    )
+                    .extend_beyond_window(cx),
+                )
             })
     }
 }
@@ -331,6 +348,7 @@ mod tests {
                     menus: Vec::new(),
                     selected_index: None,
                     action_context: None,
+                    scroll_handle: ScrollHandle::new(),
                 }),
                 first_focus,
                 second_focus,

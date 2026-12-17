@@ -323,7 +323,7 @@ impl StickyService {
         let view_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let view_slot_for_build = view_slot.clone();
         let window = cx
-            .open_window(
+            .open_window_sync(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(window_bounds)),
                     titlebar: Some(TitlebarOptions {

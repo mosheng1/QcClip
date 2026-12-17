@@ -26,7 +26,7 @@ use std::{
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, Modifiers, Pixels, Point,
-    RenderImage, ScrollWheelEvent, Subscription, Task, Window, px,
+    RenderImage, ScrollEvent, Subscription, Task, Window, px,
 };
 use gpui_component::{
     ReorderableVirtualListSizes, VirtualListScrollHandle,
