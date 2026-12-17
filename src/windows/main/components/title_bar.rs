@@ -85,7 +85,7 @@ pub fn render(
         let input_border = if input_focused {
             theme.ring
         } else {
-            theme.input
+            theme.input.opacity(0.32)
         };
         let search_input_for_mouse = search_input.clone();
         let has_search_text = !search_input.read(cx).value().is_empty();
@@ -361,38 +361,7 @@ pub fn render(
             .px_2();
     }
 
-    let border = match position {
-        TitlebarPosition::Top => div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .h(px(0.5))
-            .bg(theme.title_bar_border),
-        TitlebarPosition::Bottom => div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .top_0()
-            .h(px(0.5))
-            .bg(theme.title_bar_border),
-        TitlebarPosition::Left => div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .bottom_0()
-            .w(px(0.5))
-            .bg(theme.title_bar_border),
-        TitlebarPosition::Right => div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .bottom_0()
-            .w(px(0.5))
-            .bg(theme.title_bar_border),
-    };
-
-    titlebar.child(border)
+    titlebar
 }
 
 const VERTICAL_SEARCH_TEXT_WIDTH: Pixels = px(12.0);
