@@ -501,6 +501,13 @@ fn read_appearance(object: &Map<String, Value>, warnings: &mut Vec<String>) -> A
             default.only_show_notes,
             warnings,
         ),
+        show_surrounding_whitespace: read_field(
+            object,
+            "showSurroundingWhitespace",
+            "appearance.showSurroundingWhitespace",
+            default.show_surrounding_whitespace,
+            warnings,
+        ),
         pinned_item_border: read_field(
             object,
             "pinnedItemBorder",

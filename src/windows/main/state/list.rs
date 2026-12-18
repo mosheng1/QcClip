@@ -195,7 +195,7 @@ impl MainWindow {
         self.loading_page_range = Some(offset..page_end);
         let generation = self.query_generation;
         let policy = crate::config_runtime::history_config(cx);
-        let query = self.page_query(offset, page_size);
+        let query = self.page_query(offset, page_size, cx);
         let active_tab = self.active_tab;
         let history_repository = self.history_repository.clone();
         let favorite_repository = self.favorite_repository.clone();
@@ -870,7 +870,7 @@ impl MainWindow {
         }
         let generation = self.query_generation;
         let policy = crate::config_runtime::history_config(cx);
-        let query = self.page_query(0, 1);
+        let query = self.page_query(0, 1, cx);
         let active_tab = self.active_tab;
         let history_repository = self.history_repository.clone();
         let favorite_repository = self.favorite_repository.clone();
@@ -989,7 +989,7 @@ impl MainWindow {
         }
         let generation = self.query_generation;
         let policy = crate::config_runtime::history_config(cx);
-        let query = self.page_query(0, 1);
+        let query = self.page_query(0, 1, cx);
         let repository = self.history_repository.clone();
         let query_task = cx.background_spawn(async move {
             let record = repository.find_by_id_scoped(history_id, &query, &policy)?;
@@ -1047,7 +1047,7 @@ impl MainWindow {
         }
         let generation = self.query_generation;
         let policy = crate::config_runtime::history_config(cx);
-        let query = self.page_query(0, 1);
+        let query = self.page_query(0, 1, cx);
         let active_tab = self.active_tab;
         let history_repository = self.history_repository.clone();
         let favorite_repository = self.favorite_repository.clone();
@@ -1339,7 +1339,7 @@ impl MainWindow {
         }
         let generation = self.query_generation;
         let policy = crate::config_runtime::history_config(cx);
-        let query = self.page_query(0, 1);
+        let query = self.page_query(0, 1, cx);
         let active_tab = self.active_tab;
         let repository = self.history_repository.clone();
         let favorite_repository = self.favorite_repository.clone();
@@ -1417,13 +1417,15 @@ impl MainWindow {
         query
     }
 
-    pub(super) fn page_query(&self, offset: usize, page_size: usize) -> HistoryQuery {
+    pub(super) fn page_query(&self, offset: usize, page_size: usize, cx: &App) -> HistoryQuery {
         let mut query = self.history_query();
         query.offset = u32::try_from(offset).unwrap_or(u32::MAX);
         query.limit = u32::try_from(page_size)
             .unwrap_or(u32::MAX)
             .min(MAX_QUERY_PAGE_SIZE as u32);
         query.preview_char_limit = Some(LIST_PREVIEW_CHAR_LIMIT);
+        query.trim_preview_whitespace =
+            !crate::config_runtime::appearance_config(cx).show_surrounding_whitespace;
         query.load_image_sources = true;
         query.load_html_content = true;
         query.html_content_char_limit = Some(LIST_PREVIEW_CHAR_LIMIT);

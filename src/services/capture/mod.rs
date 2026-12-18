@@ -1,6 +1,7 @@
 mod hash;
 mod persistence;
 mod preview;
+mod preview_rebuild;
 mod text_merge;
 
 #[cfg(test)]

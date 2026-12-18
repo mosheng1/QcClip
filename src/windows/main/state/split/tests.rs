@@ -1407,3 +1407,20 @@ fn tags_panel_visibility_changes_only_on_click_in_both_modes(cx: &mut gpui::Test
         );
     }
 }
+
+#[gpui::test]
+fn background_progress_keeps_other_tasks_visible(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let window = fixture.open_window(cx);
+    fixture.main.update(cx, |main, cx| {
+        main.set_background_progress("main.background.preview_rebuild", Some((1, 3)), cx);
+        main.set_background_progress("main.gallery.importing", Some((2, 5)), cx);
+    });
+    draw_window(window, cx);
+    fixture.main.update(cx, |main, cx| {
+        main.set_background_progress("main.background.preview_rebuild", None, cx);
+        assert_eq!(main.background_progress.len(), 1);
+        assert_eq!(main.background_progress["main.gallery.importing"], (2, 5));
+    });
+    draw_window(window, cx);
+}

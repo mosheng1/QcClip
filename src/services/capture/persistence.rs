@@ -27,8 +27,8 @@ const DEFAULT_INLINE_THRESHOLD: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct CaptureService {
-    database: Database,
-    blob_store: RawBlobStore,
+    pub(super) database: Database,
+    pub(super) blob_store: RawBlobStore,
     application_icon_store: ApplicationIconStore,
     inline_threshold: usize,
 }

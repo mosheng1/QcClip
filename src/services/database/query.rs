@@ -66,6 +66,7 @@ pub struct HistoryQuery {
     pub limit: u32,
     /// 列表预览文本的最大字符数；为 `None` 时不裁剪。
     pub preview_char_limit: Option<usize>,
+    pub trim_preview_whitespace: bool,
     /// 是否加载图片和文件列表的原始数据引用。
     pub load_image_sources: bool,
     /// 是否加载 HTML 原始内容供界面渲染。
@@ -86,6 +87,7 @@ impl Default for HistoryQuery {
             offset: 0,
             limit: 100,
             preview_char_limit: None,
+            trim_preview_whitespace: false,
             load_image_sources: false,
             load_html_content: false,
             html_content_char_limit: None,
@@ -471,6 +473,33 @@ pub(super) fn load_preview_options(
             blob_byte_length,
             blob_relative_path,
         );
+        if query.trim_preview_whitespace && preview.role() == FormatRole::PlainText {
+            let leading = preview.text.len() - preview.text.trim_start().len();
+            if leading > 0
+                && leading == preview.text.len()
+                && let Some(limit) = query.preview_char_limit
+            {
+                // 整段预览都是空白时才补读，避免正文被截断在列表预览范围之外。
+                preview.text = connection.query_row(
+                    "SELECT preview_text FROM clipboard_formats
+                     WHERE item_id = ?1 AND format_namespace = ?2 AND format_key = ?3",
+                    rusqlite::params![item_id, preview.format_namespace, preview.format_key],
+                    |row| {
+                        let text = row.get_ref(0)?.as_str().map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })?;
+                        Ok(text.trim_start().chars().take(limit).collect())
+                    },
+                )?;
+            } else if leading > 0 {
+                preview.text.drain(..leading);
+            }
+            preview.text.truncate(preview.text.trim_end().len());
+        }
         if supported_storage && query.load_html_content && preview.role() == FormatRole::Html {
             preview.html_content =
                 load_html_content_source(source, query.html_content_char_limit, blob_store)?;

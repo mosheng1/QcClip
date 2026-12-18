@@ -218,6 +218,7 @@ impl MainWindow {
             self.ensure_image_library_loaded(cx);
         }
         self.restart_clipboard_listener(cx);
+        self.start_preview_rebuild(cx);
         cx.notify();
     }
 
@@ -285,7 +286,7 @@ impl MainWindow {
         self.pending_selection_index = None;
         self.loading_page_range = None;
         let policy = crate::config_runtime::history_config(cx);
-        let query = self.page_query(0, INITIAL_PAGE_SIZE);
+        let query = self.page_query(0, INITIAL_PAGE_SIZE, cx);
         let active_tab = self.active_tab;
         let history_repository = self.history_repository.clone();
         let favorite_repository = self.favorite_repository.clone();

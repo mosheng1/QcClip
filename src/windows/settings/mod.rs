@@ -627,6 +627,14 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
         },
         SearchTargetSpec {
             page: ListPreview,
+            title_key: "settings.personalization.show_surrounding_whitespace",
+            description_key: Some(
+                "settings.personalization.show_surrounding_whitespace_description",
+            ),
+            ratio: 0.36,
+        },
+        SearchTargetSpec {
+            page: ListPreview,
             title_key: "settings.list_preview.time_format",
             description_key: Some("settings.list_preview.time_format_description"),
             ratio: 0.38,

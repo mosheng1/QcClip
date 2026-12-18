@@ -145,7 +145,7 @@ impl MainWindow {
             previous_order: self.list_order_ids.clone(),
             ids: ids.clone(),
         };
-        let query = self.page_query(0, MAX_QUERY_PAGE_SIZE);
+        let query = self.page_query(0, MAX_QUERY_PAGE_SIZE, cx);
         let policy = crate::config_runtime::history_config(cx);
         let history = self.history_repository.clone();
         let favorites = self.favorite_repository.clone();

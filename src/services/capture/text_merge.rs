@@ -19,7 +19,9 @@ pub(super) const CANDIDATE_QUERY: &str = "SELECT i.id FROM clipboard_items i
              LEFT JOIN clipboard_history h ON h.item_id = i.id
              WHERE i.id IN (
                  SELECT item_id FROM clipboard_formats
-                 WHERE format_kind = 'text' AND substr(preview_text, 1, 128) = ?3 AND +preview_text = ?1
+                 WHERE format_kind = 'text'
+                   AND substr(preview_text, 1, 128) IN (substr(?1, 1, 128), substr(?3, 1, 128), substr(?1 || char(13, 10), 1, 128))
+                   AND +preview_text IN (?1, ?3, ?1 || char(13, 10))
                  UNION
                  SELECT item_id FROM clipboard_formats
                  WHERE format_kind = 'text' AND substr(preview_text, 1, 128) IS NULL
@@ -62,10 +64,9 @@ pub(super) fn find_text_merge(
     let candidates = {
         // 预览仅缩小查询范围，候选必须再用完整原文校验，不能直接据此合并。
         let mut statement = transaction.prepare(CANDIDATE_QUERY)?;
-        // 一元加号阻止 SQLite 将完整相等条件传播到 substr 表达式，保证使用前缀索引。
-        let prefix: String = text.trim().chars().take(128).collect();
+        // 同时匹配原文、旧版裁剪后的预览和 Excel 单元格附带的换行。
         statement
-            .query_map(params![text.trim(), exact_id, prefix], |row| {
+            .query_map(params![text, exact_id, text.trim()], |row| {
                 row.get::<_, i64>(0)
             })?
             .collect::<Result<Vec<_>, _>>()?

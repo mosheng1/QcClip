@@ -216,6 +216,26 @@ impl SettingsWindowView {
                     )
                 }
             });
+        let show_surrounding_whitespace_switch =
+            Switch::new("settings-show-surrounding-whitespace")
+                .large()
+                .checked(appearance.show_surrounding_whitespace)
+                .accessibility_label(
+                    translator.translate("settings.personalization.show_surrounding_whitespace"),
+                )
+                .on_click({
+                    let view = view.clone();
+                    let save_error = appearance_save_error.clone();
+                    move |checked, _, cx| {
+                        persist_appearance_change(
+                            view.clone(),
+                            "显示文本首尾空白",
+                            move |appearance| appearance.show_surrounding_whitespace = *checked,
+                            save_error.clone(),
+                            cx,
+                        )
+                    }
+                });
         let gallery_gif_autoplay_switch = Switch::new("settings-gallery-gif-autoplay")
             .large()
             .checked(appearance.gallery_gif_autoplay)
@@ -459,6 +479,20 @@ impl SettingsWindowView {
             .child(
                 self.setting_row(
                     theme,
+                    translator.translate("settings.personalization.show_surrounding_whitespace"),
+                    Some(
+                        translator
+                            .translate(
+                                "settings.personalization.show_surrounding_whitespace_description",
+                            )
+                            .into(),
+                    ),
+                    show_surrounding_whitespace_switch,
+                ),
+            )
+            .child(
+                self.setting_row(
+                    theme,
                     translator.translate("settings.list_preview.time_format"),
                     Some(
                         translator
@@ -659,6 +693,7 @@ fn reset_list_preview_appearance_fields(appearance: &mut AppearanceConfig) {
     appearance.list_time_format = default.list_time_format;
     appearance.adaptive_max_lines = default.adaptive_max_lines;
     appearance.only_show_notes = default.only_show_notes;
+    appearance.show_surrounding_whitespace = default.show_surrounding_whitespace;
     appearance.item_display = default.item_display;
     appearance.pinned_item_border = default.pinned_item_border;
     appearance.pasted_item_border = default.pasted_item_border;

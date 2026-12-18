@@ -1,4 +1,5 @@
 mod actions;
+mod background;
 mod emoji;
 mod gallery;
 mod heatmap;
@@ -323,6 +324,8 @@ pub struct MainWindow {
     pub(super) pending_gallery_image_drops: Vec<Arc<RenderImage>>,
     pub(crate) gallery_hovered_image: Option<PathBuf>,
     pub(crate) gallery_drop_hovering: bool,
+    pub(crate) background_progress: std::collections::BTreeMap<&'static str, (u64, u64)>,
+    preview_rebuild_task: Option<Task<()>>,
     pub(crate) gallery_import_progress: Option<GalleryImportProgress>,
     pub(super) _clipboard_monitor: Option<ClipboardMonitor>,
     pub(super) clipboard_listener_task: Option<Task<()>>,
@@ -584,6 +587,8 @@ impl MainWindow {
             pending_gallery_image_drops: Vec::new(),
             gallery_hovered_image: None,
             gallery_drop_hovering: false,
+            background_progress: Default::default(),
+            preview_rebuild_task: None,
             gallery_import_progress: None,
             _clipboard_monitor: clipboard_monitor,
             clipboard_listener_task: None,

@@ -138,8 +138,8 @@ fn preview_format(captured: &CapturedClipboard, format: &RawFormat) -> FormatPre
         FormatRole::Custom => ("无法预览的剪贴板内容".to_owned(), ContentKind::Custom),
         FormatRole::Internal => ("无法预览的剪贴板内容".to_owned(), ContentKind::Unknown),
     };
-    text = text.trim_matches('\0').trim().to_owned();
-    if text.is_empty() {
+    text = text.trim_matches('\0').to_owned();
+    if text.trim().is_empty() {
         text = if role == FormatRole::Html && content_kind == ContentKind::Image {
             "图片（HTML）".to_owned()
         } else {
@@ -270,7 +270,7 @@ pub fn select_default_preview<'a>(
         .min_by_key(|preview| preview.format_order)
 }
 
-fn decode_text(format: &RawFormat) -> String {
+pub(super) fn decode_text(format: &RawFormat) -> String {
     let bytes = format.bytes.as_deref().unwrap_or_default();
     let is_utf16 = format.format_key.eq_ignore_ascii_case("CF_UNICODETEXT")
         || format.encoding.as_deref() == Some("utf-16le");
@@ -488,6 +488,22 @@ mod tests {
             0,
             true,
         )
+    }
+
+    #[test]
+    fn text_preview_preserves_surrounding_whitespace() {
+        let text = "    第一行\r\n\t第二行  \r\n";
+        let value = captured(RawFormat::captured(
+            "mime",
+            "text/plain",
+            "纯文本",
+            FormatKind::Text,
+            text.as_bytes().to_vec(),
+            0,
+            true,
+        ));
+        let preview = generate_preview(&value).expect("无法生成文本预览");
+        assert_eq!(preview.formats[0].text, text);
     }
 
     #[test]

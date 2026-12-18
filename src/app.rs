@@ -329,6 +329,7 @@ pub fn run() {
                             });
                             view.update(cx, |main_window, cx| {
                                 main_window.observe_window_bounds(window, cx);
+                                main_window.start_preview_rebuild(cx);
                             });
                             crate::windows::main::MainWindowService::set_main_view(
                                 view.clone(),

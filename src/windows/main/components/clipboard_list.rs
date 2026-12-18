@@ -2166,6 +2166,7 @@ fn render_item_surface<T>(
                     },
                 ));
     } else if let Some(color_preview) = display_preview
+        && color_preview.text.trim() == color_preview.text
         && let Some(color) = preview_color(Some(color_preview))
     {
         preview = preview.child(
@@ -2192,7 +2193,7 @@ fn render_item_surface<T>(
                         } else {
                             theme.foreground
                         })
-                        .child(color_preview.text.trim().to_owned()),
+                        .child(color_preview.text.clone()),
                 ),
         );
     } else {

@@ -2254,6 +2254,27 @@ mod tests {
     }
 
     #[test]
+    fn list_trims_preview_edges_and_preserves_internal_whitespace() {
+        let services = TestServices::new();
+        let original = "\n\t　    首行\n  次行 \r\n\t　";
+        services
+            .store(crate::services::capture::mock::MockClipboardSource::text(original).capture());
+        let full = services.repository.query(&HistoryQuery::default()).unwrap();
+        assert_eq!(full[0].preview_text, original);
+        for (limit, expected) in [(7, "首行\n  次行"), (12, "首行"), (300, "首行\n  次行")]
+        {
+            let query = HistoryQuery {
+                preview_char_limit: Some(limit),
+                trim_preview_whitespace: true,
+                ..HistoryQuery::default()
+            };
+            let rows = services.repository.query(&query).unwrap();
+            assert_eq!(rows[0].preview_text, expected);
+            assert_eq!(rows[0].preview_char_count, full[0].preview_char_count);
+        }
+    }
+
+    #[test]
     fn query_truncates_primary_and_all_format_previews_to_limit() {
         let services = TestServices::new();
         let text = RawFormat::captured(

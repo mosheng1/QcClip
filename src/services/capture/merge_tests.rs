@@ -973,3 +973,75 @@ fn excel_multi_cell_ranges_and_embedded_images_are_not_treated_as_single_text() 
         .retain(|format| format.format_key != "registered:XML Spreadsheet");
     assert_ne!(fixture.store(&opaque), id);
 }
+
+#[test]
+fn preview_rebuild_resumes_and_only_restores_verified_whitespace() {
+    let fixture = Fixture::new(8);
+    fixture.store(&text("  abc"));
+    let long = format!("\t{}\r\n", "x".repeat(2 * 1024 * 1024));
+    fixture.store(&text(&long));
+    fixture.store(&text("  xyz"));
+    let db = fixture.database.connect().unwrap();
+    db.execute_batch("UPDATE clipboard_formats SET preview_text = trim(preview_text, char(9, 10, 13, 32)), preview_char_count = 3;
+        UPDATE clipboard_items SET preview_text = trim(preview_text, char(9, 10, 13, 32)), preview_char_count = 3;
+        UPDATE clipboard_formats SET preview_text = '其他预览' WHERE preview_text = 'xyz';").unwrap();
+    assert!(fixture.capture.preview_rebuild_pending().unwrap());
+    assert_eq!(
+        fixture.capture.rebuild_preview_batch().unwrap(),
+        Some((0, 3, false))
+    );
+    assert_eq!(
+        fixture.capture.rebuild_preview_batch().unwrap(),
+        Some((2, 3, true))
+    );
+    let resumed = CaptureService::new(fixture.database.clone(), fixture.blobs.clone());
+    assert_eq!(
+        resumed.rebuild_preview_batch().unwrap(),
+        Some((3, 3, false))
+    );
+    assert!(!resumed.preview_rebuild_pending().unwrap());
+    assert_eq!(resumed.rebuild_preview_batch().unwrap(), None);
+    let count: i64 = db.query_row("SELECT count(*) FROM clipboard_formats f JOIN clipboard_items i ON i.id = f.item_id
+        WHERE f.preview_text = i.preview_text AND f.preview_char_count = i.preview_char_count
+        AND ((f.preview_text = '  abc' AND f.preview_char_count = 5) OR (f.preview_text = ?1 AND f.preview_char_count = ?2))",
+        params![long, long.len() as i64 - 1], |row| row.get(0)).unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(
+        db.query_row(
+            "SELECT preview_text FROM clipboard_formats ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "其他预览"
+    );
+}
+
+#[test]
+fn preview_rebuild_repairs_invalid_utf8_and_continues_the_batch() {
+    let fixture = Fixture::new(65536);
+    fixture.store(&text("  中文"));
+    fixture.store(&text("  next"));
+    let db = fixture.database.connect().unwrap();
+    db.execute_batch(
+        "UPDATE clipboard_formats SET preview_text = CASE preview_text
+            WHEN '  中文' THEN CAST(x'FF' AS TEXT) ELSE 'next' END;
+         UPDATE clipboard_items SET preview_text = (SELECT preview_text FROM clipboard_formats
+            WHERE item_id = clipboard_items.id);",
+    )
+    .unwrap();
+    assert!(fixture.capture.preview_rebuild_pending().unwrap());
+    fixture.capture.rebuild_preview_batch().unwrap();
+    assert_eq!(
+        fixture.capture.rebuild_preview_batch().unwrap(),
+        Some((2, 2, true))
+    );
+    let restored: i64 = db.query_row(
+        "SELECT count(*) FROM clipboard_formats f JOIN clipboard_items i ON i.id = f.item_id
+         WHERE f.preview_text = i.preview_text AND f.preview_text = CAST(f.inline_data AS TEXT)
+           AND f.preview_char_count = i.preview_char_count AND f.preview_char_count = length(f.preview_text)",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(restored, 2);
+    assert!(!fixture.capture.preview_rebuild_pending().unwrap());
+}

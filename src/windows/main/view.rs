@@ -261,6 +261,10 @@ impl Render for MainWindow {
             root = root.child(tags_panel::render(self, window, cx, false));
         }
 
+        for (&title, &(completed, total)) in &self.background_progress {
+            root = root.child(render_background_progress(title, completed, total, cx));
+        }
+
         if let Some(title_key) = blocking_operation {
             root = root
                 .capture_any_mouse_down(|_, window, cx| {
@@ -578,6 +582,61 @@ impl MainWindow {
             .child(self.render_clipboard_content(window, cx))
             .into_any_element()
     }
+}
+
+fn render_background_progress(
+    title: &str,
+    completed: u64,
+    total: u64,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let ratio = completed.min(total) as f32 / total.max(1) as f32;
+    let label = if total == 0 {
+        "…".to_owned()
+    } else {
+        format!(
+            "{completed}/{total}  {}%",
+            completed.saturating_mul(100) / total
+        )
+    };
+    div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(ui_rem(8.0))
+                .px(ui_rem(10.0))
+                .py(ui_rem(4.0))
+                .text_size(ui_rem(12.0))
+                .text_color(theme.foreground)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(crate::i18n::translator(cx).translate(title)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(ui_rem(3.0))
+                .bg(theme.border)
+                .child(div().h_full().w(gpui::relative(ratio)).bg(theme.primary)),
+        )
 }
 
 fn render_blocking_operation_overlay(title_key: &str, cx: &App) -> AnyElement {

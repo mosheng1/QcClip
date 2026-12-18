@@ -855,6 +855,9 @@ pub(crate) fn set_appearance_config(
 }
 
 fn apply_appearance_change(previous: &AppearanceConfig, current: &AppearanceConfig, cx: &mut App) {
+    if previous.show_surrounding_whitespace != current.show_surrounding_whitespace {
+        crate::windows::main::MainWindowService::refresh_history(cx);
+    }
     #[cfg(windows)]
     if previous.background_image_blur != current.background_image_blur
         && !appearance_requires_theme_refresh(previous, current)
