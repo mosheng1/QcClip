@@ -34,6 +34,32 @@ impl MenuRect {
     }
 }
 
+pub(super) fn aims_at_submenu(
+    origin: gpui::Point<f32>,
+    position: gpui::Point<f32>,
+    child: MenuRect,
+    tolerance: f32,
+) -> bool {
+    // 子菜单很高时，三角区也会覆盖接近竖直的换行轨迹。
+    let dx = position.x - origin.x;
+    let dy = position.y - origin.y;
+    if dy.abs() > dx.abs() * 1.5 + tolerance {
+        return false;
+    }
+    let edge = if origin.x < child.x {
+        child.x
+    } else if origin.x > child.right() {
+        child.right()
+    } else {
+        return false;
+    };
+    let progress = dx / (edge - origin.x);
+    progress > 0.0
+        && progress <= 1.0
+        && position.y >= origin.y + (child.y - origin.y) * progress - tolerance
+        && position.y <= origin.y + (child.bottom() - origin.y) * progress + tolerance
+}
+
 pub(super) fn max_menu_height(screen: MenuRect) -> f32 {
     (screen.height * MENU_MAX_HEIGHT_RATIO).max(1.0)
 }
@@ -211,6 +237,28 @@ fn clamp_axis(value: f32, min: f32, max: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::windows::menu::{MenuActionId, MenuItem};
+
+    #[test]
+    fn submenu_aim_protects_diagonal_motion_only_toward_the_open_side() {
+        let origin = gpui::point(100.0, 100.0);
+        let right = MenuRect::new(200.0, 90.0, 100.0, 180.0);
+        let left = MenuRect::new(-100.0, -60.0, 100.0, 180.0);
+        let aims = |x, y, bounds| aims_at_submenu(origin, gpui::point(x, y), bounds, 4.0);
+        assert!(aims(150.0, 170.0, right));
+        assert!(aims(50.0, 30.0, left));
+        assert!(!aims(100.0, 140.0, right));
+        assert!(!aims(90.0, 105.0, right));
+        assert!(!aims(110.0, 150.0, right));
+
+        let tall = MenuRect::new(200.0, 90.0, 100.0, 600.0);
+        assert!(aims(140.0, 140.0, tall));
+        assert!(!aims_at_submenu(
+            gpui::point(140.0, 140.0),
+            gpui::point(145.0, 170.0),
+            tall,
+            4.0,
+        ));
+    }
 
     #[test]
     fn root_menu_is_clamped_to_work_area() {

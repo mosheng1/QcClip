@@ -269,6 +269,13 @@ impl MenuService {
         close_menu_windows(handles, cx);
     }
 
+    pub(super) fn window_bounds(&self, generation: u64, level: usize) -> Option<MenuRect> {
+        self.windows
+            .get(level)
+            .filter(|entry| entry.generation == generation)?
+            .bounds
+    }
+
     pub(super) fn set_window_bounds(&mut self, generation: u64, level: usize, bounds: MenuRect) {
         if let Some(entry) = self
             .windows

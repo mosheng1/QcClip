@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
 use gpui::prelude::*;
 use gpui::{
@@ -17,7 +17,8 @@ use super::{
     },
     layout::{
         MENU_ITEM_HEIGHT, MENU_MIN_WIDTH, MENU_PADDING_Y, MENU_SEPARATOR_HEIGHT, MenuDirection,
-        MenuRect, fit_root_bounds, fit_submenu_bounds, max_menu_height, submenu_item_bounds,
+        MenuRect, aims_at_submenu, fit_root_bounds, fit_submenu_bounds, max_menu_height,
+        submenu_item_bounds,
     },
     model::{MenuItem, MenuItemKind, MenuModel, MenuPosition},
     service::{MenuActionHandler, MenuService, SubmenuRequest, open_popup_window},
@@ -57,7 +58,9 @@ pub(super) struct MenuWindowView {
     placement: MenuPlacement,
     entrance: MenuPopupEntrance,
     resolved_direction: Cell<Option<MenuDirection>>,
-    active_child: Cell<Option<usize>>,
+    active_child: Option<usize>,
+    aim_origin: Option<gpui::Point<f32>>,
+    pending_hover: Option<(usize, gpui::Task<()>)>,
     scroll_handle: ScrollHandle,
     on_action: MenuActionHandler,
     popup: window::BorderlessPopup,
@@ -91,7 +94,9 @@ impl MenuWindowView {
             placement,
             entrance: MenuPopupEntrance::default(),
             resolved_direction: Cell::new(None),
-            active_child: Cell::new(None),
+            active_child: None,
+            aim_origin: None,
+            pending_hover: None,
             scroll_handle: ScrollHandle::new(),
             on_action,
             popup,
@@ -105,19 +110,82 @@ impl MenuWindowView {
             .unwrap_or_else(|| window.scale_factor().max(1.0))
     }
 
-    fn on_item_hover(&self, index: usize, hovered: bool, window: &Window, cx: &mut Context<Self>) {
-        if !hovered {
+    fn pointer_position(&self, window: &Window) -> Option<gpui::Point<f32>> {
+        let bounds = self.entrance.current_bounds()?;
+        let position = window.mouse_position();
+        let scale = self.display_scale_factor(window);
+        Some(gpui::point(
+            bounds.x + f32::from(position.x) * scale,
+            bounds.y + f32::from(position.y) * scale,
+        ))
+    }
+
+    fn hover_pending(&self, index: usize) -> bool {
+        self.pending_hover
+            .as_ref()
+            .is_some_and(|(row, _)| *row == index)
+    }
+
+    fn on_item_hover(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let position = self.pointer_position(window);
+        if self.active_child == Some(index) {
+            self.pending_hover = None;
+            self.aim_origin = position;
             return;
         }
+        let scale = self.display_scale_factor(window);
+        if let (Some(origin), Some(position)) = (self.aim_origin, position)
+            && let Some(child) = cx
+                .global::<MenuService>()
+                .window_bounds(self.generation, self.level + 1)
+        {
+            // 累积一小段位移再更新方向，避免单个像素的抖动打断斜向移动。
+            let dx = (position.x - origin.x).abs();
+            let dy = (position.y - origin.y).abs();
+            if self.hover_pending(index) && dx.max(dy) < 4.0 * scale {
+                return;
+            }
+            if aims_at_submenu(origin, position, child, 4.0 * scale) {
+                let changed_row = !self.hover_pending(index);
+                if changed_row || dx >= 8.0 * scale {
+                    self.aim_origin = Some(position);
+                    let task = cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(85))
+                            .await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.pending_hover = None;
+                            if window.is_window_hovered() {
+                                this.activate_item(index, window, cx);
+                            }
+                            cx.notify();
+                        });
+                    });
+                    self.pending_hover = Some((index, task));
+                    if changed_row {
+                        cx.notify();
+                    }
+                }
+                return;
+            }
+        }
+        self.activate_item(index, window, cx);
+    }
+
+    fn activate_item(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        self.pending_hover = None;
         let Some(item) = self.menu.items().get(index) else {
             return;
         };
         if item.has_children() && item.enabled {
-            self.active_child.set(Some(index));
+            self.active_child = Some(index);
+            self.aim_origin = self.pointer_position(window);
             self.open_child_menu(index, self.display_scale_factor(window), cx);
-        } else {
-            self.active_child.set(None);
+        } else if self.active_child.take().is_some() {
+            self.aim_origin = None;
             self.close_child_menu(cx);
+        } else {
+            return;
         }
         cx.notify();
     }
@@ -171,6 +239,9 @@ impl MenuWindowView {
     }
 
     fn click_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hover_pending(index) {
+            self.activate_item(index, window, cx);
+        }
         let Some(item) = self.menu.items().get(index) else {
             return;
         };
@@ -343,7 +414,7 @@ impl MenuWindowView {
         } else {
             colors.muted_foreground
         };
-        let is_active = self.active_child.get() == Some(index);
+        let is_active = self.active_child == Some(index) && self.pending_hover.is_none();
         let icon = item.icon.clone();
         let check_icon_path = item.check_state.icon_path();
         let icon_color = icon.as_ref().and_then(|icon| icon.color);
@@ -365,7 +436,17 @@ impl MenuWindowView {
             .when(!enabled, |style| style.opacity(0.5))
             .hover(|style| style.bg(colors.accent))
             .on_hover(cx.listener(move |this, hovered, window, cx| {
-                this.on_item_hover(index, *hovered, window, cx);
+                if *hovered {
+                    this.on_item_hover(index, window, cx);
+                } else if this.hover_pending(index) {
+                    this.pending_hover = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(move |this, _, window, cx| {
+                if this.active_child == Some(index) || this.hover_pending(index) {
+                    this.on_item_hover(index, window, cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
