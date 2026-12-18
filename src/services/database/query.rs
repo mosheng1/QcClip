@@ -165,11 +165,7 @@ pub(super) fn append_search_filter(
     // 仅在搜索连接上按需映射数据库页，减少长预览跨页读取的开销。
     connection.execute_batch("PRAGMA mmap_size = 2147483648")?;
     // 与 SQLite LIKE 一致，仅忽略 ASCII 大小写。直接匹配借用的字节，避免复制或转换整段预览。
-    let matcher = regex::bytes::RegexBuilder::new(&regex::escape(search))
-        .case_insensitive(true)
-        .unicode(false)
-        .build()
-        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+    let matcher = search_matcher(search)?;
     connection.create_scalar_function(
         "search_contains",
         1,
@@ -198,6 +194,101 @@ pub(super) fn append_search_filter(
           ))"
         .to_owned(),
     );
+    Ok(())
+}
+
+fn search_matcher(search: &str) -> Result<regex::bytes::Regex, HistoryQueryError> {
+    regex::bytes::RegexBuilder::new(&regex::escape(search))
+        .case_insensitive(true)
+        .unicode(false)
+        .build()
+        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)).into())
+}
+
+// 仅为当前页取摘要。匹配器使用 UTF-8 字节偏移，最多向前回溯 12 个字符。
+fn excerpt(
+    bytes: &[u8],
+    matcher: &regex::bytes::Regex,
+    limit: usize,
+    note: bool,
+) -> Option<Arc<crate::domain::clipboard::SearchExcerpt>> {
+    let hit = matcher.find(bytes)?;
+    let mut start = hit.start();
+    let matched = std::str::from_utf8(hit.as_bytes())
+        .ok()?
+        .chars()
+        .take(limit)
+        .count();
+    for _ in 0..12.min(limit.saturating_sub(matched)) {
+        if start == 0 || matches!(bytes[start - 1], b'\n' | b'\r') {
+            break;
+        }
+        start -= 1;
+        while start > 0 && bytes[start] & 0xc0 == 0x80 {
+            start -= 1;
+        }
+    }
+    let mut end = bytes.len().min(start + 4 * limit);
+    while end > start && end < bytes.len() && bytes[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    let value = std::str::from_utf8(&bytes[start..end]).ok()?;
+    let mut text = String::new();
+    if start > 0 && matched < limit.saturating_sub(12) {
+        text.push('…');
+    }
+    let prefix = text.len();
+    text.extend(value.chars().take(limit - usize::from(prefix > 0)));
+    let mut highlights = matcher
+        .find_iter(&text.as_bytes()[prefix..])
+        .map(|m| m.start() + prefix..m.end() + prefix)
+        .collect::<Vec<_>>();
+    if highlights.is_empty() {
+        highlights.push(prefix..text.len());
+    }
+    Some(Arc::new(crate::domain::clipboard::SearchExcerpt {
+        text,
+        highlights,
+        note,
+    }))
+}
+
+pub(super) fn load_search_excerpts(
+    db: &Connection,
+    query: &HistoryQuery,
+    records: &mut [HistoryListRecord],
+) -> Result<(), HistoryQueryError> {
+    let (Some(term), Some(limit)) = (
+        query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        query.preview_char_limit.filter(|&v| v > 0),
+    ) else {
+        return Ok(());
+    };
+    let limit = limit.min(300);
+    let matcher = search_matcher(term)?;
+    let mut statement = db.prepare(
+        "SELECT preview_text FROM clipboard_items WHERE id=?1
+        UNION ALL SELECT preview_text FROM clipboard_formats WHERE item_id=?1 AND preview_shared=0",
+    )?;
+    for record in records {
+        record.search_excerpt = excerpt(record.note_text.as_bytes(), &matcher, limit, true);
+        if record.search_excerpt.is_some() {
+            continue;
+        }
+        let mut rows = statement.query([record.item_id])?;
+        while let Some(row) = rows.next()? {
+            if let ValueRef::Text(text) = row.get_ref(0)?
+                && let Some(found) = excerpt(text, &matcher, limit, false)
+            {
+                record.search_excerpt = Some(found);
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -286,9 +377,7 @@ pub(super) fn stream_search_rows(
         {
             let records = if let Some(load) = load_first.take() {
                 // 命中 ID 和首批详情来自同一读快照，无需再次匹配长文本。
-                let mut page = query.clone();
-                page.search = None;
-                load(&page, &batch.ids)?
+                load(query, &batch.ids)?
             } else {
                 Vec::new()
             };
@@ -329,6 +418,7 @@ pub(super) fn collect_order_snapshot(
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HistoryListRecord {
+    pub search_excerpt: Option<Arc<crate::domain::clipboard::SearchExcerpt>>,
     /// 当前列表关系 ID：历史查询返回历史 ID，收藏查询返回收藏 ID。
     pub history_id: HistoryItemId,
     pub item_id: ClipboardItemId,
@@ -798,6 +888,27 @@ pub(super) fn preview_text_expression(column: &str, preview_char_limit: Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_excerpt_uses_character_context_and_byte_highlights() {
+        let matcher = search_matcher("目标abc").unwrap();
+        let text = format!(
+            "{}\n🙂目标AbC 目标ABC{}",
+            "长".repeat(1024),
+            "文".repeat(512)
+        );
+        let hit = excerpt(text.as_bytes(), &matcher, 300, false).unwrap();
+        assert!(hit.text.starts_with("…🙂目标AbC"));
+        assert_eq!(hit.text.chars().count(), 300);
+        assert_eq!(
+            hit.highlights
+                .iter()
+                .map(|r| &hit.text[r.clone()])
+                .collect::<Vec<_>>(),
+            ["目标AbC", "目标ABC"]
+        );
+        assert!(excerpt("无关文字".as_bytes(), &matcher, 300, false).is_none());
+    }
 
     #[test]
     fn all_filter_states_convert_to_query_parameters() {

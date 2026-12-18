@@ -640,6 +640,7 @@ impl Focusable for MainWindow {
 
 fn record_to_list_item(record: HistoryListRecord) -> ClipboardListItem {
     ClipboardListItem {
+        search_excerpt: record.search_excerpt,
         history_id: record.history_id,
         item_id: record.item_id,
         favorite_id: record.favorite_id,

@@ -756,6 +756,7 @@ mod item_display_tests {
     fn both_context_menus_offer_pin_and_open_containing_folder_actions() {
         let translator = Translator::builtin(Locale::zh_cn());
         let mut item = ClipboardListItem {
+            search_excerpt: None,
             history_id: 1,
             item_id: 1,
             favorite_id: Some(2),
