@@ -105,6 +105,8 @@ pub struct ReconcileReport {
 
 #[derive(Debug, Error)]
 pub enum RawBlobError {
+    #[error("共享位图的还原信息、长度或哈希无效")]
+    InvalidDib,
     #[error("无法创建原始数据目录“{path}”：{source}")]
     CreateDirectory {
         path: PathBuf,

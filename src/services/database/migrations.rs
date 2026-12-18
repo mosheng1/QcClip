@@ -76,6 +76,7 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), DatabaseError> 
         transaction
             .execute_batch(INITIAL_SCHEMA)
             .map_err(|source| DatabaseError::Migration { version: 1, source })?;
+        install_storage_schema(&transaction)?;
         ensure_capture_indexes(&transaction)?;
         transaction
             .execute_batch(include_str!("sync.sql"))
@@ -117,8 +118,29 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), DatabaseError> 
             .commit()
             .map_err(|source| DatabaseError::Migration { version: 2, source })?;
     }
+    if matches!(version, 1 | 2) {
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|source| DatabaseError::Migration { version: 3, source })?;
+        validate_write_schema(&transaction)?;
+        install_storage_schema(&transaction)?;
+        ensure_capture_indexes(&transaction)?;
+        transaction
+            .commit()
+            .map_err(|source| DatabaseError::Migration { version: 3, source })?;
+    }
     // 高版本只核验兼容性，不回写版本号，也不执行旧程序的初始化语句。
     validate_schema(connection)
+}
+
+fn install_storage_schema(db: &Connection) -> Result<(), DatabaseError> {
+    db.execute_batch("ALTER TABLE clipboard_formats ADD COLUMN dib_recipe BLOB
+        CHECK(dib_recipe IS NULL OR (format_key='CF_DIB' AND format_kind='image'
+        AND storage_kind='external' AND length(dib_recipe) IN (41,53)));
+        ALTER TABLE clipboard_formats ADD COLUMN preview_shared INTEGER NOT NULL DEFAULT 0 CHECK(preview_shared IN (0,1));
+        UPDATE database_compatibility SET minimum_read_version=2, minimum_write_version=2;
+        PRAGMA user_version=3;")
+        .map_err(|source| DatabaseError::Migration {version:3,source})
 }
 
 pub(super) fn validate_schema(connection: &Connection) -> Result<(), DatabaseError> {

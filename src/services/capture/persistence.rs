@@ -276,7 +276,38 @@ impl CaptureService {
         };
         let mut total_bytes = 0_i64;
 
-        for (index, format) in captured.formats.iter().enumerate() {
+        // 先保存共享基础，写入顺序不影响原始 format_order。
+        let external_image = |key: &str| {
+            captured.formats.iter().position(|f| {
+                f.format_key == key
+                    && f.format_namespace == "windows"
+                    && f.format_kind == FormatKind::Image
+                    && f.capture_state.has_data()
+                    && f.bytes
+                        .as_ref()
+                        .is_some_and(|b| b.len() > self.inline_threshold)
+            })
+        };
+        let shared = external_image("CF_DIB")
+            .zip(external_image("CF_DIBV5"))
+            .and_then(|(d, v)| {
+                crate::services::storage::dib::recipe(
+                    captured.formats[d].bytes.as_deref()?,
+                    captured.formats[v].bytes.as_deref()?,
+                )
+                .map(|recipe| (d, v, recipe))
+            });
+        let base = shared.as_ref().map(|s| s.1);
+        let mut base_blob = None;
+        for index in base
+            .into_iter()
+            .chain((0..captured.formats.len()).filter(|&i| Some(i) != base))
+        {
+            let format = &captured.formats[index];
+            let dib_recipe = shared
+                .as_ref()
+                .filter(|s| s.0 == index)
+                .map(|s| s.2.as_slice());
             let is_primary = index == primary_index;
             let native_format_id = format.native_format_id.map(i64::from);
             let data_hash = hashed.format_hashes[index]
@@ -307,7 +338,9 @@ impl CaptureService {
                     CaptureError::InvalidFormat(format!("格式“{}”缺少原始字节", format.format_name))
                 })?;
                 total_bytes = total_bytes.saturating_add(bytes.len() as i64);
-                if bytes.len() <= self.inline_threshold {
+                if dib_recipe.is_some() {
+                    ("external", None, base_blob, bytes.len() as i64)
+                } else if bytes.len() <= self.inline_threshold {
                     ("inline", Some(bytes), None, bytes.len() as i64)
                 } else if let Some(blob_id) = data_hash.and_then(|hash| reusable_blobs.get(hash)) {
                     // 已在加载合并候选时校验过原文件，同一事务内直接复用，避免重新压缩和落盘。
@@ -322,6 +355,9 @@ impl CaptureService {
                 ("none", None, None, 0)
             };
 
+            if Some(index) == base {
+                base_blob = blob_id;
+            }
             transaction.execute(
                 "INSERT INTO clipboard_formats (
                     uuid, item_id, format_order, format_namespace, format_key,
@@ -330,14 +366,14 @@ impl CaptureService {
                     restore_state, restore_error_code, restore_error_message,
                     mime_type, encoding, capture_state, error_code, error_message,
                     preview_text, preview_char_count, preview_content_kind,
-                    image_width, image_height, created_at
+                    image_width, image_height, created_at, dib_recipe
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5,
                     ?6, ?7, ?8, ?9,
                     ?10, ?11, ?12, ?13, ?14,
                     ?15, ?16, ?17,
                     ?18, ?19, ?20, ?21, ?22,
-                    ?23, ?24, ?25, ?26, ?27, ?28
+                    ?23, ?24, ?25, ?26, ?27, ?28, ?29
                  )",
                 params![
                     Uuid::new_v4().to_string(),
@@ -368,6 +404,7 @@ impl CaptureService {
                     image_width,
                     image_height,
                     timestamp,
+                    dib_recipe,
                 ],
             )?;
         }
@@ -561,7 +598,7 @@ fn find_legacy_duplicate_item(
             let mut statement = transaction.prepare(
                 "SELECT f.format_namespace, f.format_key, f.format_name,
                         f.capture_state, f.storage_kind, f.inline_data,
-                        b.sha256, b.byte_length, b.relative_path
+                        b.sha256, b.byte_length, b.relative_path, f.dib_recipe,f.byte_length,f.data_hash
                  FROM clipboard_formats AS f
                  LEFT JOIN binary_blobs AS b ON b.id = f.blob_id
                  WHERE f.item_id = ?1
@@ -579,6 +616,7 @@ fn find_legacy_duplicate_item(
                         row.get::<_, Option<Vec<u8>>>(6)?,
                         row.get::<_, Option<i64>>(7)?,
                         row.get::<_, Option<String>>(8)?,
+                        crate::services::storage::dib::DibRecipe::read(row, 9)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?
@@ -595,6 +633,7 @@ fn find_legacy_duplicate_item(
             blob_hash,
             blob_length,
             blob_path,
+            recipe,
         ) in formats
         {
             if !matches!(capture_state.as_str(), "captured" | "generated")
@@ -618,6 +657,7 @@ fn find_legacy_duplicate_item(
                     };
                     blob_store
                         .read(&RawBlob::from_record(hash, length, path))
+                        .and_then(|bytes| crate::services::storage::dib::restore(bytes, recipe))
                         .ok()
                 }
                 _ => None,

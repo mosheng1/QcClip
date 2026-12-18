@@ -1867,7 +1867,9 @@ fn image_meta_byte_length(
     }
     loaded_byte_length.or_else(|| match source? {
         ImagePreviewSource::Inline { bytes } => Some(bytes.len() as u64),
-        ImagePreviewSource::External { byte_length, .. } => Some(*byte_length),
+        ImagePreviewSource::External {
+            byte_length, dib, ..
+        } => Some(dib.as_ref().map_or(*byte_length, |r| r.length)),
     })
 }
 
@@ -4283,6 +4285,7 @@ pub(in crate::windows::main) mod tests {
             bytes: vec![0; 1234].into(),
         };
         let external = ImagePreviewSource::External {
+            dib: None,
             sha256: [0; 32],
             byte_length: 5678,
             relative_path: "图片.raw".into(),

@@ -106,7 +106,7 @@ pub fn load_formats(
     item_id: i64,
 ) -> Result<CapturedClipboard> {
     let raw_size: i64 = connection.query_row(
-        "SELECT COALESCE(SUM(COALESCE(length(f.inline_data), b.byte_length, 0)), 0)
+        "SELECT COALESCE(SUM(MAX(f.byte_length, COALESCE(length(f.inline_data), b.byte_length, 0))), 0)
         FROM clipboard_formats f LEFT JOIN binary_blobs b ON b.id = f.blob_id
         WHERE f.item_id = ?1 AND f.capture_state IN ('captured', 'generated')",
         [item_id],
@@ -116,7 +116,7 @@ pub fn load_formats(
         return fail("原始格式快照超过事件上限，已停止读取");
     }
     let mut statement = connection.prepare("SELECT f.format_namespace, f.format_key, f.format_name, f.format_kind,
-        f.mime_type, f.encoding, f.is_primary, f.inline_data, b.sha256, b.byte_length, b.relative_path
+        f.mime_type, f.encoding, f.is_primary, f.inline_data, b.sha256, b.byte_length, b.relative_path, f.dib_recipe,f.byte_length,f.data_hash
         FROM clipboard_formats f LEFT JOIN binary_blobs b ON b.id = f.blob_id
         WHERE f.item_id = ?1 AND f.capture_state IN ('captured', 'generated') ORDER BY f.format_order")?;
     let rows = statement.query_map([item_id], |r| {
@@ -132,6 +132,7 @@ pub fn load_formats(
             r.get::<_, Option<Vec<u8>>>(8)?,
             r.get::<_, Option<i64>>(9)?,
             r.get::<_, Option<String>>(10)?,
+            crate::services::storage::dib::DibRecipe::read(r, 11)?,
         ))
     })?;
     let mut captured = CapturedClipboard {
@@ -141,8 +142,20 @@ pub fn load_formats(
         source_application: SourceApplication::default(),
     };
     for row in rows {
-        let (namespace, key, name, kind, mime, encoding, primary, inline, hash, length, path) =
-            row?;
+        let (
+            namespace,
+            key,
+            name,
+            kind,
+            mime,
+            encoding,
+            primary,
+            inline,
+            hash,
+            length,
+            path,
+            recipe,
+        ) = row?;
         let bytes = if let Some(bytes) = inline {
             bytes
         } else {
@@ -158,6 +171,7 @@ pub fn load_formats(
                 path.ok_or_else(|| super::Error::Message("原始资源缺失".into()))?,
             ))?
         };
+        let bytes = crate::services::storage::dib::restore(bytes, recipe)?;
         let mut format = RawFormat::captured(
             namespace,
             key,

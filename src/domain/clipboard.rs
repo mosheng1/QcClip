@@ -36,6 +36,7 @@ pub enum ImagePreviewSource {
         bytes: Arc<[u8]>,
     },
     External {
+        dib: Option<crate::services::storage::dib::DibRecipe>,
         sha256: [u8; 32],
         byte_length: u64,
         relative_path: String,

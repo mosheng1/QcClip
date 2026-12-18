@@ -432,7 +432,7 @@ fn load_capture(
                 f.native_format_id, f.format_kind, f.capture_state, f.restore_state,
                 f.inline_data, b.sha256, b.byte_length, b.relative_path,
                 f.encoding, f.mime_type, f.error_code, f.error_message,
-                f.restore_error_code, f.restore_error_message, f.is_primary, f.storage_kind
+                f.restore_error_code, f.restore_error_message, f.is_primary, f.storage_kind, f.dib_recipe, f.byte_length, f.data_hash
          FROM clipboard_formats f LEFT JOIN binary_blobs b ON b.id = f.blob_id
          WHERE f.item_id = ?1 ORDER BY f.format_order",
     )?;
@@ -482,7 +482,10 @@ fn load_capture(
                     })?;
                     let length = u64::try_from(length)
                         .map_err(|_| CaptureError::InvalidFormat("外部格式长度无效".to_owned()))?;
-                    Some(blob_store.read(&RawBlob::from_record(hash, length, path))?)
+                    Some(crate::services::storage::dib::restore(
+                        blob_store.read(&RawBlob::from_record(hash, length, path))?,
+                        crate::services::storage::dib::DibRecipe::read(row, 20)?,
+                    )?)
                 }
                 "none" => None,
                 _ => return Ok(None),

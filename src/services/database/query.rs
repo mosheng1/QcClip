@@ -480,7 +480,7 @@ pub(super) fn load_preview_options(
             END,
             b.sha256,
             b.byte_length,
-            b.relative_path, f.item_id
+            b.relative_path, f.item_id, f.dib_recipe,f.byte_length,f.data_hash
          FROM clipboard_formats AS f
          LEFT JOIN binary_blobs AS b ON b.id = f.blob_id
          WHERE f.item_id IN ({placeholders})
@@ -505,6 +505,7 @@ pub(super) fn load_preview_options(
             row.get::<_, Option<i64>>(14)?,
             row.get::<_, Option<String>>(15)?,
             row.get::<_, i64>(16)?,
+            crate::services::storage::dib::DibRecipe::read(row, 17)?,
         ))
     })?;
     let mut groups = HashMap::<_, (Vec<FormatPreview>, Vec<Option<ImagePreviewSource>>)>::new();
@@ -527,6 +528,7 @@ pub(super) fn load_preview_options(
             blob_byte_length,
             blob_relative_path,
             item_id,
+            dib,
         ) = row?;
         let (previews, image_sources) = groups.entry(item_id).or_default();
         let char_count = char_count.unwrap_or(0);
@@ -602,7 +604,7 @@ pub(super) fn load_preview_options(
                 FormatKind::Image | FormatKind::FileList
             )
         {
-            image_sources.push(load_image_preview_source(source)?);
+            image_sources.push(load_image_preview_source(source, dib)?);
         } else {
             image_sources.push(None);
         }
@@ -746,6 +748,7 @@ fn load_image_preview_source(
         Option<i64>,
         Option<String>,
     ),
+    dib: Option<crate::services::storage::dib::DibRecipe>,
 ) -> Result<Option<ImagePreviewSource>, HistoryQueryError> {
     match source {
         (storage_kind, Some(bytes), None, None, None) if storage_kind == "inline" => {
@@ -768,6 +771,7 @@ fn load_image_preview_source(
                 )
             })?;
             Ok(Some(ImagePreviewSource::External {
+                dib,
                 sha256,
                 byte_length,
                 relative_path,

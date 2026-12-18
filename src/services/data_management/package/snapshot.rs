@@ -194,9 +194,23 @@ pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
             return invalid("数据包内的剪贴板内容校验失败");
         }
     }
-    let mismatch: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM clipboard_formats f JOIN binary_blobs b ON b.id=f.blob_id WHERE f.data_hash<>b.sha256 OR f.byte_length<>b.byte_length)", [], |r| r.get(0))?;
+    let mismatch: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM clipboard_formats f JOIN binary_blobs b ON b.id=f.blob_id WHERE f.dib_recipe IS NULL AND (f.data_hash<>b.sha256 OR f.byte_length<>b.byte_length))", [], |r| r.get(0))?;
     if mismatch {
         return invalid("数据包资源与剪贴板格式不一致");
+    }
+    let mut shared=connection.prepare("SELECT b.sha256,b.byte_length,b.relative_path,f.dib_recipe,f.byte_length,f.data_hash FROM clipboard_formats f JOIN binary_blobs b ON b.id=f.blob_id WHERE f.dib_recipe IS NOT NULL")?;
+    let mut shared_rows = shared.query([])?;
+    while let Some(row) = shared_rows.next()? {
+        let blob = RawBlob::from_record(
+            row.get(0)?,
+            row.get::<_, i64>(1)? as u64,
+            row.get::<_, String>(2)?,
+        );
+        let recipe = crate::services::storage::dib::DibRecipe::read(row, 3)?;
+        store
+            .read(&blob)
+            .and_then(|bytes| crate::services::storage::dib::restore(bytes, recipe))
+            .map_err(super::DataManagementError::Storage)?;
     }
     for row in rows(&connection, "application_icon_assets")? {
         let relative = text(&row, "relative_path")?.replace('\\', "/");
