@@ -178,279 +178,263 @@ fn open_main(
     let mut clipboard_monitor = clipboard_monitor;
     let mut clipboard_events = clipboard_events;
     let state_path = app_paths.state_path();
-    cx.defer(move |cx| {
-            crate::config_runtime::ConfigRuntime::install(&config_path, cx);
-            if crate::config_runtime::run_as_administrator(cx) {
-                match crate::platform::elevation::is_elevated() {
-                    Ok(true) => {}
-                    Ok(false) => match crate::platform::elevation::relaunch_elevated() {
-                        Ok(()) => {
-                            cx.quit();
-                            return;
-                        }
-                        Err(error) => tracing::error!("请求管理员权限启动失败：{error}"),
-                    },
-                    Err(error) => tracing::error!("读取管理员权限状态失败：{error}"),
+    crate::config_runtime::ConfigRuntime::install(&config_path, cx);
+    if crate::config_runtime::run_as_administrator(cx) {
+        match crate::platform::elevation::is_elevated() {
+            Ok(true) => {}
+            Ok(false) => match crate::platform::elevation::relaunch_elevated() {
+                Ok(()) => {
+                    cx.quit();
+                    return;
                 }
-            }
-            let auto_start_error = crate::platform::auto_start::set_enabled(
-                crate::config_runtime::launch_at_login(cx),
-                crate::config_runtime::run_as_administrator(cx),
-            )
-            .err();
-            if let Some(error) = &auto_start_error {
-                tracing::error!("同步开机自启设置失败：{error}");
-            }
-            DataManagementService::install(
-                _database.clone(),
-                _raw_blob_store.clone(),
-                app_paths.data_root().to_path_buf(),
-                app_paths.default_data_root().to_path_buf(),
-                app_paths.location_path(),
-                app_paths.is_portable(),
-                cx,
-            );
-            let history_policy = crate::config_runtime::history_config(cx);
-            if let Err(error) = cx
-                .global::<DataManagementService>()
-                .cleanup_history_on_startup(&history_policy)
-            {
-                tracing::error!("启动时清理待清理历史失败：{error}");
-            }
-            crate::state_runtime::StateRuntime::install(&state_path, cx);
-            crate::services::sound::install(
-                crate::config_runtime::sound_config(cx),
-                app_paths.sound_directory(),
-            );
-            let language = crate::config_runtime::interface_language(cx);
-            crate::i18n::install(crate::i18n::Locale::new(language.code()), cx);
-            crate::window_material::install(cx);
-            crate::ui::theme::install(cx);
-            match crate::platform::input::start() {
-                Ok(()) => tracing::info!("全局鼠标事件监听已启动"),
-                Err(error) => tracing::error!("无法启动全局鼠标事件监听：{error}"),
-            }
-            if crate::config_runtime::inactive_window_scroll_compatibility(cx)
-                && let Err(error) =
-                    crate::platform::input::set_inactive_window_scroll_compatibility(true)
-            {
-                tracing::error!("启动非焦点窗口滚轮兼容失败：{error}");
-            }
-            #[cfg(target_os = "windows")]
-            crate::platform::drag_preview::DragPreviewService::install(cx);
-            #[cfg(target_os = "windows")]
-            crate::platform::external_drag::ExternalDragService::install(cx);
-            DialogWindowService::install(cx);
-            MenuService::install(cx);
-            crate::windows::tooltip::TooltipService::install(cx);
-            crate::windows::preview::PreviewWindowService::install(
-                crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
-                cx,
-            );
-            crate::windows::settings::SettingsWindowService::install(cx);
-            crate::windows::onboarding::OnboardingWindowService::install(cx);
-            crate::services::sync::SyncService::install(
-                _database.clone(),
-                _raw_blob_store.clone(),
-                clipboard_write_suppressor.clone(),
-                cx,
-            );
-            crate::windows::notification::NotificationService::install(
-                history_repository.clone(),
-                crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
-                cx,
-            );
-            crate::windows::main::MainWindowService::install(cx);
-            crate::windows::quick_paste::QuickPasteWindowService::install(
-                history_repository.clone(),
-                favorite_repository.clone(),
-                paste_service.clone(),
-                crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
-                cx,
-            );
-            crate::windows::sticky::StickyService::install(
-                history_repository.clone(),
-                paste_service.clone(),
-                CustomTextService::new(_database.clone(), _raw_blob_store.clone()),
-                crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
-                cx,
-            );
-            crate::services::quick_favorite::QuickFavoriteService::install(
-                tag_repository.clone(),
-                CustomTextService::new(_database.clone(), _raw_blob_store.clone()),
-                favorite_repository.clone(),
-                capture_service.clone(),
-                clipboard_write_suppressor.clone(),
-                cx,
-            );
-            crate::hotkey::HotkeyRuntime::install(cx);
-            #[cfg(target_os = "windows")]
-            crate::services::tray::TrayService::install(cx);
+                Err(error) => tracing::error!("请求管理员权限启动失败：{error}"),
+            },
+            Err(error) => tracing::error!("读取管理员权限状态失败：{error}"),
+        }
+    }
+    let auto_start_error = crate::platform::auto_start::set_enabled(
+        crate::config_runtime::launch_at_login(cx),
+        crate::config_runtime::run_as_administrator(cx),
+    )
+    .err();
+    if let Some(error) = &auto_start_error {
+        tracing::error!("同步开机自启设置失败：{error}");
+    }
+    DataManagementService::install(
+        _database.clone(),
+        _raw_blob_store.clone(),
+        app_paths.data_root().to_path_buf(),
+        app_paths.default_data_root().to_path_buf(),
+        app_paths.location_path(),
+        app_paths.is_portable(),
+        cx,
+    );
+    let history_policy = crate::config_runtime::history_config(cx);
+    if let Err(error) = cx
+        .global::<DataManagementService>()
+        .cleanup_history_on_startup(&history_policy)
+    {
+        tracing::error!("启动时清理待清理历史失败：{error}");
+    }
+    crate::state_runtime::StateRuntime::install(&state_path, cx);
+    crate::services::sound::install(
+        crate::config_runtime::sound_config(cx),
+        app_paths.sound_directory(),
+    );
+    let language = crate::config_runtime::interface_language(cx);
+    crate::i18n::install(crate::i18n::Locale::new(language.code()), cx);
+    crate::window_material::install(cx);
+    crate::ui::theme::install(cx);
+    match crate::platform::input::start() {
+        Ok(()) => tracing::info!("全局鼠标事件监听已启动"),
+        Err(error) => tracing::error!("无法启动全局鼠标事件监听：{error}"),
+    }
+    if crate::config_runtime::inactive_window_scroll_compatibility(cx)
+        && let Err(error) = crate::platform::input::set_inactive_window_scroll_compatibility(true)
+    {
+        tracing::error!("启动非焦点窗口滚轮兼容失败：{error}");
+    }
+    #[cfg(target_os = "windows")]
+    crate::platform::drag_preview::DragPreviewService::install(cx);
+    #[cfg(target_os = "windows")]
+    crate::platform::external_drag::ExternalDragService::install(cx);
+    DialogWindowService::install(cx);
+    MenuService::install(cx);
+    crate::windows::tooltip::TooltipService::install(cx);
+    crate::windows::preview::PreviewWindowService::install(
+        crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
+        cx,
+    );
+    crate::windows::settings::SettingsWindowService::install(cx);
+    crate::windows::onboarding::OnboardingWindowService::install(cx);
+    crate::services::sync::SyncService::install(
+        _database.clone(),
+        _raw_blob_store.clone(),
+        clipboard_write_suppressor.clone(),
+        cx,
+    );
+    crate::windows::notification::NotificationService::install(
+        history_repository.clone(),
+        crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
+        cx,
+    );
+    crate::windows::main::MainWindowService::install(cx);
+    crate::windows::quick_paste::QuickPasteWindowService::install(
+        history_repository.clone(),
+        favorite_repository.clone(),
+        paste_service.clone(),
+        crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
+        cx,
+    );
+    crate::windows::sticky::StickyService::install(
+        history_repository.clone(),
+        paste_service.clone(),
+        CustomTextService::new(_database.clone(), _raw_blob_store.clone()),
+        crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
+        cx,
+    );
+    crate::services::quick_favorite::QuickFavoriteService::install(
+        tag_repository.clone(),
+        CustomTextService::new(_database.clone(), _raw_blob_store.clone()),
+        favorite_repository.clone(),
+        capture_service.clone(),
+        clipboard_write_suppressor.clone(),
+        cx,
+    );
+    crate::hotkey::HotkeyRuntime::install(cx);
+    #[cfg(target_os = "windows")]
+    crate::services::tray::TrayService::install(cx);
 
-            let clipboard = crate::config_runtime::clipboard_config(cx);
-            let state = crate::state_runtime::state(cx);
-            let layout = clipboard.effective_list_layout();
-            let (window_width, window_height) =
-                if layout == crate::config::ClipboardListLayout::Single {
-                    initial_window_size(&state.main_window)
-                } else {
-                    let size = state.main_window.restored_layout_size(layout);
-                    (size.width, size.height)
-                };
-            let default_bounds =
-                Bounds::centered(None, size(px(window_width), px(window_height)), cx);
-            let startup_edge = if crate::config_runtime::clipboard_config(cx).edge_hide {
-                crate::windows::main::MainWindowService::startup_edge_bounds(cx)
-            } else {
-                None
-            };
-            let (bounds, display_id, initially_visible) =
-                if let Some((bounds, display_id)) = startup_edge {
-                    (bounds, Some(display_id), true)
-                } else {
-                    (default_bounds, None, false)
-                };
-            let initial_logical_size = bounds.size;
+    let clipboard = crate::config_runtime::clipboard_config(cx);
+    let state = crate::state_runtime::state(cx);
+    let layout = clipboard.effective_list_layout();
+    let (window_width, window_height) = if layout == crate::config::ClipboardListLayout::Single {
+        initial_window_size(&state.main_window)
+    } else {
+        let size = state.main_window.restored_layout_size(layout);
+        (size.width, size.height)
+    };
+    let default_bounds = Bounds::centered(None, size(px(window_width), px(window_height)), cx);
+    let startup_edge = if crate::config_runtime::clipboard_config(cx).edge_hide {
+        crate::windows::main::MainWindowService::startup_edge_bounds(cx)
+    } else {
+        None
+    };
+    let (bounds, display_id, initially_visible) = if let Some((bounds, display_id)) = startup_edge {
+        (bounds, Some(display_id), true)
+    } else {
+        (default_bounds, None, false)
+    };
+    let initial_logical_size = bounds.size;
 
-            let main_window = cx
-                .open_window_sync(
-                    main_window_options(bounds, display_id),
-                    {
-                        let history_repository = history_repository.clone();
-                        let favorite_repository = favorite_repository.clone();
-                        let tag_repository = tag_repository.clone();
-                        let paste_service = paste_service.clone();
-                        let image_library =
-                            crate::services::image_library::ImageLibraryService::new(
-                                app_paths.image_library_directory(),
-                            );
-                        move |window, cx| {
-                            configure_window(window);
-                            // 客户区在调整框架后变大，窗口创建时读到的 viewport 尺寸已经过期。
-                            window.bounds_changed(cx);
-                            crate::window_material::register_window(window, cx);
-                            let monitor = clipboard_monitor.take();
-                            let events = clipboard_events.take();
-                            let view = cx.new(|cx| {
-                                let mut main_window = MainWindow::new(
-                                    history_repository.clone(),
-                                    favorite_repository.clone(),
-                                    tag_repository.clone(),
-                                    capture_service.clone(),
-                                    CustomTextService::new(
-                                        _database.clone(),
-                                        _raw_blob_store.clone(),
-                                    ),
-                                    paste_service.clone(),
-                                    _raw_blob_store.clone(),
-                                    image_library.clone(),
-                                    monitor,
-                                    clipboard_write_suppressor.clone(),
-                                    cx,
-                                );
-                                if initially_visible {
-                                    main_window.prepare_window_shown(cx);
-                                }
-                                main_window.refresh_tags(cx);
-                                main_window.refresh_history(cx);
-                                if let Some(events) = events {
-                                    main_window.start_clipboard_listener(events, cx);
-                                }
-                                main_window
-                            });
-                            view.update(cx, |main_window, cx| {
-                                main_window.observe_window_bounds(window, cx);
-                                main_window.start_preview_rebuild(cx);
-                            });
-                            crate::windows::main::MainWindowService::set_main_view(
-                                view.clone(),
-                                cx,
-                            );
-                            cx.new(|cx| crate::window_material::new_root(view, window, cx))
-                        }
-                    },
-                )
-                .unwrap_or_else(|error| {
-                    tracing::error!("无法创建剪贴板窗口：{error}");
-                    panic!("无法创建剪贴板窗口：{error}");
+    let main_window = cx
+        .open_window_sync(main_window_options(bounds, display_id), {
+            let history_repository = history_repository.clone();
+            let favorite_repository = favorite_repository.clone();
+            let tag_repository = tag_repository.clone();
+            let paste_service = paste_service.clone();
+            let image_library = crate::services::image_library::ImageLibraryService::new(
+                app_paths.image_library_directory(),
+            );
+            move |window, cx| {
+                configure_window(window);
+                // 客户区在调整框架后变大，窗口创建时读到的 viewport 尺寸已经过期。
+                window.bounds_changed(cx);
+                crate::window_material::register_window(window, cx);
+                let monitor = clipboard_monitor.take();
+                let events = clipboard_events.take();
+                let view = cx.new(|cx| {
+                    let mut main_window = MainWindow::new(
+                        history_repository.clone(),
+                        favorite_repository.clone(),
+                        tag_repository.clone(),
+                        capture_service.clone(),
+                        CustomTextService::new(_database.clone(), _raw_blob_store.clone()),
+                        paste_service.clone(),
+                        _raw_blob_store.clone(),
+                        image_library.clone(),
+                        monitor,
+                        clipboard_write_suppressor.clone(),
+                        cx,
+                    );
+                    if initially_visible {
+                        main_window.prepare_window_shown(cx);
+                    }
+                    main_window.refresh_tags(cx);
+                    main_window.refresh_history(cx);
+                    if let Some(events) = events {
+                        main_window.start_clipboard_listener(events, cx);
+                    }
+                    main_window
                 });
-            crate::windows::renderer_warning::check(main_window.into(), cx);
-            crate::windows::sticky::StickyService::restore(cx);
-            crate::windows::main::MainWindowService::set_window(
-                main_window.into(),
-                initially_visible,
-                initial_logical_size,
-                cx,
-            );
-            match crate::platform::single_instance::activation_requests(activation_path) {
-                Ok(receiver) => cx
-                    .spawn(async move |cx| {
-                        while let Ok(result) = receiver.recv().await {
-                            match result {
-                                Ok(()) => {
-                                    cx.update(|cx| {
-                                        crate::windows::main::show_main_window(cx);
-                                        if let Some(window) =
-                                            crate::windows::main::MainWindowService::window_handle(
-                                                cx,
-                                            )
-                                        {
-                                            let result = window.update(cx, |_, window, cx| {
-                                                if crate::config_runtime::clipboard_config(cx)
-                                                    .window_position
-                                                    .is_screen_edge()
-                                                {
-                                                    crate::platform::window::activate_window_preserving_bounds(window)
-                                                } else {
-                                                    window.activate_window();
-                                                    Ok(())
-                                                }
-                                            });
-                                            match result {
-                                                Ok(Ok(())) => {}
-                                                Ok(Err(error)) => tracing::error!("激活已有实例主窗口失败：{error}"),
-                                                Err(error) => tracing::error!("激活已有实例主窗口失败：{error}"),
-                                            }
-                                        }
-                                        cx.activate(true);
-                                    });
-                                }
-                                Err(error) => {
-                                    tracing::error!("读取单实例窗口显示请求失败：{error}");
-                                    break;
-                                }
-                            }
-                        }
-                    })
-                    .detach(),
-                Err(error) => tracing::error!("启动单实例窗口显示监听失败：{error}"),
+                view.update(cx, |main_window, cx| {
+                    main_window.observe_window_bounds(window, cx);
+                    main_window.start_preview_rebuild(cx);
+                });
+                crate::windows::main::MainWindowService::set_main_view(view.clone(), cx);
+                cx.new(|cx| crate::window_material::new_root(view, window, cx))
             }
-            crate::services::application_filter::ApplicationFilterService::install(cx);
-            #[cfg(target_os = "windows")]
-            crate::services::system::check_win_v_on_startup(cx);
-            crate::windows::notification::NotificationService::show_startup(cx);
-            if let Some(error) = auto_start_error {
-                crate::windows::notification::NotificationService::show_auto_start_error(error, cx);
-            }
-            if let Some(error) = &import_error {
-                let translator = crate::i18n::translator(cx);
-                crate::windows::notification::NotificationService::show_message(
-                    translator.translate("package.title"),
-                    error.clone(),
-                    crate::windows::notification::NotificationLevel::Error,
-                    cx,
-                );
-            }
-            // 首次安装时先显示引导页，旧版迁移提示推迟到引导页关闭后再弹出。
-            if !crate::windows::onboarding::open_if_pending(cx) {
-                crate::windows::settings::offer_legacy_migration(cx);
-            }
-            crate::services::updates::UpdateService::install(
-                config_path.with_extension("updates.json"),
-                cx,
-            );
-            tracing::info!("QcClip 启动流程完成");
+        })
+        .unwrap_or_else(|error| {
+            tracing::error!("无法创建剪贴板窗口：{error}");
+            panic!("无法创建剪贴板窗口：{error}");
         });
+    crate::windows::renderer_warning::check(main_window.into(), cx);
+    crate::windows::sticky::StickyService::restore(cx);
+    crate::windows::main::MainWindowService::set_window(
+        main_window.into(),
+        initially_visible,
+        initial_logical_size,
+        cx,
+    );
+    match crate::platform::single_instance::activation_requests(activation_path) {
+        Ok(receiver) => cx
+            .spawn(async move |cx| {
+                while let Ok(result) = receiver.recv().await {
+                    match result {
+                        Ok(()) => {
+                            cx.update(|cx| {
+                                crate::windows::main::show_main_window(cx);
+                                if let Some(window) =
+                                    crate::windows::main::MainWindowService::window_handle(
+                                        cx,
+                                    )
+                                {
+                                    let result = window.update(cx, |_, window, cx| {
+                                        if crate::config_runtime::clipboard_config(cx)
+                                            .window_position
+                                            .is_screen_edge()
+                                        {
+                                            crate::platform::window::activate_window_preserving_bounds(window)
+                                        } else {
+                                            window.activate_window();
+                                            Ok(())
+                                        }
+                                    });
+                                    match result {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(error)) => tracing::error!("激活已有实例主窗口失败：{error}"),
+                                        Err(error) => tracing::error!("激活已有实例主窗口失败：{error}"),
+                                    }
+                                }
+                                cx.activate(true);
+                            });
+                        }
+                        Err(error) => {
+                            tracing::error!("读取单实例窗口显示请求失败：{error}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .detach(),
+        Err(error) => tracing::error!("启动单实例窗口显示监听失败：{error}"),
+    }
+    crate::services::application_filter::ApplicationFilterService::install(cx);
+    #[cfg(target_os = "windows")]
+    crate::services::system::check_win_v_on_startup(cx);
+    crate::windows::notification::NotificationService::show_startup(cx);
+    if let Some(error) = auto_start_error {
+        crate::windows::notification::NotificationService::show_auto_start_error(error, cx);
+    }
+    if let Some(error) = &import_error {
+        let translator = crate::i18n::translator(cx);
+        crate::windows::notification::NotificationService::show_message(
+            translator.translate("package.title"),
+            error.clone(),
+            crate::windows::notification::NotificationLevel::Error,
+            cx,
+        );
+    }
+    // 首次安装时先显示引导页，旧版迁移提示推迟到引导页关闭后再弹出。
+    if !crate::windows::onboarding::open_if_pending(cx) {
+        crate::windows::settings::offer_legacy_migration(cx);
+    }
+    crate::services::updates::UpdateService::install(
+        config_path.with_extension("updates.json"),
+        cx,
+    );
+    tracing::info!("QcClip 启动流程完成");
 }
 
 fn initialize_database(paths: &AppPaths) -> Result<Database, DatabaseError> {

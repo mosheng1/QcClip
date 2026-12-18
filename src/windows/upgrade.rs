@@ -243,10 +243,10 @@ impl Upgrade {
                         .await;
                     let _ = view.update_in(cx, |view, window, cx| {
                         if let Some(launch) = view.launch.take() {
-                            launch(cx);
-                            // 等主窗口创建后再关闭升级窗口，避免最后一个窗口关闭触发退出。
+                            // 退出升级窗口的更新回调后，先创建主窗口，避免关闭最后一个窗口触发退出。
                             let handle = window.window_handle();
                             cx.defer(move |cx| {
+                                launch(cx);
                                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                             });
                         }
