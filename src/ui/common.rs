@@ -177,6 +177,12 @@ pub fn divider(theme: ThemeColor) -> impl IntoElement {
         .bg(theme.border.opacity(0.45))
 }
 
+pub(crate) const TITLEBAR_ACTIVE_OPACITY: f32 = 0.14;
+
+pub(crate) fn pin_icon(pinned: bool) -> &'static str {
+    if pinned { "pinned-filled" } else { "pin" }
+}
+
 pub fn titlebar_button(
     name: &str,
     tooltip: impl Into<SharedString>,
@@ -210,7 +216,7 @@ pub fn titlebar_button(
         .managed_tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(hover_icon(group, name, 16.0, color));
     if active {
-        button = button.bg(theme.primary.opacity(0.14));
+        button = button.bg(theme.primary.opacity(TITLEBAR_ACTIVE_OPACITY));
     }
     button
 }

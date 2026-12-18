@@ -268,7 +268,7 @@ pub fn render(
         )
         .child(
             titlebar_button(
-                "pin",
+                crate::ui::common::pin_icon(main.titlebar_window_fixed),
                 translator.translate("main.titlebar.pin_window"),
                 main.titlebar_window_fixed,
                 theme,

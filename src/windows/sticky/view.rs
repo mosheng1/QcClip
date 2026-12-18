@@ -1080,11 +1080,7 @@ impl StickyNote {
         ));
         buttons.push(header_button(
             "sticky-topmost",
-            if self.preferences.topmost {
-                "pinned-filled"
-            } else {
-                "pin"
-            },
+            crate::ui::common::pin_icon(self.preferences.topmost),
             self.preferences.topmost,
             paper,
             translator.translate("sticky.topmost"),
@@ -2177,8 +2173,12 @@ fn header_button(
         .justify_center()
         .rounded(px(6.0))
         .cursor_pointer()
-        .when(active, |this| this.bg(paper.accent.opacity(0.16)))
-        .hover(|this| this.bg(paper.hover()))
+        .when(active, |this| {
+            this.bg(paper
+                .accent
+                .opacity(crate::ui::common::TITLEBAR_ACTIVE_OPACITY))
+        })
+        .when(!active, |this| this.hover(|this| this.bg(paper.hover())))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
