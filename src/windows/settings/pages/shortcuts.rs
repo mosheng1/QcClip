@@ -7,7 +7,10 @@ use gpui::{AnyElement, App, Context, ScrollAnchor};
 
 use super::super::{
     SettingsWindowView, ShortcutCategory, ShortcutRecordingTarget,
-    components::{compact_setting_row, settings_error_row, settings_fused_dropdown},
+    components::{
+        compact_setting_row, settings_error_row, settings_fused_dropdown, settings_group,
+        settings_section_title,
+    },
 };
 use crate::{
     config::{
@@ -17,7 +20,7 @@ use crate::{
     config_runtime, hotkey, i18n,
     windows::menu::{DropdownItem, DropdownItemId},
 };
-use gpui::{Entity, FocusHandle, KeyDownEvent, SharedString, div, px};
+use gpui::{Entity, FocusHandle, KeyDownEvent, SharedString, div};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
@@ -370,8 +373,6 @@ impl SettingsWindowView {
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .px_4()
                     .child(category_tabs)
                     .child(page_reset_button),
@@ -396,10 +397,6 @@ impl SettingsWindowView {
                                     .min_w_0()
                                     .flex_shrink_0()
                                     .overflow_hidden()
-                                    .rounded(px(8.0))
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(theme.title_bar)
                                     .child(self.highlight_element(
                 theme,
                 translator.translate("settings.shortcuts.global_section"),
@@ -632,7 +629,6 @@ impl SettingsWindowView {
                 global_anchor,
                 None,
             )))
-                                    .child(div().h(px(1.0)).w_full().bg(theme.border))
                                     .child(self.highlight_element(
                 theme,
                 translator.translate("settings.shortcuts.session_section"),
@@ -749,8 +745,6 @@ impl SettingsWindowView {
             .flex_shrink_0()
             .gap_2()
             .py_2()
-            .border_b_1()
-            .border_color(theme.border)
             .child(
                 self.highlight_element(
                     theme,
@@ -1025,54 +1019,32 @@ fn shortcut_category(
     anchor: ScrollAnchor,
     header_control: Option<AnyElement>,
 ) -> AnyElement {
-    let header = h_flex()
-        .w_full()
-        .min_w_0()
-        .min_h(ui_rem(48.0))
-        .items_center()
-        .gap_3()
-        .px_4()
-        .py_3()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            h_flex()
-                .min_w_0()
-                .flex_1()
-                .items_baseline()
-                .gap_3()
-                .child(
-                    div()
-                        .text_size(ui_rem(15.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(description),
-                ),
-        )
-        .when_some(header_control, |this, control| {
-            this.child(h_flex().flex_shrink_0().child(control))
-        });
+    let header = settings_section_title(theme, title).when_some(header_control, |this, control| {
+        this.child(h_flex().flex_shrink_0().child(control))
+    });
 
     v_flex()
+        .w_full()
+        .min_w_0()
+        .flex_none()
         .id(match category {
             ShortcutCategory::Global => "settings-global-shortcuts-section",
             ShortcutCategory::Temporary => "settings-session-shortcuts-section",
         })
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .overflow_hidden()
         .anchor_scroll(Some(anchor))
         .child(header)
-        .child(content)
+        .child(
+            settings_group(theme)
+                .child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(description),
+                )
+                .child(content),
+        )
         .into_any_element()
 }
 
@@ -1275,14 +1247,14 @@ fn shortcut_recorder(
         .h_8()
         .gap_1()
         .px_3()
-        .rounded(px(6.0))
+        .rounded(ui_rem(8.0))
         .border_1()
         .border_color(if recording {
             theme.primary
         } else if registration_failed {
             theme.danger
         } else {
-            theme.input
+            theme.input.opacity(0.32)
         })
         .bg(theme.background)
         .text_sm()

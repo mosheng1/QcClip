@@ -723,7 +723,7 @@ impl TagManager {
             .flex_none()
             .bg(theme.table_head)
             .border_b(px(0.5))
-            .border_color(theme.table_row_border)
+            .border_color(theme.table_row_border.opacity(0.35))
             .child(
                 div()
                     .w(px(SELECT_COLUMN_WIDTH))
@@ -839,7 +839,7 @@ impl TagManager {
             .flex_none()
             .bg(row_background)
             .border_b(px(0.5))
-            .border_color(theme.table_row_border)
+            .border_color(theme.table_row_border.opacity(0.35))
             .child(
                 div()
                     .w(px(SELECT_COLUMN_WIDTH))
@@ -1084,7 +1084,7 @@ impl TagManager {
             .flex_none()
             .bg(gpui::Hsla::opacity(&theme.primary, 0.06))
             .border_b(px(0.5))
-            .border_color(theme.table_row_border)
+            .border_color(theme.table_row_border.opacity(0.35))
             .on_mouse_down_out(move |_, _, cx| {
                 manager_for_outside.update(cx, |manager, cx| {
                     manager.submit_or_cancel_new_tag(cx);

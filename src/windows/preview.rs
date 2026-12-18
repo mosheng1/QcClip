@@ -1185,7 +1185,7 @@ impl PreviewWindow {
                         let row_border = if missing {
                             gpui::Hsla::opacity(&theme.danger, 0.55)
                         } else {
-                            gpui::Hsla::opacity(&theme.border, 0.55)
+                            gpui::Hsla::opacity(&theme.border, 0.2)
                         };
                         let file_name_color = if missing {
                             theme.danger
@@ -1200,7 +1200,7 @@ impl PreviewWindow {
                         let status_border = if missing {
                             gpui::Hsla::opacity(&theme.danger, 0.65)
                         } else {
-                            gpui::Hsla::opacity(&theme.border, 0.6)
+                            gpui::Hsla::opacity(&theme.border, 0.25)
                         };
                         let status_color = if missing {
                             theme.danger_foreground
@@ -1706,9 +1706,9 @@ impl PreviewWindow {
                                 .h(px(row_height))
                                 .flex_none()
                                 .px(px(chip_padding))
-                                .rounded(px(4.0 * ui_scale))
+                                .rounded(px(8.0 * ui_scale))
                                 .border_1()
-                                .border_color(gpui::Hsla::opacity(&theme.border, 0.75))
+                                .border_color(gpui::Hsla::opacity(&theme.border, 0.35))
                                 .bg(theme.background)
                                 .shadow(preview_information_shadow())
                                 .text_color(if *hint {
@@ -2040,12 +2040,10 @@ impl Render for PreviewWindow {
                         .flex_none()
                         .max_w(px(max_width))
                         .overflow_hidden()
-                        .border_b_1()
                         .when_some(reveal_size, |this, (width, _)| {
                             this.max_w(px((width - surface_border_width * 2.0).max(1.0)))
                         })
                         .rounded_t(px(PREVIEW_CORNER_RADIUS - surface_border_width))
-                        .border_color(theme.border)
                         .bg(theme.secondary)
                         .child(
                             div()
@@ -2107,7 +2105,7 @@ impl Render for PreviewWindow {
             .overflow_hidden()
             .rounded(px(PREVIEW_CORNER_RADIUS))
             .when(self.mode != Some(PreviewMode::Image), |this| {
-                this.border_1().border_color(theme.border)
+                this.border_1().border_color(theme.border.opacity(0.4))
             })
             .bg(theme.background)
             .shadow(preview_container_shadow())

@@ -1,6 +1,6 @@
 use super::super::{SettingsPage, notify_settings_error};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, px};
+use gpui::{AnyElement, App, Context};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -8,7 +8,8 @@ use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
 use super::super::{
     SettingsWindowView,
     components::{
-        settings_dropdown, settings_error_row, settings_page_header, settings_section_title,
+        settings_dropdown, settings_error_row, settings_group, settings_page_header,
+        settings_section_title,
     },
 };
 use crate::{
@@ -205,21 +206,7 @@ impl SettingsWindowView {
                 }
             });
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
-                theme,
-                translator.translate("settings.page.quick_paste"),
-                translator.translate("settings.quick_paste.description"),
-                reset_button,
-            ))
+        let options = settings_group(theme)
             .child(
                 self.setting_row(
                     theme,
@@ -300,11 +287,8 @@ impl SettingsWindowView {
                     ),
                     keep_last_position_switch,
                 ),
-            )
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.related_settings"),
-            ))
+            );
+        let links = settings_group(theme)
             .child(self.page_link_row(
                 theme,
                 SettingsPage::Shortcuts,
@@ -317,6 +301,23 @@ impl SettingsWindowView {
                 translator.translate("settings.quick_paste.sound_link"),
                 cx,
             ));
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.quick_paste"),
+                translator.translate("settings.quick_paste.description"),
+                reset_button,
+            ))
+            .child(options)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.related_settings"),
+            ))
+            .child(links);
+
         if let Some(error) = &self.quick_paste_error {
             section = section.child(settings_error_row(theme, error));
         }

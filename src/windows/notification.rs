@@ -479,7 +479,7 @@ impl NotificationWindow {
             NotificationLevel::Warning => theme.warning,
             NotificationLevel::Error => theme.danger,
         };
-        let mut progress_bar = div().w_full().h(px(3.0)).bg(theme.border);
+        let mut progress_bar = div().w_full().h(px(3.0)).bg(theme.foreground.opacity(0.08));
         if progress_from_right(self.request.position) {
             progress_bar = progress_bar.flex().justify_end();
         }

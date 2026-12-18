@@ -1,6 +1,6 @@
+use super::super::components as sheet_ui;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Subscription, Window, div, prelude::*,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -14,7 +14,10 @@ use gpui_component::{
 
 use super::super::{
     SettingsWindowView,
-    components::{clickable_setting_row, setting_row, settings_dropdown, settings_page_header},
+    components::{
+        clickable_setting_row, setting_row, settings_dropdown, settings_group,
+        settings_page_header, settings_section_title,
+    },
 };
 use crate::{
     i18n,
@@ -430,6 +433,7 @@ fn policy_switch(
 ) -> Switch {
     let peer = peer.to_owned();
     Switch::new(id.to_owned())
+        .large()
         .checked(value)
         .on_click(move |checked, _, cx| {
             let result = SyncService::get(cx).and_then(|r| {
@@ -453,15 +457,7 @@ fn policy_switch(
 }
 
 fn card(cx: &App) -> gpui::Div {
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
-        .overflow_hidden()
+    settings_group(cx.theme().colors)
 }
 
 fn heading(text: String, description: String, cx: &App) -> gpui::Div {
@@ -489,15 +485,7 @@ impl SettingsWindowView {
         let t = i18n::translator(cx);
         let view = cx.entity();
         let snapshot = SyncService::snapshot(cx);
-        let section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar);
+        let section = v_flex().w_full().min_w_0().flex_none();
         let Some(config) = snapshot.config.as_ref() else {
             return section
                 .child(settings_page_header(
@@ -522,12 +510,15 @@ impl SettingsWindowView {
             theme,
             t.translate("settings.page.sync"),
             t.translate("sync.description"),
-            Switch::new("sync-enabled").checked(enabled).on_click({
-                let view = view.clone();
-                move |checked, _, cx| {
-                    feedback(view.clone(), set_sync_enabled(*checked, cx), cx);
-                }
-            }),
+            Switch::new("sync-enabled")
+                .large()
+                .checked(enabled)
+                .on_click({
+                    let view = view.clone();
+                    move |checked, _, cx| {
+                        feedback(view.clone(), set_sync_enabled(*checked, cx), cx);
+                    }
+                }),
         );
         let local = &snapshot.local_pairing;
         let waiting_remote = self
@@ -601,59 +592,61 @@ impl SettingsWindowView {
                     open_sync_panel(view.clone(), panel, window, cx);
                 }
             });
-        let devices =
-            if empty {
-                card(cx)
-                    .items_center()
-                    .py_6()
-                    .px_4()
-                    .gap_3()
-                    .child(crate::ui::icon::icon("devices", 36., theme.primary))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t.translate("sync.no_devices")),
+        let devices = if empty {
+            card(cx)
+                .items_center()
+                .py_6()
+                .px_4()
+                .gap_3()
+                .child(crate::ui::icon::icon("devices", 36., theme.primary))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t.translate("sync.no_devices")),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_center()
+                        .text_color(theme.muted_foreground)
+                        .child(add_help.clone()),
+                )
+                .child(add)
+                .when(!adding, |v| {
+                    v.child(
+                        Button::new("sync-direct-remote")
+                            .small()
+                            .ghost()
+                            .label(t.translate("sync.remote_add"))
+                            .on_click({
+                                let view = view.clone();
+                                move |_, window, cx| {
+                                    open_sync_panel(view.clone(), SyncPanel::Remote, window, cx)
+                                }
+                            }),
                     )
-                    .child(
+                })
+        } else {
+            v_flex()
+                .child(
+                    settings_section_title(
+                        theme,
+                        format!("{}  {}", t.translate("sync.devices"), config.peers.len()),
+                    )
+                    .child(add),
+                )
+                .when(adding, |v| {
+                    v.child(
                         div()
+                            .pb_2()
                             .text_xs()
-                            .text_center()
-                            .text_color(theme.muted_foreground)
-                            .child(add_help.clone()),
+                            .text_color(theme.primary)
+                            .child(add_help),
                     )
-                    .child(add)
-                    .when(!adding, |v| {
-                        v.child(
-                            Button::new("sync-direct-remote")
-                                .small()
-                                .ghost()
-                                .label(t.translate("sync.remote_add"))
-                                .on_click({
-                                    let view = view.clone();
-                                    move |_, window, cx| {
-                                        open_sync_panel(view.clone(), SyncPanel::Remote, window, cx)
-                                    }
-                                }),
-                        )
-                    })
-            } else {
-                v_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
-                                format!("{}  {}", t.translate("sync.devices"), config.peers.len()),
-                            ))
-                            .child(add),
-                    )
-                    .when(adding, |v| {
-                        v.child(div().text_xs().text_color(theme.primary).child(add_help))
-                    })
-                    .child(self.render_sync_devices(config, &snapshot, cx))
-            };
+                })
+                .child(self.render_sync_devices(config, &snapshot, cx))
+        };
         let preferences = card(cx)
             .when(!empty, |card| {
                 card.child(setting_row(
@@ -661,6 +654,7 @@ impl SettingsWindowView {
                     t.translate("sync.copy_on_receive"),
                     Some(t.translate("sync.copy_on_receive_help").into()),
                     Switch::new("sync-copy-on-receive")
+                        .large()
                         .checked(config.copy_on_receive)
                         .on_click({
                             let view = view.clone();
@@ -733,47 +727,44 @@ impl SettingsWindowView {
             });
         section
             .child(header)
-            .child(
-                v_flex()
+            .when(!snapshot.message.is_empty(), |v| {
+                v.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(snapshot.message.clone()),
+                )
+            })
+            .children({
+                let identity = v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_4()
-                    .p_4()
-                    .when(!snapshot.message.is_empty(), |v| {
-                        v.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.danger)
-                                .child(snapshot.message.clone()),
-                        )
-                    })
-                    .children({
-                        let identity = self.render_sync_identity(config, cx);
-                        let devices = devices.into_any_element();
-                        if empty {
-                            [devices, identity]
-                        } else {
-                            [identity, devices]
-                        }
-                    })
-                    .when(!empty, |v| {
-                        v.child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t.translate("sync.preferences")),
-                        )
-                    })
-                    .child(preferences)
-                    .when(!empty, |v| {
-                        v.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(t.translate("sync.limits_help")),
-                        )
-                    }),
-            )
+                    .flex_none()
+                    .child(settings_section_title(theme, t.translate("sync.identity")))
+                    .child(self.render_sync_identity(config, cx))
+                    .into_any_element();
+                let devices = devices.into_any_element();
+                if empty {
+                    [devices, identity]
+                } else {
+                    [identity, devices]
+                }
+            })
+            .child(settings_section_title(
+                theme,
+                t.translate("sync.preferences"),
+            ))
+            .child(preferences)
+            .when(!empty, |v| {
+                v.child(
+                    div()
+                        .pt_2()
+                        .px_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t.translate("sync.limits_help")),
+                )
+            })
             .into_any_element()
     }
 }
@@ -811,7 +802,7 @@ impl SettingsWindowView {
             return card(cx)
                 .child(setting_row(
                     theme,
-                    format!("{} · {}", name, t.translate("sync.identity")),
+                    name.clone(),
                     Some(t.translate(status).into()),
                     Button::new("sync-rename")
                         .small()
@@ -912,6 +903,7 @@ impl SettingsWindowView {
                 t.translate("sync.lan_title"),
                 Some(t.translate("sync.lan_description").into()),
                 Switch::new("sync-lan-enabled")
+                    .large()
                     .checked(config.lan_enabled)
                     .on_click({
                         let view = view.clone();
@@ -977,8 +969,6 @@ impl SettingsWindowView {
                 v_flex()
                     .gap_2()
                     .p_4()
-                    .border_t_1()
-                    .border_color(theme.border)
                     .child(
                         div()
                             .text_xs()
@@ -1085,8 +1075,6 @@ impl SettingsWindowView {
                     v_flex()
                         .gap_2()
                         .p_4()
-                        .border_t_1()
-                        .border_color(theme.border)
                         .child(
                             Button::new("sync-copy-code")
                                 .small()
@@ -1352,8 +1340,6 @@ impl SettingsWindowView {
                     v_flex()
                         .gap_2()
                         .p_4()
-                        .border_t_1()
-                        .border_color(theme.border)
                         .bg(theme.primary.opacity(0.05))
                         .child(
                             div()
@@ -1483,6 +1469,7 @@ impl SettingsWindowView {
                 t.translate("sync.dav_enabled"),
                 Some(t.translate("sync.dav_help").into()),
                 Switch::new("sync-dav-enabled")
+                    .large()
                     .checked(config.dav.enabled)
                     .disabled(busy)
                     .on_click({
@@ -1703,6 +1690,7 @@ impl SettingsWindowView {
                 t.translate("sync.auto_upload"),
                 Some(t.translate("sync.auto_upload_help").into()),
                 Switch::new("sync-dav-auto-upload")
+                    .large()
                     .checked(config.dav.auto_upload)
                     .disabled(busy)
                     .on_click({
@@ -1729,6 +1717,7 @@ impl SettingsWindowView {
                 t.translate("sync.auto_pull"),
                 Some(t.translate("sync.auto_pull_help").into()),
                 Switch::new("sync-dav-auto-pull")
+                    .large()
                     .checked(config.dav.auto_pull)
                     .disabled(busy)
                     .on_click({
@@ -1763,7 +1752,7 @@ impl SettingsWindowView {
         let t = i18n::translator(cx);
         let view = cx.entity();
         let mut devices = card(cx);
-        for (index, peer) in config.peers.iter().enumerate() {
+        for peer in &config.peers {
             let status = snapshot.statuses.get(&peer.profile.id);
             let channel = if config.enabled {
                 status.cloned().unwrap_or_default().channel(config, peer)
@@ -1783,70 +1772,68 @@ impl SettingsWindowView {
                     _ => "sync.offline",
                 })
             };
-            let mut device = v_flex()
-                .when(index > 0, |v| v.border_t_1().border_color(theme.border))
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .p_4()
-                        .items_center()
-                        .child(crate::ui::icon::icon(
-                            if channel == Some("WebDAV") {
-                                "cloud-download"
-                            } else {
-                                "devices"
-                            },
-                            20.,
-                            match channel {
-                                Some("LAN") => theme.success,
-                                Some("WebDAV") => theme.primary,
-                                _ => theme.muted_foreground,
-                            },
-                        ))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(peer.profile.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(state),
-                                ),
-                        )
-                        .child(policy_switch(
-                            &format!("peer-enable-{}", peer.profile.id),
-                            peer.policy.enabled,
-                            &peer.profile.id,
-                            |p| &mut p.enabled,
-                            view.clone(),
-                        ))
-                        .child(
-                            Button::new(format!("peer-details-{}", peer.profile.id))
-                                .small()
-                                .ghost()
-                                .label(t.translate("sync.device_settings"))
-                                .on_click({
-                                    let view = view.clone();
-                                    let id = peer.profile.id.clone();
-                                    move |_, window, cx| {
-                                        open_sync_panel(
-                                            view.clone(),
-                                            SyncPanel::Device(id.clone()),
-                                            window,
-                                            cx,
-                                        )
-                                    }
-                                }),
-                        ),
-                );
+            let mut device = v_flex().child(
+                h_flex()
+                    .gap_3()
+                    .p_4()
+                    .items_center()
+                    .child(crate::ui::icon::icon(
+                        if channel == Some("WebDAV") {
+                            "cloud-download"
+                        } else {
+                            "devices"
+                        },
+                        20.,
+                        match channel {
+                            Some("LAN") => theme.success,
+                            Some("WebDAV") => theme.primary,
+                            _ => theme.muted_foreground,
+                        },
+                    ))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(peer.profile.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(state),
+                            ),
+                    )
+                    .child(policy_switch(
+                        &format!("peer-enable-{}", peer.profile.id),
+                        peer.policy.enabled,
+                        &peer.profile.id,
+                        |p| &mut p.enabled,
+                        view.clone(),
+                    ))
+                    .child(
+                        Button::new(format!("peer-details-{}", peer.profile.id))
+                            .small()
+                            .ghost()
+                            .label(t.translate("sync.device_settings"))
+                            .on_click({
+                                let view = view.clone();
+                                let id = peer.profile.id.clone();
+                                move |_, window, cx| {
+                                    open_sync_panel(
+                                        view.clone(),
+                                        SyncPanel::Device(id.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            }),
+                    ),
+            );
             // 未连接时显示最近一次局域网握手失败的原因，便于排查。
             if channel.is_none()
                 && config.lan_allowed(peer)
@@ -2226,8 +2213,6 @@ impl SettingsWindowView {
             let mut detail = v_flex()
                 .gap_3()
                 .p_4()
-                .border_t_1()
-                .border_color(theme.border)
                 .bg(theme.primary.opacity(0.05))
                 .child(
                     div()
@@ -2456,10 +2441,7 @@ fn open_sync_panel(
         });
         sheet
             .title(title)
-            .size(ui_rem(520.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::form_sheet(sheet, cx))
             .on_close({
                 let view = view.clone();
                 move |_, _, cx| {
@@ -2484,10 +2466,14 @@ impl SettingsWindowView {
         let t = i18n::translator(cx);
         let view = cx.entity();
         let Some(config) = snapshot.config.as_ref() else {
-            return div().child(snapshot.message.clone()).into_any_element();
+            return div()
+                .px_4()
+                .py_2()
+                .child(snapshot.message.clone())
+                .into_any_element();
         };
         let panel = self.sync_form.panel.clone().unwrap_or(SyncPanel::Nearby);
-        let mut content = v_flex().size_full().min_h_0().gap_3();
+        let mut content = sheet_ui::sheet_form();
         let added_nearby = panel == SyncPanel::Nearby
             && snapshot
                 .local_pairing
@@ -2497,47 +2483,54 @@ impl SettingsWindowView {
             && snapshot.local_pairing.active;
         if added_nearby || self.sync_form.added_remotely {
             let enabled = config.enabled;
-            return card(cx)
-                .p_4()
-                .gap_3()
-                .items_center()
-                .child(crate::ui::icon::icon("devices", 32., theme.success))
+            return sheet_ui::sheet_form()
                 .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t.translate("sync.device_added")),
-                )
-                .when(!enabled, |v| {
-                    v.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t.translate("sync.enable_help")),
-                    )
-                    .child(
-                        Button::new("sync-enable-after-add")
-                            .primary()
-                            .label(t.translate("sync.enable"))
-                            .on_click({
-                                let view = view.clone();
-                                move |_, _, cx| {
-                                    feedback(view.clone(), set_sync_enabled(true, cx), cx)
-                                }
-                            }),
-                    )
-                })
-                .child(
-                    Button::new("sync-finish")
-                        .when(enabled, |b| b.primary())
-                        .when(!enabled, |b| b.ghost())
-                        .label(t.translate(if enabled { "sync.done" } else { "sync.later" }))
-                        .on_click(move |_, window, cx| {
-                            if added_nearby && let Ok(runtime) = SyncService::get(cx) {
-                                runtime.close_local_pairing();
-                            }
-                            window.close_sheet(cx);
-                        }),
+                    card(cx)
+                        .p_4()
+                        .gap_3()
+                        .items_center()
+                        .child(crate::ui::icon::icon("devices", 32., theme.success))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t.translate("sync.device_added")),
+                        )
+                        .when(!enabled, |v| {
+                            v.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t.translate("sync.enable_help")),
+                            )
+                            .child(
+                                Button::new("sync-enable-after-add")
+                                    .primary()
+                                    .label(t.translate("sync.enable"))
+                                    .on_click({
+                                        let view = view.clone();
+                                        move |_, _, cx| {
+                                            feedback(view.clone(), set_sync_enabled(true, cx), cx)
+                                        }
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new("sync-finish")
+                                .when(enabled, |b| b.primary())
+                                .when(!enabled, |b| b.ghost())
+                                .label(t.translate(if enabled {
+                                    "sync.done"
+                                } else {
+                                    "sync.later"
+                                }))
+                                .on_click(move |_, window, cx| {
+                                    if added_nearby && let Ok(runtime) = SyncService::get(cx) {
+                                        runtime.close_local_pairing();
+                                    }
+                                    window.close_sheet(cx);
+                                }),
+                        ),
                 )
                 .into_any_element();
         }

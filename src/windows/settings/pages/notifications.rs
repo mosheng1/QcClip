@@ -1,19 +1,18 @@
+use super::super::components as sheet_ui;
 use super::super::{SettingsPage, notify_settings_error};
-use crate::ui::scale::ui_rem;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, Window, div};
 use std::rc::Rc;
 
 use super::super::{
     SettingsWindowView,
-    components::{clickable_setting_row, setting_row},
+    components::{clickable_setting_row, compact_setting_row},
 };
 use crate::{
     config::{NotificationConfig, NotificationKind, NotificationPosition},
     config_runtime, i18n,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::switch::Switch;
 use gpui_component::{
@@ -150,7 +149,7 @@ pub(super) fn open_notification_preferences(
         let enabled = config_runtime::global_notification_enabled(cx);
         let preferences = config_runtime::notification_preferences(cx);
         let notifications = config_runtime::notification_config(cx);
-        let mut content = v_flex().size_full().min_h_0().overflow_y_scrollbar();
+        let mut content = v_flex().w_full().flex_none().pb_4();
         if !enabled {
             content = content.child(
                 div()
@@ -216,8 +215,6 @@ pub(super) fn open_notification_preferences(
                     .gap_3()
                     .px_4()
                     .py_3()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(
                         div()
                             .text_sm()
@@ -231,8 +228,6 @@ pub(super) fn open_notification_preferences(
                     .gap_3()
                     .px_4()
                     .py_3()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(
                         h_flex()
                             .justify_between()
@@ -293,7 +288,7 @@ pub(super) fn open_notification_preferences(
                         });
                     }
                 });
-            content = content.child(setting_row(theme, label, None, switch));
+            content = content.child(compact_setting_row(theme, label, switch));
         }
         if let Some(error) = view.read(cx).language_error.clone() {
             content = content.child(
@@ -307,10 +302,7 @@ pub(super) fn open_notification_preferences(
         }
         sheet
             .title(translator.translate("settings.notifications.title"))
-            .size(ui_rem(420.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::preference_sheet(sheet, cx))
             .child(content)
     });
 }

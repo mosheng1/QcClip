@@ -2059,9 +2059,7 @@ fn render_item_surface<T>(
         .flex()
         .items_center()
         .overflow_hidden()
-        .border_l_1()
-        .border_b_1()
-        .border_color(theme.border)
+        .px_1()
         .bg(info_bar_background)
         .when(!drag_preview && !metrics.horizontal, |this| {
             crate::window_material::blur_overlay(this, cx)
@@ -2393,11 +2391,12 @@ fn render_item_surface<T>(
             hover_allowed,
         ));
 
-    let item_border_color = if selected && list_item_style == ListItemStyle::Card {
-        cx.theme().list_active_border
-    } else {
-        cx.theme().border
-    };
+    if selected && !drag_preview {
+        row = row.bg(theme.list_active);
+    } else if !metrics.horizontal && list_item_style == ListItemStyle::Card && !drag_preview {
+        row = row.bg(theme.foreground.opacity(0.035));
+    }
+    let item_border_color = theme.border.opacity(0.35);
     row = match list_item_style {
         ListItemStyle::Seamless if metrics.horizontal => {
             row.border_r_1().border_color(item_border_color)
@@ -2409,7 +2408,7 @@ fn render_item_surface<T>(
             .border(px(CARD_BORDER_WIDTH))
             .border_color(gpui::transparent_black()),
     };
-    if !drag_preview && hover_allowed {
+    if !drag_preview && hover_allowed && !selected {
         let hover_color = if metrics.horizontal {
             let surface_theme = crate::window_material::excluded_window_theme(cx);
             let mut color = surface_theme.background;
@@ -3685,7 +3684,7 @@ fn render_row(
             if selected {
                 cx.theme().list_active_border
             } else {
-                cx.theme().border
+                cx.theme().border.opacity(0.24)
             },
             metrics.horizontal,
         ));

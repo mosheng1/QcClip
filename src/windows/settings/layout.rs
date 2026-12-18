@@ -41,7 +41,19 @@ fn navigation_active_indicator(
         .right(ui_rem(SETTINGS_NAV_PADDING))
         .h(ui_rem(SETTINGS_NAV_BUTTON_HEIGHT))
         .child({
-            let bar = div().size_full().rounded(px(6.0)).bg(color).shadow_sm();
+            let bar = div()
+                .size_full()
+                .flex()
+                .items_center()
+                .rounded(ui_rem(8.0))
+                .bg(color.opacity(0.15))
+                .child(
+                    div()
+                        .w(ui_rem(3.0))
+                        .h(ui_rem(16.0))
+                        .rounded_full()
+                        .bg(color),
+                );
             if animations_enabled {
                 bar.with_animation(
                     (id.clone(), format!("stretch-{index}")),
@@ -79,7 +91,7 @@ impl SettingsWindowView {
         let translator = i18n::translator(cx);
         let theme = cx.theme().colors;
         let icon_color = if active {
-            theme.sidebar_primary_foreground
+            theme.sidebar_primary
         } else {
             theme.sidebar_foreground
         };
@@ -94,11 +106,12 @@ impl SettingsWindowView {
             .items_center()
             .gap_2()
             .px_3()
-            .rounded(px(6.0))
+            .rounded(ui_rem(8.0))
             .text_sm()
             .cursor_pointer()
             .when(active, |this| {
-                this.text_color(theme.sidebar_primary_foreground)
+                this.text_color(theme.sidebar_foreground)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
             })
             .when(!active, |this| {
                 this.text_color(theme.sidebar_foreground).hover(|style| {
@@ -284,7 +297,7 @@ impl SettingsWindowView {
             .relative()
             .w(ui_rem(320.0))
             .max_h(ui_rem(360.0))
-            .rounded(px(6.0))
+            .rounded(ui_rem(8.0))
             .border_1()
             .border_color(theme.border)
             .map(|this| crate::window_material::overlay_surface(this, theme.popover, cx))
@@ -331,9 +344,7 @@ impl SettingsWindowView {
             .flex_none()
             .overflow_y_scroll()
             .gap_1()
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .bg(theme.title_bar)
+            .bg(theme.sidebar)
             .p_3()
             .relative()
             .when_some(active_index, |this, index| {
@@ -356,8 +367,6 @@ impl SettingsWindowView {
                     .flex_shrink_0()
                     .items_center()
                     .gap_2()
-                    .border_t_1()
-                    .border_color(theme.sidebar_border)
                     .pt_3()
                     .child(img("assets/icon1024.png").size(ui_rem(SETTINGS_APP_INFO_ICON_SIZE)))
                     .child(
@@ -402,7 +411,7 @@ impl SettingsWindowView {
                 .id(format!("settings-page-content-{}", page.id()))
                 .size_full()
                 .min_w_0()
-                .p(px(18.0))
+                .p(ui_rem(22.0))
                 .child(content)
                 .into_any_element()
         } else {
@@ -411,7 +420,7 @@ impl SettingsWindowView {
                 .id(format!("settings-page-content-{}", page.id()))
                 .size_full()
                 .min_w_0()
-                .p(px(18.0))
+                .p(ui_rem(22.0))
                 .track_scroll(scroll_handle)
                 .overflow_y_scroll()
                 .lock_scroll_axis()

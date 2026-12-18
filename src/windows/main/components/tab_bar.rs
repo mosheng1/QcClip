@@ -13,7 +13,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
 
 use crate::{
-    config::{ClipboardWindowPosition, TabBarButton, TabBarSection},
+    config::{TabBarButton, TabBarSection},
     config_runtime, i18n,
     ui::hover_icon,
     windows::main::{
@@ -128,8 +128,7 @@ fn horizontal_active_indicator(
                 .h_full()
                 .mx(ui_rem(inset))
                 .rounded_lg()
-                .bg(color)
-                .shadow_sm();
+                .bg(color.opacity(0.14));
             if animations_enabled {
                 bar.with_animation(
                     (id.clone(), format!("stretch-{index}")),
@@ -173,7 +172,7 @@ fn vertical_active_indicator(
         .right(ui_rem(horizontal_inset))
         .h(ui_rem(SIDEBAR_BUTTON_HEIGHT))
         .child({
-            let bar = div().size_full().rounded_lg().bg(color).shadow_sm();
+            let bar = div().size_full().rounded_lg().bg(color.opacity(0.14));
             if animations_enabled {
                 bar.with_animation(
                     (id.clone(), format!("stretch-{index}")),
@@ -229,7 +228,7 @@ fn tab_button(
 ) -> impl IntoElement {
     let theme = cx.theme().colors;
     let color = if active {
-        theme.primary_foreground
+        theme.primary
     } else {
         theme.foreground
     };
@@ -303,13 +302,7 @@ fn filter_button(
     cx: &Context<MainWindow>,
 ) -> impl IntoElement {
     let theme = cx.theme().colors;
-    let color = if active {
-        if sidebar_layout {
-            theme.primary_foreground
-        } else {
-            theme.primary
-        }
-    } else if hovered {
+    let color = if active || hovered {
         theme.primary
     } else {
         theme.foreground
@@ -341,7 +334,7 @@ fn filter_button(
 
     if active {
         if sidebar_layout {
-            button = button.bg(theme.primary).shadow_sm();
+            button = button.bg(theme.primary.opacity(0.14));
         } else {
             button = button.child(
                 div()
@@ -423,7 +416,7 @@ fn symbol_category_button(
 ) -> impl IntoElement {
     let theme = cx.theme().colors;
     let color = if active {
-        theme.primary_foreground
+        theme.primary
     } else {
         theme.foreground
     };
@@ -566,7 +559,7 @@ pub fn render(
     let tags_panel_open = main.tags_panel_open;
     let sidebar_show_label = !main.sidebar_collapsed;
     let tags_button_color = if tags_panel_open {
-        theme.primary_foreground
+        theme.primary
     } else {
         theme.foreground
     };
@@ -585,7 +578,7 @@ pub fn render(
         .cursor_pointer()
         .hover(|this| {
             if tags_panel_open {
-                this.bg(theme.primary_hover)
+                this.bg(theme.primary.opacity(0.22))
             } else {
                 this.bg(theme.secondary_hover)
             }
@@ -657,7 +650,7 @@ pub fn render(
     }
 
     if tags_panel_open {
-        tags_button = tags_button.bg(theme.primary).shadow_sm();
+        tags_button = tags_button.bg(theme.primary.opacity(0.14));
     }
 
     if sidebar_layout {
@@ -821,7 +814,7 @@ pub fn render(
                 _ => continue,
             };
             if has_section {
-                sidebar = sidebar.child(div().h(px(0.5)).flex_none().mx_2().bg(theme.border));
+                sidebar = sidebar.child(div().h(ui_rem(6.0)).flex_none());
             }
             sidebar = sidebar.child(content);
             has_section = true;
@@ -829,25 +822,15 @@ pub fn render(
         if !middle_visible {
             sidebar = sidebar.child(div().flex_1());
         }
-        return sidebar
-            .child(
-                div()
-                    .w_auto()
-                    .min_w_auto()
-                    .flex_none()
-                    .p_2()
-                    .pt_1()
-                    .child(collapse_button),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom_0()
-                    .w(px(0.5))
-                    .bg(theme.border),
-            );
+        return sidebar.child(
+            div()
+                .w_auto()
+                .min_w_auto()
+                .flex_none()
+                .p_2()
+                .pt_1()
+                .child(collapse_button),
+        );
     }
 
     let mut tab_bar = div()
@@ -969,22 +952,5 @@ pub fn render(
         tab_bar = tab_bar.child(content);
         has_section = true;
     }
-    tab_bar.child(
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .when(
-                config_runtime::clipboard_config(cx).window_position
-                    == ClipboardWindowPosition::ScreenBottomCenter,
-                |this| this.top_0(),
-            )
-            .when(
-                config_runtime::clipboard_config(cx).window_position
-                    != ClipboardWindowPosition::ScreenBottomCenter,
-                |this| this.bottom_0(),
-            )
-            .h(px(0.5))
-            .bg(theme.border),
-    )
+    tab_bar
 }

@@ -1,14 +1,16 @@
+use super::super::components as sheet_ui;
 use crate::ui::scale::ui_rem;
 
 use super::super::{SETTINGS_LINE_HEIGHT_SELECTOR_WIDTH, SettingsPage, notify_settings_error};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Entity, Window, div, px};
+use gpui::{AnyElement, App, Context, Entity, Window, div};
 
 use super::super::{
     SettingsWindowView,
     components::{
         clickable_setting_row, compact_clickable_setting_row, compact_setting_row,
-        settings_dropdown, settings_error_row, settings_page_header, settings_section_title,
+        settings_dropdown, settings_error_row, settings_group, settings_page_header,
+        settings_section_title,
     },
 };
 use super::main_window::persist_clipboard_change;
@@ -27,7 +29,6 @@ use crate::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -199,6 +200,7 @@ impl SettingsWindowView {
                     .child(appearance.adaptive_max_lines.to_string()),
             );
         let only_show_notes_switch = Switch::new("settings-only-show-notes")
+            .large()
             .checked(appearance.only_show_notes)
             .accessibility_label(translator.translate("settings.personalization.only_show_notes"))
             .on_click({
@@ -215,6 +217,7 @@ impl SettingsWindowView {
                 }
             });
         let gallery_gif_autoplay_switch = Switch::new("settings-gallery-gif-autoplay")
+            .large()
             .checked(appearance.gallery_gif_autoplay)
             .accessibility_label(
                 translator.translate("settings.personalization.gallery_gif_autoplay"),
@@ -388,39 +391,20 @@ impl SettingsWindowView {
                 }
             });
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
+        let mut list = settings_group(theme).child(
+            self.setting_row(
                 theme,
-                translator.translate("settings.page.list_preview"),
-                translator.translate("settings.list_preview.description"),
-                reset_button,
-            ))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.list"),
-            ))
-            .child(
-                self.setting_row(
-                    theme,
-                    translator.translate("settings.personalization.list_item_style"),
-                    Some(
-                        translator
-                            .translate("settings.personalization.list_item_style_description")
-                            .into(),
-                    ),
-                    list_style_selector,
+                translator.translate("settings.personalization.list_item_style"),
+                Some(
+                    translator
+                        .translate("settings.personalization.list_item_style_description")
+                        .into(),
                 ),
-            );
+                list_style_selector,
+            ),
+        );
         if appearance.list_item_style == ListItemStyle::Card {
-            section = section.child(
+            list = list.child(
                 self.setting_row(
                     theme,
                     translator.translate("settings.personalization.card_item_gap"),
@@ -433,7 +417,7 @@ impl SettingsWindowView {
                 ),
             );
         }
-        section = section.child(
+        list = list.child(
             self.setting_row(
                 theme,
                 translator.translate("settings.personalization.list_item_height"),
@@ -446,7 +430,7 @@ impl SettingsWindowView {
             ),
         );
         if appearance.list_item_height == ListItemHeight::Adaptive {
-            section = section.child(
+            list = list.child(
                 self.setting_row(
                     theme,
                     translator.translate("settings.personalization.adaptive_max_lines"),
@@ -459,7 +443,7 @@ impl SettingsWindowView {
                 ),
             );
         }
-        section = section
+        list = list
             .child(
                 self.setting_row(
                     theme,
@@ -538,11 +522,8 @@ impl SettingsWindowView {
                     ),
                     gallery_gif_autoplay_switch,
                 ),
-            )
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.hover_preview"),
-            ))
+            );
+        let preview = settings_group(theme)
             .child(
                 self.setting_row(
                     theme,
@@ -626,6 +607,27 @@ impl SettingsWindowView {
                     },
                 ),
             ));
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.list_preview"),
+                translator.translate("settings.list_preview.description"),
+                reset_button,
+            ))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.list"),
+            ))
+            .child(list)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.hover_preview"),
+            ))
+            .child(preview);
+
         // 本页同时写入剪贴板与外观配置，两类保存错误都在这里展示。
         for error in [&self.clipboard_error, &self.appearance_error]
             .into_iter()
@@ -675,7 +677,7 @@ fn open_preview_types_sheet(
         let theme = cx.theme().colors;
         let translator = i18n::translator(cx);
         let clipboard = config_runtime::clipboard_config(cx);
-        let mut content = v_flex().size_full().min_h_0().overflow_y_scrollbar();
+        let mut content = v_flex().w_full().flex_none().pb_4();
         for preview_type in ClipboardPreviewType::ALL {
             let label = translator.translate(preview_type.label_key());
             let checkbox = Checkbox::new(format!(
@@ -706,10 +708,7 @@ fn open_preview_types_sheet(
         }
         sheet
             .title(translator.translate("settings.clipboard.preview_types"))
-            .size(ui_rem(420.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::preference_sheet(sheet, cx))
             .child(content)
     });
 }
@@ -724,7 +723,7 @@ fn open_preview_information_sheet(
         let theme = cx.theme().colors;
         let translator = i18n::translator(cx);
         let information = config_runtime::preview_information_config(cx);
-        let mut controls = h_flex().w_full().flex_shrink_0().gap_2().pb_2();
+        let mut controls = sheet_ui::sheet_toolbar();
         for (enabled, action) in [(true, "enable_all"), (false, "disable_all")] {
             controls = controls.child(
                 Button::new(format!("settings-preview-information-{action}"))
@@ -753,14 +752,11 @@ fn open_preview_information_sheet(
                     }),
             );
         }
-        let mut content = v_flex()
-            .size_full()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .child(controls);
+        let mut content = v_flex().w_full().flex_none().pb_4().child(controls);
         for field in PreviewInformationField::ALL {
             let label = translator.translate(field.label_key());
             let switch = Switch::new(format!("settings-preview-information-{}", field.key()))
+                .large()
                 .checked(information.enabled(field))
                 .accessibility_label(label.clone())
                 .on_click({
@@ -782,10 +778,7 @@ fn open_preview_information_sheet(
         }
         sheet
             .title(translator.translate("settings.personalization.preview_information"))
-            .size(ui_rem(420.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::preference_sheet(sheet, cx))
             .child(content)
     });
 }

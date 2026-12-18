@@ -19,8 +19,6 @@ pub fn window_title_bar(title: impl Into<SharedString>, window: &mut Window, cx:
         .h(ui_rem(36.0))
         .relative()
         .flex_shrink_0()
-        .border_b_1()
-        .border_color(theme.title_bar_border)
         .bg(theme.title_bar)
         .child(
             h_flex()
@@ -157,12 +155,32 @@ fn window_control_button(
         .into_any_element()
 }
 
+pub(crate) fn search_field(theme: ThemeColor, focused: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .rounded(ui_rem(8.0))
+        .border_1()
+        .border_color(if focused {
+            theme.ring
+        } else {
+            theme.input.opacity(0.32)
+        })
+        .bg(theme.background)
+}
+
 pub fn divider(theme: ThemeColor) -> impl IntoElement {
     div()
         .flex_none()
         .w(px(0.5))
-        .h(ui_rem(24.0))
-        .bg(theme.border)
+        .h(ui_rem(16.0))
+        .bg(theme.border.opacity(0.45))
+}
+
+pub(crate) const TITLEBAR_ACTIVE_OPACITY: f32 = 0.14;
+
+pub(crate) fn pin_icon(pinned: bool) -> &'static str {
+    if pinned { "pinned-filled" } else { "pin" }
 }
 
 pub fn titlebar_button(
@@ -173,7 +191,7 @@ pub fn titlebar_button(
 ) -> Stateful<Div> {
     let tooltip = tooltip.into();
     let color = if active {
-        theme.primary_foreground
+        theme.primary
     } else {
         theme.foreground
     };
@@ -198,7 +216,7 @@ pub fn titlebar_button(
         .managed_tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(hover_icon(group, name, 16.0, color));
     if active {
-        button = button.bg(theme.primary).shadow_sm();
+        button = button.bg(theme.primary.opacity(TITLEBAR_ACTIVE_OPACITY));
     }
     button
 }

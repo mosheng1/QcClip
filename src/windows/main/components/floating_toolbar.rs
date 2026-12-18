@@ -179,8 +179,8 @@ pub fn render(
         .rounded_md()
         .bg(toolbar_background)
         .border_1()
-        .border_color(theme.border)
-        .shadow_lg()
+        .border_color(theme.border.opacity(0.35))
+        .shadow_md()
         // 阻止 hover/鼠标事件穿透到下面的列表
         .occlude()
         // 拖拽移动：即使鼠标移出工具栏也持续跟踪

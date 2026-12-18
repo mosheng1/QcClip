@@ -1233,7 +1233,11 @@ impl QuickPasteWindowView {
         let (background, foreground, border) = if selected {
             (theme.primary, theme.primary_foreground, theme.primary)
         } else {
-            (theme.background, theme.foreground, theme.border)
+            (
+                theme.background,
+                theme.foreground,
+                theme.border.opacity(0.28),
+            )
         };
         let translator = crate::i18n::translator(cx);
         let record = self.records.get(&index);
@@ -1342,7 +1346,10 @@ impl QuickPasteWindowView {
                     .border_color(border)
                     .bg(background)
                     .text_color(text_color)
-                    .shadow(quick_paste_shadow(0.32, QUICK_PASTE_SHADOW_BLUR))
+                    .shadow(quick_paste_shadow(
+                        if selected { 0.28 } else { 0.16 },
+                        QUICK_PASTE_SHADOW_BLUR,
+                    ))
                     .pl(px(if has_status { 24.0 } else { 14.0 }))
                     .pr(px(14.0))
                     .when_some(
@@ -1442,7 +1449,7 @@ impl QuickPasteWindowView {
                     .flex()
                     .rounded(px(7.0))
                     .border(px(1.0))
-                    .border_color(theme.border)
+                    .border_color(theme.border.opacity(0.32))
                     .bg(theme.background)
                     .p(px(2.0))
                     .shadow(quick_paste_shadow(0.32, QUICK_PASTE_SHADOW_BLUR))
@@ -1578,7 +1585,7 @@ impl Render for QuickPasteWindowView {
                         .justify_center()
                         .rounded(px(9.0))
                         .border(px(1.0))
-                        .border_color(theme.border)
+                        .border_color(theme.border.opacity(0.32))
                         .bg(theme.background)
                         .text_color(theme.muted_foreground)
                         .text_size(self.preview_font_size)

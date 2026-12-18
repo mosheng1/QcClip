@@ -1,3 +1,4 @@
+use super::super::components as sheet_ui;
 use crate::ui::scale::ui_rem;
 use gpui_component::tooltip::ManagedTooltipExt as _;
 
@@ -9,7 +10,7 @@ use super::super::{
     SettingsWindowView,
     components::{
         clickable_setting_row, setting_row, settings_dropdown, settings_dropdown_with_font,
-        settings_error_row, settings_page_header, settings_section_title,
+        settings_error_row, settings_group, settings_page_header, settings_section_title,
     },
 };
 use crate::{
@@ -25,7 +26,6 @@ use crate::{
 };
 use gpui::{App, Entity, FontWeight, Hsla, SharedString, Window, div, px, relative};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, ThemeMode, WindowExt as _, h_flex, v_flex};
@@ -413,21 +413,17 @@ impl SettingsWindowView {
             )
             .when(current_material == WindowMaterial::CustomImage, |this| {
                 this.child(
-                    div()
-                        .w_full()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .pt_3()
-                        .child(
-                            v_flex().w_full().gap_3().child(background_image_row).child(
-                                slider_row(
-                                    translator.translate(
-                                        "settings.personalization.background_image_blur",
-                                    ),
-                                    background_image_blur_selector.into_any_element(),
-                                ),
-                            ),
-                        ),
+                    div().w_full().pt_3().child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(background_image_row)
+                            .child(slider_row(
+                                translator
+                                    .translate("settings.personalization.background_image_blur"),
+                                background_image_blur_selector.into_any_element(),
+                            )),
+                    ),
                 )
             });
 
@@ -482,25 +478,7 @@ impl SettingsWindowView {
             &on_theme_select,
         );
 
-        let mut section = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(settings_page_header(
-                theme,
-                translator.translate("settings.page.appearance"),
-                translator.translate("settings.personalization.description"),
-                reset_button,
-            ))
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.theme"),
-            ))
+        let appearance_options = settings_group(theme)
             .child(self.highlight_element(
                 theme,
                 translator.translate("settings.personalization.appearance_mode"),
@@ -562,24 +540,10 @@ impl SettingsWindowView {
                     ),
                     font_selector,
                 ),
-            )
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.window_material"),
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .px_4()
-                    .py_3()
-                    .child(window_material_panel),
-            )
-            .child(settings_section_title(
-                theme,
-                translator.translate("settings.section.layout"),
-            ))
+            );
+        let material =
+            settings_group(theme).child(div().w_full().px_4().py_3().child(window_material_panel));
+        let layout = settings_group(theme)
             .child(
                 self.setting_row(
                     theme,
@@ -617,6 +581,32 @@ impl SettingsWindowView {
                     ),
                 ),
             );
+        let mut section = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(settings_page_header(
+                theme,
+                translator.translate("settings.page.appearance"),
+                translator.translate("settings.personalization.description"),
+                reset_button,
+            ))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.theme"),
+            ))
+            .child(appearance_options)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.window_material"),
+            ))
+            .child(material)
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.section.layout"),
+            ))
+            .child(layout);
+
         if let Some(error) = &self.appearance_error {
             section = section.child(settings_error_row(theme, error));
         }
@@ -651,17 +641,10 @@ fn open_animations_sheet(view: Entity<SettingsWindowView>, window: &mut Window, 
                 }
             });
 
-        let controls = h_flex()
-            .w_full()
-            .gap_2()
-            .pb_2()
+        let controls = sheet_ui::sheet_toolbar()
             .child(enable_all)
             .child(disable_all);
-        let mut content = v_flex()
-            .size_full()
-            .gap_1()
-            .overflow_y_scrollbar()
-            .child(controls);
+        let mut content = v_flex().w_full().flex_none().pb_4().child(controls);
         for kind in AnimationConfig::ALL {
             let label = translator.translate(kind.label_key());
             let description = translator.translate(kind.description_key());
@@ -687,10 +670,7 @@ fn open_animations_sheet(view: Entity<SettingsWindowView>, window: &mut Window, 
 
         sheet
             .title(translator.translate("settings.personalization.animations"))
-            .size(ui_rem(420.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::preference_sheet(sheet, cx))
             .child(content)
     });
 }
@@ -837,8 +817,6 @@ fn settings_block(
         .min_w_0()
         .flex_shrink_0()
         .gap_3()
-        .border_b_1()
-        .border_color(theme.border)
         .px_4()
         .py_3()
         .child(

@@ -1080,11 +1080,7 @@ impl StickyNote {
         ));
         buttons.push(header_button(
             "sticky-topmost",
-            if self.preferences.topmost {
-                "pinned-filled"
-            } else {
-                "pin"
-            },
+            crate::ui::common::pin_icon(self.preferences.topmost),
             self.preferences.topmost,
             paper,
             translator.translate("sticky.topmost"),
@@ -1119,8 +1115,6 @@ impl StickyNote {
             .pl(px(10.0))
             .pr(px(5.0))
             .bg(paper.header)
-            .border_b_1()
-            .border_color(paper.border)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
@@ -1367,7 +1361,7 @@ impl StickyNote {
                 .rounded(px(8.0))
                 .bg(hint_background)
                 .border_1()
-                .border_color(paper.border.opacity(0.6))
+                .border_color(paper.border.opacity(0.32))
                 .shadow_sm()
                 .text_size(ui_rem(11.0))
                 .line_height(ui_rem(16.0))
@@ -2006,8 +2000,6 @@ impl StickyNote {
             div()
                 .w_full()
                 .flex_none()
-                .border_t_1()
-                .border_color(paper.border)
                 .bg(paper.header)
                 .child(row)
                 .into_any_element(),
@@ -2181,8 +2173,12 @@ fn header_button(
         .justify_center()
         .rounded(px(6.0))
         .cursor_pointer()
-        .when(active, |this| this.bg(paper.accent.opacity(0.16)))
-        .hover(|this| this.bg(paper.hover()))
+        .when(active, |this| {
+            this.bg(paper
+                .accent
+                .opacity(crate::ui::common::TITLEBAR_ACTIVE_OPACITY))
+        })
+        .when(!active, |this| this.hover(|this| this.bg(paper.hover())))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |event, window, cx| {
             cx.stop_propagation();

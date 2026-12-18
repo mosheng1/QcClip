@@ -1,3 +1,4 @@
+use super::super::components as sheet_ui;
 use super::super::{
     SettingsPage, notify_settings_error, notify_settings_status, open_settings_directory,
 };
@@ -35,10 +36,7 @@ impl SettingsWindowView {
             let content = view.update(cx, |v, cx| v.render_legacy_migration(cx));
             sheet
                 .title(crate::i18n::translator(cx).translate("migration.title"))
-                .size(crate::ui::scale::ui_rem(540.0))
-                .resizable(false)
-                .shadow_none()
-                .map(|this| crate::window_material::sheet_surface(this, cx))
+                .map(|sheet| sheet_ui::form_sheet(sheet, cx))
                 .child(content)
         });
     }
@@ -62,10 +60,6 @@ impl SettingsWindowView {
             .w_full()
             .min_w_0()
             .gap_3()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .text_sm()
@@ -275,31 +269,15 @@ impl SettingsWindowView {
                     .child(error.clone()),
             );
         }
-        let mut footer = v_flex().p_4().flex_none();
+        let mut root = sheet_ui::sheet_form().child(section);
         if self.legacy_migration.is_some() {
             let import_view = view.clone();
             let cancel_view = view.clone();
-            footer = footer.child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("legacy-confirm")
-                            .primary()
-                            .small()
-                            .disabled(
-                                self.data_busy
-                                    || !self.legacy_options.history
-                                        && !self.legacy_options.favorites,
-                            )
-                            .label(translator.translate("migration.confirm"))
-                            .on_click(move |_, _, cx| start_migration(import_view.clone(), cx)),
-                    )
+            root = root.child(
+                sheet_ui::sheet_actions()
                     .child(
                         Button::new("legacy-dismiss")
                             .secondary()
-                            .small()
                             .disabled(self.data_busy)
                             .label(translator.translate("migration.cancel"))
                             .on_click(move |_, window, cx| {
@@ -310,17 +288,23 @@ impl SettingsWindowView {
                                     cx.notify();
                                 });
                             }),
+                    )
+                    .child(
+                        Button::new("legacy-confirm")
+                            .primary()
+                            .disabled(
+                                self.data_busy
+                                    || !self.legacy_options.history
+                                        && !self.legacy_options.favorites,
+                            )
+                            .label(translator.translate("migration.confirm"))
+                            .on_click(move |_, _, cx| start_migration(import_view.clone(), cx)),
                     ),
             );
         } else if self.data_busy {
-            footer = footer.child(translator.translate("migration.analyzing"));
+            root = root.child(translator.translate("migration.analyzing"));
         }
-        v_flex()
-            .size_full()
-            .min_h_0()
-            .child(section)
-            .child(footer)
-            .into_any_element()
+        root.into_any_element()
     }
 }
 

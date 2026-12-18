@@ -84,8 +84,6 @@ impl SettingsWindowView {
                     .min_w_0()
                     .items_start()
                     .gap(ui_rem(20.0))
-                    .border_t_1()
-                    .border_color(theme.border)
                     .pt(ui_rem(20.0))
                     .pb_2()
                     .child(updates)
@@ -254,7 +252,7 @@ impl SettingsWindowView {
             _ => None,
         });
         let auto_download = Switch::new("about-auto-download")
-            .small()
+            .large()
             .checked(updates.auto_download)
             .accessibility_label(translator.translate("updates.auto_download"))
             .on_click({
@@ -401,12 +399,8 @@ impl SettingsWindowView {
                     }),
             )
             .into_any_element();
-        let frequency = about_update_row(
-            translator.translate("updates.frequency"),
-            frequency_menu,
-            cx,
-        );
-        let proxy = about_update_row(translator.translate("updates.proxy"), proxy_menu, cx);
+        let frequency = about_update_row(translator.translate("updates.frequency"), frequency_menu);
+        let proxy = about_update_row(translator.translate("updates.proxy"), proxy_menu);
         let proxy_editor = (self.update_proxy_mode == UpdateProxyMode::Custom)
             .then(|| self.render_about_proxy_editor(cx));
 
@@ -481,7 +475,6 @@ impl SettingsWindowView {
             .child(about_update_row(
                 translator.translate("updates.auto_download"),
                 auto_download,
-                cx,
             ))
             .child(
                 div()
@@ -574,7 +567,7 @@ impl SettingsWindowView {
     }
 }
 
-fn about_update_row(title: String, control: impl IntoElement, cx: &App) -> AnyElement {
+fn about_update_row(title: String, control: impl IntoElement) -> AnyElement {
     h_flex()
         .w_full()
         .min_w_0()
@@ -583,8 +576,6 @@ fn about_update_row(title: String, control: impl IntoElement, cx: &App) -> AnyEl
         .justify_between()
         .gap_3()
         .py_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
         .child(div().flex_1().min_w_0().text_sm().child(title))
         .child(div().flex_shrink_0().child(control))
         .into_any_element()

@@ -550,7 +550,7 @@ fn render_group_button(
     group_button = group_button
         .managed_tooltip(move |window, cx| Tooltip::new(tooltip_label.clone()).build(window, cx));
     if horizontal && active {
-        group_button = group_button.bg(theme.primary).shadow_sm();
+        group_button = group_button.bg(theme.primary.opacity(0.14));
     } else if !active {
         group_button = group_button.hover(|this| this.bg(theme.secondary_hover));
     }
@@ -574,7 +574,7 @@ fn render_group_button(
             "photo",
             18.0,
             if active {
-                theme.primary_foreground
+                theme.primary
             } else {
                 theme.foreground
             },
@@ -638,7 +638,7 @@ fn render_group_button(
                     .truncate()
                     .text_size(ui_rem(12.0))
                     .text_color(if active {
-                        theme.primary_foreground
+                        theme.primary
                     } else {
                         theme.foreground
                     })

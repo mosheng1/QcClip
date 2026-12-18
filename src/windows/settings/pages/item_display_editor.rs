@@ -1,7 +1,7 @@
+use super::super::components as sheet_ui;
 use gpui::prelude::*;
 use gpui::{App, Entity, Window, div};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
@@ -24,7 +24,7 @@ pub(super) fn open_item_display_sheet(
         let appearance = config_runtime::appearance_config(cx);
         let display = &appearance.item_display;
         let save_error = translator.translate("settings.personalization.save_error");
-        let mut presets = h_flex().w_full().flex_shrink_0().gap_2().pb_2();
+        let mut presets = sheet_ui::sheet_toolbar();
         for preset in ItemDisplayPreset::ALL {
             presets = presets.child(
                 Button::new(format!("item-display-preset-{preset:?}"))
@@ -46,11 +46,7 @@ pub(super) fn open_item_display_sheet(
                     }),
             );
         }
-        let mut content = v_flex()
-            .size_full()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .child(presets);
+        let mut content = v_flex().w_full().flex_none().pb_4().child(presets);
         for (group, title_key, visibility, fields) in [
             (
                 "information",
@@ -127,8 +123,6 @@ pub(super) fn open_item_display_sheet(
                     .gap_3()
                     .px_4()
                     .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(
                         div()
                             .min_w_0()
@@ -141,6 +135,7 @@ pub(super) fn open_item_display_sheet(
             for field in fields {
                 let label = translator.translate(field.label_key());
                 let switch = Switch::new(format!("item-display-field-{field:?}"))
+                    .large()
                     .checked(display.enabled(field))
                     .accessibility_label(label.clone())
                     .on_click({
@@ -169,8 +164,6 @@ pub(super) fn open_item_display_sheet(
                 .items_center()
                 .px_4()
                 .py_2()
-                .border_b_1()
-                .border_color(theme.border)
                 .child(
                     div()
                         .min_w_0()
@@ -193,6 +186,7 @@ pub(super) fn open_item_display_sheet(
         ] {
             let label = translator.translate(label_key);
             let switch = Switch::new(format!("item-display-status-border-{key}"))
+                .large()
                 .checked(checked)
                 .accessibility_label(label.clone())
                 .on_click({
@@ -216,10 +210,7 @@ pub(super) fn open_item_display_sheet(
         }
         sheet
             .title(translator.translate("settings.item_display.title"))
-            .size(ui_rem(420.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::preference_sheet(sheet, cx))
             .child(content)
     });
 }
