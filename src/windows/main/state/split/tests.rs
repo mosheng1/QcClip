@@ -639,6 +639,44 @@ fn switching_active_pane_preserves_both_selections_scroll_and_shared_tags(
 }
 
 #[gpui::test]
+fn appending_search_results_preserves_selection_scroll_and_page_load(
+    cx: &mut gpui::TestAppContext,
+) {
+    let fixture = Fixture::new(cx);
+    let pane = fixture.panes(cx)[0].clone();
+    pane.update(cx, |pane, cx| {
+        let ids = pane.list_order_ids.clone();
+        let selected = ids[1];
+        pane.selected_item_id = Some(selected);
+        pane.multi_selected_item_ids = vec![ids[0], selected];
+        pane.list_scroll_handle
+            .as_ref()
+            .set_offset(gpui::point(px(0.0), px(-90.0)));
+        pane.trim_loaded_items(1..2);
+        pane.load_page(cx, 0, 3);
+        pane.append_search_batch(
+            ListOrderSnapshot {
+                ids: vec![999],
+                paste_counts: vec![7],
+            },
+            Vec::new(),
+        );
+        assert_eq!(&pane.list_order_ids[..3], &ids);
+        assert_eq!(pane.list_order_positions[&999], 3);
+        assert_eq!(pane.selected_item_id, Some(selected));
+        assert_eq!(pane.multi_selected_item_ids, [ids[0], selected]);
+        assert_eq!(pane.list_scroll_handle.offset().y, px(-90.0));
+        assert!(pane.is_loading_more);
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loaded_items.len(), 3);
+        assert_eq!(pane.total_item_count, 4);
+        assert!(!pane.is_loading_more);
+    });
+}
+
+#[gpui::test]
 fn search_content_filters_and_tag_filters_apply_to_both_panes(cx: &mut gpui::TestAppContext) {
     let fixture = Fixture::new(cx);
     let tag = fixture.tags.create("筛选标签", "#FF0000").unwrap();
@@ -656,8 +694,14 @@ fn search_content_filters_and_tag_filters_apply_to_both_panes(cx: &mut gpui::Tes
         main.filters.toggle(FilterId::Text);
         main.selected_tag_ids.insert(tag.id);
         main.tags_match_all = true;
-        main.refresh_history(cx);
+        main.schedule_search_refresh(cx);
+        main.sync_split_filters(cx);
+        for pane in main.split_panes.as_ref().unwrap() {
+            assert!(pane.read(cx).search_query.is_empty());
+        }
     });
+    cx.run_until_parked();
+    cx.executor().advance_clock(SEARCH_DEBOUNCE_DELAY);
     cx.run_until_parked();
     let panes = fixture.panes(cx);
     for pane in &panes {

@@ -108,6 +108,7 @@ impl MainWindow {
 
     fn sync_update_blocked(&self) -> bool {
         self.list_status == ListStatus::Loading
+            || self.list_search_task.is_some()
             || self.is_loading_more
             || self.list_drag_source_id.is_some()
             || self.list_reorder_commit_pending

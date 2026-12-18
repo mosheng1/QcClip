@@ -223,6 +223,7 @@ impl MainWindow {
     }
 
     pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        self.search_debounce_task = None;
         if self.split_panes.is_some() {
             self.refresh_split_panes(cx);
             if self.active_tab != TabId::Emoji {
@@ -234,6 +235,7 @@ impl MainWindow {
         // 丢弃上一次刷新任务。任务拥有后台查询句柄，丢弃后会取消仍在排队的查询，
         // 防止连续切换列表或筛选时过期查询挤占后台执行器。
         self.list_query_task = None;
+        self.list_search_task = None;
         self.clear_list_drop_target();
         self.list_drag_source_id = None;
         self.list_drag_origin_position = None;
@@ -290,6 +292,58 @@ impl MainWindow {
         let active_tab = self.active_tab;
         let history_repository = self.history_repository.clone();
         let favorite_repository = self.favorite_repository.clone();
+        if query.search.is_some() {
+            let (sender, receiver) = async_channel::unbounded();
+            let scan = cx.background_spawn(async move {
+                if active_tab == TabId::Favorites {
+                    favorite_repository.stream_search(&query, sender)
+                } else {
+                    history_repository.stream_search(&query, &policy, sender)
+                }
+            });
+            self.list_search_task = Some(cx.spawn(async move |this, cx| {
+                while let Ok((batch, records)) = receiver.recv().await {
+                    // 拖动滚动条时保持滚动范围不变，松手后再追加。
+                    while this
+                        .read_with(cx, |this, _| this.heat_scrollbar.dragging)
+                        .unwrap_or(false)
+                    {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(32))
+                            .await;
+                    }
+                    if !this
+                        .update(cx, |this, cx| {
+                            if generation != this.query_generation {
+                                return false;
+                            }
+                            this.append_search_batch(batch, records);
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
+                }
+                let result = scan.await;
+                let _ = this.update(cx, |this, cx| {
+                    if generation != this.query_generation {
+                        return;
+                    }
+                    this.list_search_task = None;
+                    if let Err(error) = result {
+                        this.list_query_task = None;
+                        this.accept_query_result(generation, Err(error));
+                    } else if this.list_order_ids.is_empty() {
+                        this.list_status = ListStatus::Empty;
+                    }
+                    cx.notify();
+                });
+            }));
+            cx.notify();
+            return;
+        }
         let query_task = cx.background_spawn(async move {
             let snapshot = if active_tab == TabId::Favorites {
                 favorite_repository.ordered_snapshot(&query)?

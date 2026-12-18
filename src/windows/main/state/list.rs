@@ -982,6 +982,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         if self.active_tab != TabId::Clipboard
+            || self.list_search_task.is_some()
             || !matches!(self.list_status, ListStatus::Ready | ListStatus::Empty)
         {
             self.refresh_history(cx);
@@ -1040,6 +1041,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         if self.active_tab != source_tab
+            || self.list_search_task.is_some()
             || !matches!(self.list_status, ListStatus::Ready | ListStatus::Empty)
         {
             self.refresh_history(cx);
@@ -1114,7 +1116,9 @@ impl MainWindow {
     }
 
     pub(super) fn apply_removed_list_items(&mut self, history_ids: &[HistoryItemId]) -> bool {
-        if !matches!(self.list_status, ListStatus::Ready | ListStatus::Empty) {
+        if self.list_search_task.is_some()
+            || !matches!(self.list_status, ListStatus::Ready | ListStatus::Empty)
+        {
             return false;
         }
         if history_ids.is_empty() {
@@ -1333,7 +1337,9 @@ impl MainWindow {
         list_item_id: HistoryItemId,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.list_status, ListStatus::Ready | ListStatus::Empty) {
+        if self.list_search_task.is_some()
+            || !matches!(self.list_status, ListStatus::Ready | ListStatus::Empty)
+        {
             self.refresh_history(cx);
             return;
         }
@@ -1430,6 +1436,25 @@ impl MainWindow {
         query.load_html_content = true;
         query.html_content_char_limit = Some(LIST_PREVIEW_CHAR_LIMIT);
         query
+    }
+
+    pub(super) fn append_search_batch(
+        &mut self,
+        batch: ListOrderSnapshot,
+        records: Vec<HistoryListRecord>,
+    ) {
+        let start = self.list_order_ids.len();
+        self.list_order_ids.extend(batch.ids);
+        self.total_item_count = self.list_order_ids.len();
+        self.reindex_list_order_positions(start..self.total_item_count);
+        for (index, count) in (start..).zip(batch.paste_counts) {
+            self.list_heatmap.insert(index, count);
+        }
+        // 只在首批初始化选择和已加载内容，后续交给虚拟列表按需取页。
+        if start == 0 {
+            self.replace_items(records.into_iter().map(record_to_list_item).collect());
+        }
+        self.has_more_items = self.loaded_items.len() < self.total_item_count;
     }
 
     pub(super) fn accept_query_result(

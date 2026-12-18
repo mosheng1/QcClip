@@ -17,9 +17,9 @@ use super::{
     models::{LIST_ORDER_BASE, LIST_ORDER_GAP},
     query::{
         HistoryContentFilter, HistoryListRecord, HistoryQuery, HistoryQueryError,
-        ListOrderSnapshot, PasteFilter, append_search_filter, append_tag_filter,
+        ListOrderSnapshot, PasteFilter, SearchSender, append_search_filter, append_tag_filter,
         collect_order_snapshot, load_preview_options, parse_application_icon_source,
-        parse_content_kind, parse_tag_ids, preview_text_expression,
+        parse_content_kind, parse_tag_ids, preview_text_expression, stream_search_rows,
     },
 };
 
@@ -311,14 +311,6 @@ impl FavoriteRepository {
         let connection = self.database.connect_read()?;
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
-        if let Some(search) = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            append_search_filter(&mut conditions, &mut parameters, search);
-        }
         if !query.content_filters.is_empty() {
             let mut filters: Vec<HistoryContentFilter> =
                 query.content_filters.iter().copied().collect();
@@ -344,6 +336,7 @@ impl FavoriteRepository {
         }
         append_tag_filter(&mut conditions, &mut parameters, query);
 
+        append_search_filter(&connection, &mut conditions, query, None)?;
         let sql = format!(
             "SELECT COUNT(*)
              FROM favorites AS f
@@ -376,14 +369,6 @@ impl FavoriteRepository {
             "f.is_pinned = 1".to_owned(),
         ];
         let mut parameters = Vec::new();
-        if let Some(search) = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            append_search_filter(&mut conditions, &mut parameters, search);
-        }
         if !query.content_filters.is_empty() {
             let mut filters: Vec<_> = query.content_filters.iter().copied().collect();
             filters.sort_unstable();
@@ -407,6 +392,7 @@ impl FavoriteRepository {
             None => {}
         }
         append_tag_filter(&mut conditions, &mut parameters, query);
+        append_search_filter(&connection, &mut conditions, query, None)?;
         let sql = format!(
             "SELECT COUNT(*)
              FROM favorites AS f
@@ -466,24 +452,41 @@ impl FavoriteRepository {
         self.query_order(query, true)
     }
 
-    fn query_order(
+    pub(crate) fn stream_search(
         &self,
         query: &HistoryQuery,
-        include_heat: bool,
-    ) -> Result<ListOrderSnapshot, HistoryQueryError> {
-        // 只读取排序和热度元数据，避免加载完整预览文本及原始内容。
-        let connection = self.database.connect_read()?;
-        let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
+        sender: SearchSender,
+    ) -> Result<(), HistoryQueryError> {
+        let db = self.database.connect_read()?;
+        let db = db.unchecked_transaction()?;
+        let mut conditions = Vec::new();
         let mut parameters = Vec::new();
+        Self::append_order_filters(query, &mut conditions, &mut parameters);
+        append_search_filter(&db, &mut conditions, query, Some(&sender))?;
+        let sql = format!(
+            "SELECT f.id, f.paste_count, f.is_pinned, CASE WHEN {} THEN 1 ELSE 0 END
+             FROM favorites AS f
+             CROSS JOIN clipboard_items AS i ON i.id = f.item_id
+             LEFT JOIN clipboard_history AS h ON h.item_id = f.item_id
+             WHERE i.capture_state = 'ready'
+             ORDER BY f.is_pinned DESC, f.sort_order DESC, f.added_at DESC, f.id DESC",
+            conditions.join(" AND ")
+        );
+        let mut statement = db.prepare(&sql)?;
+        stream_search_rows(
+            statement.query(params_from_iter(&parameters))?,
+            query,
+            None,
+            sender,
+            |page, ids| self.query_on_connection(&db, page, None, Some(ids)),
+        )
+    }
 
-        if let Some(search) = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            append_search_filter(&mut conditions, &mut parameters, search);
-        }
+    fn append_order_filters(
+        query: &HistoryQuery,
+        conditions: &mut Vec<String>,
+        parameters: &mut Vec<Value>,
+    ) {
         if !query.content_filters.is_empty() {
             let mut filters: Vec<HistoryContentFilter> =
                 query.content_filters.iter().copied().collect();
@@ -507,7 +510,20 @@ impl FavoriteRepository {
             Some(PasteFilter::Pasted) => conditions.push("f.paste_count > 0".to_owned()),
             None => {}
         }
-        append_tag_filter(&mut conditions, &mut parameters, query);
+        append_tag_filter(conditions, parameters, query);
+    }
+
+    fn query_order(
+        &self,
+        query: &HistoryQuery,
+        include_heat: bool,
+    ) -> Result<ListOrderSnapshot, HistoryQueryError> {
+        // 只读取排序和热度元数据，避免加载完整预览文本及原始内容。
+        let connection = self.database.connect_read()?;
+        let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
+        let mut parameters = Vec::new();
+
+        Self::append_order_filters(query, &mut conditions, &mut parameters);
 
         let history_join = query
             .search
@@ -521,6 +537,7 @@ impl FavoriteRepository {
         } else {
             "f.id"
         };
+        append_search_filter(&connection, &mut conditions, query, None)?;
         let sql = format!(
             "SELECT {columns}
              FROM favorites AS f
@@ -551,16 +568,18 @@ impl FavoriteRepository {
         let connection = self.database.connect_read()?;
         // 主记录和整页格式必须来自同一份只读快照。
         let connection = connection.unchecked_transaction()?;
+        self.query_on_connection(&connection, query, favorite_id, favorite_ids)
+    }
+
+    fn query_on_connection(
+        &self,
+        connection: &rusqlite::Connection,
+        query: &HistoryQuery,
+        favorite_id: Option<i64>,
+        favorite_ids: Option<&[i64]>,
+    ) -> Result<Vec<HistoryListRecord>, HistoryQueryError> {
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
-        if let Some(search) = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            append_search_filter(&mut conditions, &mut parameters, search);
-        }
         if !query.content_filters.is_empty() {
             let mut filters: Vec<HistoryContentFilter> =
                 query.content_filters.iter().copied().collect();
@@ -606,6 +625,7 @@ impl FavoriteRepository {
         parameters.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
         let preview_text = preview_text_expression("i.preview_text", query.preview_char_limit);
 
+        append_search_filter(connection, &mut conditions, query, None)?;
         // 先按列表主键取页，避免缺少统计信息时先遍历所有 ready 内容。
         let sql = format!(
             "SELECT
@@ -668,7 +688,7 @@ impl FavoriteRepository {
         let rows = rows.collect::<Result<Vec<_>, _>>()?;
         let item_ids = rows.iter().map(|row| row.1).collect::<Vec<_>>();
         let mut previews =
-            load_preview_options(&connection, &item_ids, query, self.blob_store.as_ref())?;
+            load_preview_options(connection, &item_ids, query, self.blob_store.as_ref())?;
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
             let (

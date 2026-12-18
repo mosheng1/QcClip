@@ -364,3 +364,69 @@ fn capture_storage_latency() {
         .expect("无法保存性能结果");
     }
 }
+
+#[test]
+#[ignore = "手动对比大文本搜索首批和全部结果的耗时，只使用临时数据库"]
+fn long_text_search_latency() {
+    use crate::services::database::{HistoryRepository, query::HistoryQuery};
+    let directory = tempfile::tempdir().unwrap();
+    let database = Database::open(directory.path().join("search.sqlite3")).unwrap();
+    let history = HistoryRepository::new(
+        database.clone(),
+        RawBlobStore::new(directory.path()).unwrap(),
+    );
+    seed(&database, 5000);
+    let text = "大文本搜索混合内容 abcdefghijklmnopqrstuvwxyz 1234567890\n";
+    let text = text.repeat(65536 / text.len());
+    let db = database.connect_write().unwrap();
+    db.execute("UPDATE clipboard_items SET preview_text=?1 || id || CASE WHEN id%100=0 THEN '特殊目标' ELSE '' END",[&text]).unwrap();
+    db.execute("UPDATE clipboard_formats SET preview_text=(SELECT preview_text FROM clipboard_items WHERE id=item_id)",[]).unwrap();
+    drop(db);
+    for (term, max_items) in [
+        ("特殊目标", None),
+        ("不存在", None),
+        ("大文本", None),
+        ("特殊目标", Some(500)),
+    ] {
+        let query = HistoryQuery {
+            search: Some(term.to_owned()),
+            limit: 16,
+            preview_char_limit: Some(300),
+            ..Default::default()
+        };
+        let policy = crate::config::HistoryConfig {
+            max_items,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let start = Instant::now();
+            let expected = history.ordered_snapshot_scoped(&query, &policy).unwrap();
+            history
+                .query_by_ids_scoped(&query, &expected.ids[..expected.ids.len().min(16)], &policy)
+                .unwrap();
+            let previous = start.elapsed();
+            let (tx, rx) = async_channel::unbounded();
+            std::thread::scope(|scope| {
+                let start = Instant::now();
+                scope.spawn(|| history.stream_search(&query, &policy, tx).unwrap());
+                let mut ids = Vec::new();
+                let mut first = None;
+                while let Ok((batch, records)) = rx.recv_blocking() {
+                    if first.is_none() {
+                        first = Some(start.elapsed());
+                        assert_eq!(
+                            batch.ids,
+                            records.iter().map(|r| r.history_id).collect::<Vec<_>>()
+                        );
+                    }
+                    ids.extend(batch.ids);
+                }
+                println!(
+                    "{term} {max_items:?} 原查询 {previous:?} 首批 {first:?} 完成 {:?}",
+                    start.elapsed()
+                );
+                assert_eq!(ids, expected.ids);
+            });
+        }
+    }
+}

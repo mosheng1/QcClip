@@ -113,6 +113,13 @@ impl MainWindow {
         let include_pinned = crate::config_runtime::shortcuts_config(cx)
             .quick_paste_1_to_9
             .include_pinned;
+        // 首个匹配结果出现前不能回退到未筛选历史，否则快捷键会粘贴其他内容。
+        if self.active_tab == TabId::Clipboard
+            && self.list_search_task.is_some()
+            && self.list_order_ids.is_empty()
+        {
+            return;
+        }
         let use_current = self.active_tab == TabId::Clipboard && !self.list_order_ids.is_empty();
         let selected = if use_current && include_pinned {
             let Some(&id) = self.list_order_ids.get(index) else {

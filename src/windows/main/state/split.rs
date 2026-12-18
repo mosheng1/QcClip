@@ -65,6 +65,7 @@ impl MainWindow {
             }
             self.cancel_hover_preview(cx);
             self.list_query_task = None;
+            self.list_search_task = None;
             self.sync_refresh_task = None;
             self.sync_changes.clear();
             self.query_generation = self.query_generation.wrapping_add(1);
@@ -238,7 +239,9 @@ impl MainWindow {
         };
         for pane in panes {
             pane.update(cx, |pane, cx| {
-                if pane.history_query() != self.history_query() {
+                if self.search_debounce_task.is_none()
+                    && pane.history_query() != self.history_query()
+                {
                     pane.search_query = self.search_query.clone();
                     pane.filters = self.filters.clone();
                     pane.selected_tag_ids = self.selected_tag_ids.clone();

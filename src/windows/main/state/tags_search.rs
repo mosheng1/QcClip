@@ -810,9 +810,16 @@ impl MainWindow {
     }
 
     pub(super) fn schedule_search_refresh(&mut self, cx: &mut Context<Self>) {
+        self.list_query_task = None;
+        self.list_search_task = None;
+        if let Some(panes) = &self.split_panes {
+            for pane in panes {
+                pane.update(cx, |pane, _| pane.list_search_task = None);
+            }
+        }
         self.query_generation = self.query_generation.wrapping_add(1);
         let generation = self.query_generation;
-        self._search_debounce_task = Some(cx.spawn(async move |this, cx| {
+        self.search_debounce_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEARCH_DEBOUNCE_DELAY).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {

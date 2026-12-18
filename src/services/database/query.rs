@@ -1,9 +1,14 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, types::Value};
+use rusqlite::{
+    Connection,
+    functions::FunctionFlags,
+    types::{Value, ValueRef},
+};
 use thiserror::Error;
 
 use crate::domain::{
@@ -140,43 +145,60 @@ pub(super) fn append_tag_filter_for_item(
 }
 
 pub(super) fn append_search_filter(
+    connection: &Connection,
     conditions: &mut Vec<String>,
-    parameters: &mut Vec<Value>,
-    search: &str,
-) {
-    let pattern = Value::Text(format!("%{}%", escape_like(search)));
+    query: &HistoryQuery,
+    stream: Option<&SearchSender>,
+) -> Result<(), HistoryQueryError> {
+    let Some(search) = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    if let Some(sender) = stream.cloned() {
+        // 界面丢弃查询任务后，让已开始的长文本扫描也能及时退出。
+        connection.progress_handler(256, Some(move || sender.is_closed()))?;
+    }
+    // 仅在搜索连接上按需映射数据库页，减少长预览跨页读取的开销。
+    connection.execute_batch("PRAGMA mmap_size = 2147483648")?;
+    // 与 SQLite LIKE 一致，仅忽略 ASCII 大小写。直接匹配借用的字节，避免复制或转换整段预览。
+    let matcher = regex::bytes::RegexBuilder::new(&regex::escape(search))
+        .case_insensitive(true)
+        .unicode(false)
+        .build()
+        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+    connection.create_scalar_function(
+        "search_contains",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(text) | ValueRef::Blob(text) => matcher.is_match(text),
+                _ => false,
+            })
+        },
+    )?;
     conditions.push(
-        "(COALESCE(i.preview_text, '') LIKE ? ESCAPE '\\'
-          OR EXISTS (
-              SELECT 1 FROM clipboard_formats AS f_search
-              WHERE f_search.item_id = i.id
-                AND COALESCE(f_search.preview_text, '') LIKE ? ESCAPE '\\'
-          )
+        "(search_contains(h.last_source_app_name)
           OR EXISTS (
               SELECT 1 FROM clipboard_item_notes AS n_search
-              WHERE n_search.item_id = i.id
-                AND n_search.note_text LIKE ? ESCAPE '\\'
+              WHERE n_search.item_id = i.id AND search_contains(n_search.note_text)
           )
-          OR COALESCE(h.last_source_app_name, '') LIKE ? ESCAPE '\\'
           OR EXISTS (
               SELECT 1 FROM sync_sources AS s_search WHERE s_search.item_id = i.id
-                AND (s_search.app_name LIKE ? ESCAPE '\\' OR s_search.device_name LIKE ? ESCAPE '\\')
+                AND (search_contains(s_search.app_name) OR search_contains(s_search.device_name))
+          )
+          OR search_contains(i.preview_text)
+          OR EXISTS (
+              SELECT 1 FROM clipboard_formats AS f_search
+              WHERE f_search.item_id = i.id AND search_contains(f_search.preview_text)
           ))"
-            .to_owned(),
+        .to_owned(),
     );
-    parameters.push(pattern.clone());
-    parameters.push(pattern.clone());
-    parameters.push(pattern.clone());
-    parameters.push(pattern.clone());
-    parameters.push(pattern.clone());
-    parameters.push(pattern);
-}
-
-fn escape_like(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
+    Ok(())
 }
 
 impl HistoryQuery {
@@ -217,6 +239,80 @@ pub struct ListOrderSnapshot {
     pub paste_counts: Vec<u64>,
 }
 
+pub(crate) type SearchSender = async_channel::Sender<(ListOrderSnapshot, Vec<HistoryListRecord>)>;
+
+/// 按最终显示顺序读取候选行。每行都带匹配标志，稀疏命中时也能按时发出已找到的结果。
+pub(super) fn stream_search_rows(
+    mut rows: rusqlite::Rows<'_>,
+    query: &HistoryQuery,
+    mut remaining: Option<u32>,
+    sender: SearchSender,
+    load_first: impl FnOnce(
+        &HistoryQuery,
+        &[HistoryItemId],
+    ) -> Result<Vec<HistoryListRecord>, HistoryQueryError>,
+) -> Result<(), HistoryQueryError> {
+    let mut batch = ListOrderSnapshot::default();
+    let mut load_first = Some(load_first);
+    let mut sent = 0;
+    let mut last = Instant::now();
+    loop {
+        let row = rows.next()?;
+        let mut finished = row.is_none();
+        if let Some(row) = row {
+            if let Some(left) = &mut remaining
+                && !row.get::<_, bool>(2)?
+            {
+                *left -= 1;
+                finished = *left == 0;
+            }
+            if row.get::<_, bool>(3)? {
+                batch.ids.push(row.get(0)?);
+                batch.paste_counts.push(paste_count(row)?);
+            }
+        }
+        let first_page = query.limit as usize;
+        let interval = if sent == 0 {
+            16
+        } else if sent < first_page {
+            40
+        } else {
+            100
+        };
+        if !batch.ids.is_empty()
+            && (finished
+                || (sent == 0 && batch.ids.len() >= first_page)
+                || last.elapsed() >= Duration::from_millis(interval))
+        {
+            let records = if let Some(load) = load_first.take() {
+                // 命中 ID 和首批详情来自同一读快照，无需再次匹配长文本。
+                let mut page = query.clone();
+                page.search = None;
+                load(&page, &batch.ids)?
+            } else {
+                Vec::new()
+            };
+            sent += batch.ids.len();
+            if sender
+                .try_send((std::mem::take(&mut batch), records))
+                .is_err()
+            {
+                break;
+            }
+            last = Instant::now();
+        }
+        if finished {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn paste_count(row: &rusqlite::Row<'_>) -> Result<u64, HistoryQueryError> {
+    u64::try_from(row.get::<_, i64>(1)?)
+        .map_err(|_| HistoryQueryError::InvalidNonNegativeValue("paste_count".to_owned()))
+}
+
 pub(super) fn collect_order_snapshot(
     mut rows: rusqlite::Rows<'_>,
     include_heat: bool,
@@ -225,12 +321,7 @@ pub(super) fn collect_order_snapshot(
     while let Some(row) = rows.next()? {
         snapshot.ids.push(row.get(0)?);
         if include_heat {
-            let count: i64 = row.get(1)?;
-            snapshot
-                .paste_counts
-                .push(u64::try_from(count).map_err(|_| {
-                    HistoryQueryError::InvalidNonNegativeValue("paste_count".to_owned())
-                })?);
+            snapshot.paste_counts.push(paste_count(row)?);
         }
     }
     Ok(snapshot)

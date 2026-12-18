@@ -20,9 +20,9 @@ use super::{
     models::{LIST_ORDER_BASE, LIST_ORDER_GAP},
     query::{
         HistoryListRecord, HistoryQuery, HistoryQueryError, ListOrderSnapshot, PasteFilter,
-        append_search_filter, append_tag_filter, append_tag_filter_for_item,
+        SearchSender, append_search_filter, append_tag_filter, append_tag_filter_for_item,
         collect_order_snapshot, load_preview_options, parse_application_icon_source,
-        parse_content_kind, parse_tag_ids, preview_text_expression,
+        parse_content_kind, parse_tag_ids, preview_text_expression, stream_search_rows,
     },
 };
 
@@ -251,6 +251,79 @@ impl HistoryRepository {
         Ok(invalid_ids)
     }
 
+    pub(crate) fn stream_search(
+        &self,
+        query: &HistoryQuery,
+        policy: &HistoryConfig,
+        sender: SearchSender,
+    ) -> Result<(), HistoryQueryError> {
+        let db = self.database.connect_read()?;
+        let db = db.unchecked_transaction()?;
+        let mut conditions = Vec::new();
+        let mut parameters = Vec::new();
+        // 按原始顺序计入所有就绪的非置顶记录，包括过期和未命中的记录。
+        let mut scope = policy.clone();
+        let remaining = scope.max_items.take();
+        Self::append_order_filters(query, Some(&scope), &mut conditions, &mut parameters);
+        append_search_filter(&db, &mut conditions, query, Some(&sender))?;
+        let pinned_only = if remaining == Some(0) {
+            "AND h.is_pinned = 1"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT h.id, h.paste_count, h.is_pinned, CASE WHEN {} THEN 1 ELSE 0 END
+             FROM clipboard_history AS h
+             CROSS JOIN clipboard_items AS i ON i.id = h.item_id
+             WHERE i.capture_state = 'ready' {pinned_only}
+             ORDER BY h.is_pinned DESC, h.sort_order DESC, h.last_seen_at DESC, h.id DESC",
+            conditions.join(" AND ")
+        );
+        let mut statement = db.prepare(&sql)?;
+        stream_search_rows(
+            statement.query(params_from_iter(&parameters))?,
+            query,
+            remaining,
+            sender,
+            |page, ids| self.query_on_connection(&db, page, None, Some(ids), None),
+        )
+    }
+
+    fn append_order_filters(
+        query: &HistoryQuery,
+        policy: Option<&HistoryConfig>,
+        conditions: &mut Vec<String>,
+        parameters: &mut Vec<Value>,
+    ) {
+        if !query.content_filters.is_empty() {
+            let mut filters: Vec<_> = query.content_filters.iter().copied().collect();
+            filters.sort_unstable();
+            conditions.push(format!(
+                "EXISTS (
+                    SELECT 1 FROM clipboard_formats AS f_filter
+                    WHERE f_filter.item_id = h.item_id
+                      AND f_filter.preview_content_kind IN ({})
+                )",
+                vec!["?"; filters.len()].join(", ")
+            ));
+            parameters.extend(
+                filters
+                    .into_iter()
+                    .map(|filter| Value::Text(filter.content_kind().as_str().to_owned())),
+            );
+        }
+        match query.paste_filter {
+            Some(PasteFilter::Unpasted) => conditions.push("h.paste_count = 0".to_owned()),
+            Some(PasteFilter::Pasted) => conditions.push("h.paste_count > 0".to_owned()),
+            None => {}
+        }
+        if !query.include_pinned {
+            conditions.push("h.is_pinned = 0".to_owned());
+        }
+        append_history_scope_filter(conditions, parameters, policy);
+        append_tag_filter_for_item(conditions, parameters, query, "h.item_id");
+    }
+
     fn query_order(
         &self,
         query: &HistoryQuery,
@@ -278,41 +351,7 @@ impl HistoryRepository {
         }];
         let mut parameters = Vec::new();
 
-        if let Some(search) = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            append_search_filter(&mut conditions, &mut parameters, search);
-        }
-        if !query.content_filters.is_empty() {
-            let mut filters: Vec<_> = query.content_filters.iter().copied().collect();
-            filters.sort_unstable();
-            conditions.push(format!(
-                "EXISTS (
-                    SELECT 1 FROM clipboard_formats AS f_filter
-                    WHERE f_filter.item_id = h.item_id
-                      AND f_filter.preview_content_kind IN ({})
-                )",
-                vec!["?"; filters.len()].join(", ")
-            ));
-            parameters.extend(
-                filters
-                    .into_iter()
-                    .map(|filter| Value::Text(filter.content_kind().as_str().to_owned())),
-            );
-        }
-        match query.paste_filter {
-            Some(PasteFilter::Unpasted) => conditions.push("h.paste_count = 0".to_owned()),
-            Some(PasteFilter::Pasted) => conditions.push("h.paste_count > 0".to_owned()),
-            None => {}
-        }
-        if !query.include_pinned {
-            conditions.push("h.is_pinned = 0".to_owned());
-        }
-        append_history_scope_filter(&mut conditions, &mut parameters, policy);
-        append_tag_filter_for_item(&mut conditions, &mut parameters, query, "h.item_id");
+        Self::append_order_filters(query, policy, &mut conditions, &mut parameters);
 
         let item_join = if only_index.is_some() {
             "CROSS JOIN clipboard_items AS i ON i.id = h.item_id "
@@ -332,6 +371,7 @@ impl HistoryRepository {
         } else {
             "h.id"
         };
+        append_search_filter(&connection, &mut conditions, query, None)?;
         let sql = format!(
             "SELECT {columns}
              FROM clipboard_history AS h
@@ -364,14 +404,6 @@ impl HistoryRepository {
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
 
-        if let Some(search) = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            append_search_filter(&mut conditions, &mut parameters, search);
-        }
         if !query.content_filters.is_empty() {
             let mut filters: Vec<_> = query.content_filters.iter().copied().collect();
             filters.sort_unstable();
@@ -400,6 +432,7 @@ impl HistoryRepository {
         append_history_scope_filter(&mut conditions, &mut parameters, policy);
         append_tag_filter(&mut conditions, &mut parameters, query);
 
+        append_search_filter(&connection, &mut conditions, query, None)?;
         let sql = format!(
             "SELECT COUNT(*)
              FROM clipboard_history AS h
@@ -447,14 +480,6 @@ impl HistoryRepository {
             "h.is_pinned = 1".to_owned(),
         ];
         let mut parameters = Vec::new();
-        if let Some(search) = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            append_search_filter(&mut conditions, &mut parameters, search);
-        }
         if !query.content_filters.is_empty() {
             let mut filters: Vec<_> = query.content_filters.iter().copied().collect();
             filters.sort_unstable();
@@ -478,6 +503,7 @@ impl HistoryRepository {
             conditions.push("h.paste_count > 0".to_owned());
         }
         append_tag_filter(&mut conditions, &mut parameters, query);
+        append_search_filter(&connection, &mut conditions, query, None)?;
         let sql = format!(
             "SELECT COUNT(*)
              FROM clipboard_history AS h
@@ -937,17 +963,20 @@ impl HistoryRepository {
         let connection = self.database.connect_read()?;
         // 主记录和整页格式必须来自同一份只读快照。
         let connection = connection.unchecked_transaction()?;
+        self.query_on_connection(&connection, query, history_id, history_ids, policy)
+    }
+
+    fn query_on_connection(
+        &self,
+        connection: &rusqlite::Connection,
+        query: &HistoryQuery,
+        history_id: Option<HistoryItemId>,
+        history_ids: Option<&[HistoryItemId]>,
+        policy: Option<&HistoryConfig>,
+    ) -> Result<Vec<HistoryListRecord>, HistoryQueryError> {
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
 
-        if let Some(search) = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            append_search_filter(&mut conditions, &mut parameters, search);
-        }
         if !query.content_filters.is_empty() {
             let mut filters: Vec<_> = query.content_filters.iter().copied().collect();
             filters.sort_unstable();
@@ -996,6 +1025,7 @@ impl HistoryRepository {
         parameters.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
         let preview_text = preview_text_expression("i.preview_text", query.preview_char_limit);
 
+        append_search_filter(connection, &mut conditions, query, None)?;
         // 先按列表主键取页，避免缺少统计信息时先遍历所有 ready 内容。
         let sql = format!(
             "SELECT
@@ -1060,7 +1090,7 @@ impl HistoryRepository {
         let rows = rows.collect::<Result<Vec<_>, _>>()?;
         let item_ids = rows.iter().map(|row| row.1).collect::<Vec<_>>();
         let mut previews =
-            load_preview_options(&connection, &item_ids, query, Some(&self.blob_store))?;
+            load_preview_options(connection, &item_ids, query, Some(&self.blob_store))?;
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
             let (
@@ -2666,6 +2696,64 @@ mod tests {
             .expect("查询取消置顶历史失败");
         assert_eq!(records[0].history_id, second);
         assert!(records[0].is_pinned);
+    }
+
+    #[test]
+    fn search_stream_counts_non_matches_towards_the_history_limit() {
+        let services = TestServices::new();
+        let pinned = services.store(MockClipboardSource::text("目标置顶").capture());
+        services.store(MockClipboardSource::text("目标超限").capture());
+        let visible = services.store(MockClipboardSource::text("目标可见").capture());
+        services.store(MockClipboardSource::text("无关内容").capture());
+        let db = services.database.connect_write().unwrap();
+        db.execute(
+            "UPDATE clipboard_history SET is_pinned = 1, last_seen_at = 1, first_seen_at = 1
+             WHERE id = ?1",
+            [pinned],
+        )
+        .unwrap();
+        let policy = HistoryConfig {
+            max_items: Some(2),
+            retention_days: Some(1),
+            ..Default::default()
+        };
+        let query = HistoryQuery {
+            search: Some("目标".into()),
+            limit: 1,
+            ..Default::default()
+        };
+        let (tx, rx) = async_channel::unbounded();
+        services
+            .repository
+            .stream_search(&query, &policy, tx)
+            .unwrap();
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first.0.ids, [pinned]);
+        assert_eq!(first.1[0].history_id, pinned);
+        let next = rx.try_recv().unwrap();
+        assert_eq!(next.0.ids, [visible]);
+        assert!(next.1.is_empty() && rx.is_empty());
+    }
+
+    #[test]
+    fn search_matches_long_and_distinct_legacy_previews() {
+        let services = TestServices::new();
+        let text = format!("{}尾部AbC%_\\", "长文本".repeat(16_384));
+        let id = services.store(MockClipboardSource::text(&text).capture());
+        let db = services.database.connect_write().unwrap();
+        db.execute(
+            "UPDATE clipboard_items SET preview_text = '旧版预览'
+             WHERE id = (SELECT item_id FROM clipboard_history WHERE id = ?1)",
+            [id],
+        )
+        .unwrap();
+        for term in ["旧版", "尾部abc%_\\"] {
+            let query = HistoryQuery {
+                search: Some(term.to_owned()),
+                ..HistoryQuery::default()
+            };
+            assert_eq!(services.repository.ordered_ids(&query).unwrap(), [id]);
+        }
     }
 
     #[test]

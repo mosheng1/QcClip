@@ -15,7 +15,7 @@ use crate::{
     },
     config_runtime, i18n,
     ui::{hover_icon, titlebar_button},
-    windows::main::state::MainWindow,
+    windows::main::{state::MainWindow, tabs::TabId},
     windows::menu::{MenuActionId, MenuIcon, MenuItem, MenuModel, MenuPosition, MenuService},
 };
 
@@ -84,6 +84,31 @@ pub fn render(
         let input_focused = search_input.focus_handle(cx).is_focused(window);
         let search_input_for_mouse = search_input.clone();
         let has_search_text = !search_input.read(cx).value().is_empty();
+        let result_count = if has_search_text
+            && !main.search_query.trim().is_empty()
+            && main.search_debounce_task.is_none()
+            && main.active_tab != TabId::Emoji
+        {
+            let pane = main.active_list_entity(cx);
+            let list = pane.as_ref().map(|pane| pane.read(cx)).unwrap_or(main);
+            let count = list.total_item_count;
+            let label = if list.list_search_task.is_some() && count == 0 {
+                "…".to_owned()
+            } else if list.list_search_task.is_some() {
+                format!("{count}…")
+            } else {
+                count.to_string()
+            };
+            Some(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            )
+        } else {
+            None
+        };
         let clear_button = if has_search_text {
             let search_input_for_clear = search_input.clone();
             Some(
@@ -181,13 +206,21 @@ pub fn render(
                 .flex_none()
                 .min_h_0()
                 .flex_col()
-                .child(search_input_area);
+                .child(search_input_area)
+                .children(result_count);
             if let Some(clear_button) = clear_button {
                 search_box = search_box.child(clear_button.mb_1());
             }
         } else {
             if let Some(clear_button) = clear_button {
-                search_input_element = search_input_element.suffix(clear_button);
+                search_input_element = search_input_element.suffix(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .children(result_count)
+                        .child(clear_button),
+                );
             }
             search_box = search_box
                 .h(ui_rem(28.0))
