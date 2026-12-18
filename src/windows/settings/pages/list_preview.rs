@@ -1,3 +1,4 @@
+use super::super::components as sheet_ui;
 use crate::ui::scale::ui_rem;
 
 use super::super::{SETTINGS_LINE_HEIGHT_SELECTOR_WIDTH, SettingsPage, notify_settings_error};
@@ -28,7 +29,6 @@ use crate::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -677,7 +677,7 @@ fn open_preview_types_sheet(
         let theme = cx.theme().colors;
         let translator = i18n::translator(cx);
         let clipboard = config_runtime::clipboard_config(cx);
-        let mut content = v_flex().size_full().min_h_0().overflow_y_scrollbar();
+        let mut content = v_flex().w_full().flex_none().pb_4();
         for preview_type in ClipboardPreviewType::ALL {
             let label = translator.translate(preview_type.label_key());
             let checkbox = Checkbox::new(format!(
@@ -708,10 +708,7 @@ fn open_preview_types_sheet(
         }
         sheet
             .title(translator.translate("settings.clipboard.preview_types"))
-            .size(ui_rem(420.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::preference_sheet(sheet, cx))
             .child(content)
     });
 }
@@ -726,7 +723,7 @@ fn open_preview_information_sheet(
         let theme = cx.theme().colors;
         let translator = i18n::translator(cx);
         let information = config_runtime::preview_information_config(cx);
-        let mut controls = h_flex().w_full().flex_shrink_0().gap_2().pb_2();
+        let mut controls = sheet_ui::sheet_toolbar();
         for (enabled, action) in [(true, "enable_all"), (false, "disable_all")] {
             controls = controls.child(
                 Button::new(format!("settings-preview-information-{action}"))
@@ -755,11 +752,7 @@ fn open_preview_information_sheet(
                     }),
             );
         }
-        let mut content = v_flex()
-            .size_full()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .child(controls);
+        let mut content = v_flex().w_full().flex_none().pb_4().child(controls);
         for field in PreviewInformationField::ALL {
             let label = translator.translate(field.label_key());
             let switch = Switch::new(format!("settings-preview-information-{}", field.key()))
@@ -785,10 +778,7 @@ fn open_preview_information_sheet(
         }
         sheet
             .title(translator.translate("settings.personalization.preview_information"))
-            .size(ui_rem(420.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::preference_sheet(sheet, cx))
             .child(content)
     });
 }

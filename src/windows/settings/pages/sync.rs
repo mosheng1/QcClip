@@ -1,3 +1,4 @@
+use super::super::components as sheet_ui;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Subscription, Window, div, prelude::*,
 };
@@ -968,8 +969,6 @@ impl SettingsWindowView {
                 v_flex()
                     .gap_2()
                     .p_4()
-                    .border_t_1()
-                    .border_color(theme.border)
                     .child(
                         div()
                             .text_xs()
@@ -1076,8 +1075,6 @@ impl SettingsWindowView {
                     v_flex()
                         .gap_2()
                         .p_4()
-                        .border_t_1()
-                        .border_color(theme.border)
                         .child(
                             Button::new("sync-copy-code")
                                 .small()
@@ -1343,8 +1340,6 @@ impl SettingsWindowView {
                     v_flex()
                         .gap_2()
                         .p_4()
-                        .border_t_1()
-                        .border_color(theme.border)
                         .bg(theme.primary.opacity(0.05))
                         .child(
                             div()
@@ -2218,8 +2213,6 @@ impl SettingsWindowView {
             let mut detail = v_flex()
                 .gap_3()
                 .p_4()
-                .border_t_1()
-                .border_color(theme.border)
                 .bg(theme.primary.opacity(0.05))
                 .child(
                     div()
@@ -2448,10 +2441,7 @@ fn open_sync_panel(
         });
         sheet
             .title(title)
-            .size(ui_rem(520.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::form_sheet(sheet, cx))
             .on_close({
                 let view = view.clone();
                 move |_, _, cx| {
@@ -2476,10 +2466,14 @@ impl SettingsWindowView {
         let t = i18n::translator(cx);
         let view = cx.entity();
         let Some(config) = snapshot.config.as_ref() else {
-            return div().child(snapshot.message.clone()).into_any_element();
+            return div()
+                .px_4()
+                .py_2()
+                .child(snapshot.message.clone())
+                .into_any_element();
         };
         let panel = self.sync_form.panel.clone().unwrap_or(SyncPanel::Nearby);
-        let mut content = v_flex().size_full().min_h_0().gap_3();
+        let mut content = sheet_ui::sheet_form();
         let added_nearby = panel == SyncPanel::Nearby
             && snapshot
                 .local_pairing
@@ -2489,47 +2483,54 @@ impl SettingsWindowView {
             && snapshot.local_pairing.active;
         if added_nearby || self.sync_form.added_remotely {
             let enabled = config.enabled;
-            return card(cx)
-                .p_4()
-                .gap_3()
-                .items_center()
-                .child(crate::ui::icon::icon("devices", 32., theme.success))
+            return sheet_ui::sheet_form()
                 .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t.translate("sync.device_added")),
-                )
-                .when(!enabled, |v| {
-                    v.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t.translate("sync.enable_help")),
-                    )
-                    .child(
-                        Button::new("sync-enable-after-add")
-                            .primary()
-                            .label(t.translate("sync.enable"))
-                            .on_click({
-                                let view = view.clone();
-                                move |_, _, cx| {
-                                    feedback(view.clone(), set_sync_enabled(true, cx), cx)
-                                }
-                            }),
-                    )
-                })
-                .child(
-                    Button::new("sync-finish")
-                        .when(enabled, |b| b.primary())
-                        .when(!enabled, |b| b.ghost())
-                        .label(t.translate(if enabled { "sync.done" } else { "sync.later" }))
-                        .on_click(move |_, window, cx| {
-                            if added_nearby && let Ok(runtime) = SyncService::get(cx) {
-                                runtime.close_local_pairing();
-                            }
-                            window.close_sheet(cx);
-                        }),
+                    card(cx)
+                        .p_4()
+                        .gap_3()
+                        .items_center()
+                        .child(crate::ui::icon::icon("devices", 32., theme.success))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t.translate("sync.device_added")),
+                        )
+                        .when(!enabled, |v| {
+                            v.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t.translate("sync.enable_help")),
+                            )
+                            .child(
+                                Button::new("sync-enable-after-add")
+                                    .primary()
+                                    .label(t.translate("sync.enable"))
+                                    .on_click({
+                                        let view = view.clone();
+                                        move |_, _, cx| {
+                                            feedback(view.clone(), set_sync_enabled(true, cx), cx)
+                                        }
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new("sync-finish")
+                                .when(enabled, |b| b.primary())
+                                .when(!enabled, |b| b.ghost())
+                                .label(t.translate(if enabled {
+                                    "sync.done"
+                                } else {
+                                    "sync.later"
+                                }))
+                                .on_click(move |_, window, cx| {
+                                    if added_nearby && let Ok(runtime) = SyncService::get(cx) {
+                                        runtime.close_local_pairing();
+                                    }
+                                    window.close_sheet(cx);
+                                }),
+                        ),
                 )
                 .into_any_element();
         }

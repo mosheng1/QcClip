@@ -1,3 +1,4 @@
+use super::super::components as sheet_ui;
 use crate::ui::scale::ui_rem;
 use gpui_component::tooltip::ManagedTooltipExt as _;
 
@@ -25,7 +26,6 @@ use crate::{
 };
 use gpui::{App, Entity, FontWeight, Hsla, SharedString, Window, div, px, relative};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, ThemeMode, WindowExt as _, h_flex, v_flex};
@@ -641,17 +641,10 @@ fn open_animations_sheet(view: Entity<SettingsWindowView>, window: &mut Window, 
                 }
             });
 
-        let controls = h_flex()
-            .w_full()
-            .gap_2()
-            .pb_2()
+        let controls = sheet_ui::sheet_toolbar()
             .child(enable_all)
             .child(disable_all);
-        let mut content = v_flex()
-            .size_full()
-            .gap_1()
-            .overflow_y_scrollbar()
-            .child(controls);
+        let mut content = v_flex().w_full().flex_none().pb_4().child(controls);
         for kind in AnimationConfig::ALL {
             let label = translator.translate(kind.label_key());
             let description = translator.translate(kind.description_key());
@@ -677,10 +670,7 @@ fn open_animations_sheet(view: Entity<SettingsWindowView>, window: &mut Window, 
 
         sheet
             .title(translator.translate("settings.personalization.animations"))
-            .size(ui_rem(420.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::preference_sheet(sheet, cx))
             .child(content)
     });
 }

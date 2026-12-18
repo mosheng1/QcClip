@@ -1,3 +1,4 @@
+use super::super::components as sheet_ui;
 use super::super::{SettingsWindowView, open_settings_directory};
 use crate::{
     i18n,
@@ -116,10 +117,7 @@ pub(super) fn open(
                 },
             ))
             .overlay_closable(!content.read(cx).busy)
-            .size(ui_rem(540.0))
-            .resizable(false)
-            .shadow_none()
-            .map(|this| crate::window_material::sheet_surface(this, cx))
+            .map(|sheet| sheet_ui::form_sheet(sheet, cx))
             .on_close({
                 let panel = content.clone();
                 move |_, window, cx| {
@@ -240,9 +238,8 @@ impl PackagePanel {
         let mut content = v_flex()
             .gap_3()
             .p_3()
-            .border_1()
-            .rounded_md()
-            .border_color(cx.theme().border)
+            .rounded(ui_rem(12.0))
+            .bg(cx.theme().title_bar)
             .child(
                 h_flex()
                     .justify_between()
@@ -599,9 +596,8 @@ impl PackagePanel {
                     .w_full()
                     .gap_3()
                     .p_3()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded_md()
+                    .rounded(ui_rem(12.0))
+                    .bg(cx.theme().title_bar)
                     .child(
                         v_flex()
                             .flex_1()
@@ -647,9 +643,8 @@ impl PackagePanel {
                         .items_center()
                         .gap_3()
                         .p_4()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
+                        .rounded(ui_rem(12.0))
+                        .bg(cx.theme().title_bar)
                         .child(crate::ui::icon::icon(
                             "folder-open",
                             28.,
@@ -698,11 +693,13 @@ impl PackagePanel {
                 content = content.child(
                     v_flex()
                         .gap_2()
-                        .rounded_md()
-                        .border_1()
+                        .rounded(ui_rem(12.0))
                         .p_3()
-                        .border_color(if active { color } else { cx.theme().border })
-                        .when(active, |card| card.bg(color.opacity(0.06)))
+                        .bg(if active {
+                            color.opacity(0.12)
+                        } else {
+                            cx.theme().title_bar
+                        })
                         .child(
                             Radio::new(("package-mode", replace as usize))
                                 .checked(active)
@@ -805,9 +802,9 @@ impl PackagePanel {
                 .min_w_0()
                 .flex_wrap()
                 .gap_2()
-                .py_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
+                .p_3()
+                .rounded(ui_rem(12.0))
+                .bg(cx.theme().title_bar)
                 .child(
                     v_flex()
                         .flex_1()
@@ -929,7 +926,7 @@ impl Render for PackagePanel {
                     }),
             );
         }
-        let mut root = v_flex().size_full().min_h_0().gap_3().p_4();
+        let mut root = sheet_ui::sheet_form();
         let panel = cx.entity();
         if self.return_to_cloud {
             root = root.child(
@@ -944,12 +941,7 @@ impl Render for PackagePanel {
             );
         }
         root = root.child(content);
-        let mut footer = v_flex()
-            .gap_2()
-            .flex_none()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().border);
+        let mut footer = v_flex().gap_2().flex_none();
         if let Some(error) = &self.error {
             footer = footer.child(
                 div()
@@ -958,7 +950,7 @@ impl Render for PackagePanel {
                     .child(error.clone()),
             );
         }
-        let mut actions = h_flex().justify_end().gap_2().child(
+        let mut actions = sheet_ui::sheet_actions().child(
             Button::new("package-cancel")
                 .secondary()
                 .disabled(self.busy)
@@ -981,7 +973,6 @@ impl Render for PackagePanel {
             actions = actions.child(
                 Button::new("package-configure-webdav")
                     .secondary()
-                    .small()
                     .disabled(self.busy)
                     .label(tr(cx, "package.configure_webdav_action"))
                     .on_click(move |_, window, cx| {

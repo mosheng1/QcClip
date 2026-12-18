@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, ElementId, FontWeight, IntoElement, Pixels, SharedString,
     div, px,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, sheet::Sheet, v_flex};
 
 use super::{SETTINGS_DROPDOWN_HEIGHT, SETTINGS_DROPDOWN_WIDTH, SettingsWindowView};
 use crate::{
@@ -15,6 +15,47 @@ use crate::{
     ui::hover_icon,
     windows::menu::{DropdownAnchor, DropdownItem, DropdownItemId, DropdownModel, MenuService},
 };
+
+// 正文边距由设置行或表单容器提供，避免叠加 Sheet 默认的左右留白。
+fn settings_sheet(sheet: Sheet, width: f32, cx: &App) -> Sheet {
+    let sheet = sheet
+        .size(ui_rem(width))
+        .px_0()
+        .resizable(false)
+        .shadow_none();
+    crate::window_material::sheet_surface(sheet, cx)
+}
+
+pub(super) fn preference_sheet(sheet: Sheet, cx: &App) -> Sheet {
+    settings_sheet(sheet, 420., cx)
+}
+
+pub(super) fn form_sheet(sheet: Sheet, cx: &App) -> Sheet {
+    settings_sheet(sheet, 540., cx)
+}
+
+pub(super) fn sheet_toolbar() -> gpui::Div {
+    h_flex()
+        .w_full()
+        .flex_none()
+        .flex_wrap()
+        .gap_2()
+        .px_4()
+        .py_2()
+}
+
+pub(super) fn sheet_form() -> gpui::Div {
+    v_flex().size_full().min_h_0().gap_3().px_4().pt_2().pb_4()
+}
+
+pub(super) fn sheet_actions() -> gpui::Div {
+    h_flex()
+        .w_full()
+        .flex_none()
+        .flex_wrap()
+        .justify_end()
+        .gap_2()
+}
 
 pub(in crate::windows::settings) fn settings_dropdown<F>(
     id: &'static str,
