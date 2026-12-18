@@ -318,6 +318,18 @@ impl CaptureService {
                     && preview.format_key == format.format_key
             });
             let preview_text = format_preview.map(|preview| preview.text.as_str());
+            // 保留已有合并索引需要的前缀，默认预览本身无需再做全文比较。
+            let preview_shared = format_preview.is_some_and(|p| {
+                p.text.len() > 512
+                    && (std::ptr::eq(p, default_preview) || p.text == default_preview.text)
+            });
+            let preview_text = preview_text.map(|s| {
+                if preview_shared {
+                    &s[..s.char_indices().nth(128).map_or(s.len(), |(i, _)| i)]
+                } else {
+                    s
+                }
+            });
             let preview_char_count = format_preview.map(|preview| preview.char_count as i64);
             let preview_content_kind = format_preview.map(|preview| preview.content_kind.as_str());
             let image_width = format_preview.and_then(|preview| {
@@ -366,14 +378,14 @@ impl CaptureService {
                     restore_state, restore_error_code, restore_error_message,
                     mime_type, encoding, capture_state, error_code, error_message,
                     preview_text, preview_char_count, preview_content_kind,
-                    image_width, image_height, created_at, dib_recipe
+                    image_width, image_height, created_at, dib_recipe, preview_shared
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5,
                     ?6, ?7, ?8, ?9,
                     ?10, ?11, ?12, ?13, ?14,
                     ?15, ?16, ?17,
                     ?18, ?19, ?20, ?21, ?22,
-                    ?23, ?24, ?25, ?26, ?27, ?28, ?29
+                    ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30
                  )",
                 params![
                     Uuid::new_v4().to_string(),
@@ -405,6 +417,7 @@ impl CaptureService {
                     image_height,
                     timestamp,
                     dib_recipe,
+                    preview_shared,
                 ],
             )?;
         }

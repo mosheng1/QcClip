@@ -138,6 +138,12 @@ fn install_storage_schema(db: &Connection) -> Result<(), DatabaseError> {
         CHECK(dib_recipe IS NULL OR (format_key='CF_DIB' AND format_kind='image'
         AND storage_kind='external' AND length(dib_recipe) IN (41,53)));
         ALTER TABLE clipboard_formats ADD COLUMN preview_shared INTEGER NOT NULL DEFAULT 0 CHECK(preview_shared IN (0,1));
+        CREATE TRIGGER materialize_shared_preview BEFORE UPDATE OF preview_text ON clipboard_items
+        WHEN OLD.preview_text IS NOT NEW.preview_text
+        BEGIN
+            UPDATE clipboard_formats SET preview_text=OLD.preview_text, preview_shared=0
+            WHERE item_id=OLD.id AND preview_shared=1;
+        END;
         UPDATE database_compatibility SET minimum_read_version=2, minimum_write_version=2;
         PRAGMA user_version=3;")
         .map_err(|source| DatabaseError::Migration {version:3,source})

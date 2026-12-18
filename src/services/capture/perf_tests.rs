@@ -380,7 +380,7 @@ fn long_text_search_latency() {
     let text = text.repeat(65536 / text.len());
     let db = database.connect_write().unwrap();
     db.execute("UPDATE clipboard_items SET preview_text=?1 || id || CASE WHEN id%100=0 THEN '特殊目标' ELSE '' END",[&text]).unwrap();
-    db.execute("UPDATE clipboard_formats SET preview_text=(SELECT preview_text FROM clipboard_items WHERE id=item_id)",[]).unwrap();
+    db.execute("UPDATE clipboard_formats SET preview_shared=1,preview_text=(SELECT substr(preview_text,1,128) FROM clipboard_items WHERE id=item_id)",[]).unwrap();
     drop(db);
     for (term, max_items) in [
         ("特殊目标", None),

@@ -194,7 +194,7 @@ pub(super) fn append_search_filter(
           OR search_contains(i.preview_text)
           OR EXISTS (
               SELECT 1 FROM clipboard_formats AS f_search
-              WHERE f_search.item_id = i.id AND search_contains(f_search.preview_text)
+              WHERE f_search.item_id = i.id AND f_search.preview_shared = 0 AND search_contains(f_search.preview_text)
           ))"
         .to_owned(),
     );
@@ -455,7 +455,10 @@ pub(super) fn load_preview_options(
     if item_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let preview_text = preview_text_expression("preview_text", query.preview_char_limit);
+    let preview_text = preview_text_expression(
+        "CASE WHEN f.preview_shared=1 THEN (SELECT preview_text FROM clipboard_items WHERE id=f.item_id) ELSE f.preview_text END",
+        query.preview_char_limit,
+    );
     let placeholders = vec!["?"; item_ids.len()].join(", ");
     let load_html = u8::from(query.load_html_content);
     let load_images = u8::from(query.load_image_sources);
@@ -574,7 +577,7 @@ pub(super) fn load_preview_options(
             {
                 // 整段预览都是空白时才补读，避免正文被截断在列表预览范围之外。
                 preview.text = connection.query_row(
-                    "SELECT preview_text FROM clipboard_formats
+                    "SELECT CASE WHEN f.preview_shared=1 THEN (SELECT preview_text FROM clipboard_items WHERE id=f.item_id) ELSE f.preview_text END FROM clipboard_formats f
                      WHERE item_id = ?1 AND format_namespace = ?2 AND format_key = ?3",
                     rusqlite::params![item_id, preview.format_namespace, preview.format_key],
                     |row| {

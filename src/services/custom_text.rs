@@ -296,7 +296,7 @@ impl CustomTextService {
                      inline_data = ?4, blob_id = ?5, byte_length = ?6, data_hash = ?7,
                      restore_state = 'restorable', restore_error_code = NULL,
                      restore_error_message = NULL, mime_type = NULL, encoding = 'utf-16le',
-                     preview_text = ?8, preview_char_count = ?9,
+                     preview_shared = 0, preview_text = ?8, preview_char_count = ?9,
                      preview_content_kind = ?10, capture_state = 'generated',
                      error_code = NULL, error_message = NULL,
                      image_width = NULL, image_height = NULL

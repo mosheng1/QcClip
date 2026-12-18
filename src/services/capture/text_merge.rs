@@ -21,7 +21,9 @@ pub(super) const CANDIDATE_QUERY: &str = "SELECT i.id FROM clipboard_items i
                  SELECT item_id FROM clipboard_formats
                  WHERE format_kind = 'text'
                    AND substr(preview_text, 1, 128) IN (substr(?1, 1, 128), substr(?3, 1, 128), substr(?1 || char(13, 10), 1, 128))
-                   AND +preview_text IN (?1, ?3, ?1 || char(13, 10))
+                   AND CASE WHEN preview_shared=1 THEN
+                       (SELECT preview_text FROM clipboard_items WHERE id=clipboard_formats.item_id)
+                       ELSE +preview_text END IN (?1, ?3, ?1 || char(13, 10))
                  UNION
                  SELECT item_id FROM clipboard_formats
                  WHERE format_kind = 'text' AND substr(preview_text, 1, 128) IS NULL

@@ -2741,6 +2741,21 @@ mod tests {
         let text = format!("{}尾部AbC%_\\", "长文本".repeat(16_384));
         let id = services.store(MockClipboardSource::text(&text).capture());
         let db = services.database.connect_write().unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT preview_shared,length(preview_text) FROM clipboard_formats",
+                [],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?))
+            )
+            .unwrap(),
+            (true, 128)
+        );
+        let search = HistoryQuery {
+            search: Some("尾部abc".into()),
+            ..Default::default()
+        };
+        let rows = services.repository.query(&search).unwrap();
+        assert_eq!(rows[0].preview_text, text);
         db.execute(
             "UPDATE clipboard_items SET preview_text = '旧版预览'
              WHERE id = (SELECT item_id FROM clipboard_history WHERE id = ?1)",
