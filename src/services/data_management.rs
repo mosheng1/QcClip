@@ -16,6 +16,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub(crate) mod package;
+pub(crate) mod upgrade;
 pub(crate) mod upgrade_backup;
 
 use crate::{

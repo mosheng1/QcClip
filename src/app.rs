@@ -65,7 +65,33 @@ pub fn run() {
         "QcClip 数据目录已确定"
     );
     crate::platform::system_info::log_in_background();
-    let import_error = match apply_pending_import(app_paths.data_root()) {
+    // 旧库要先征得同意，备份前不能用暂存导入覆盖原数据。
+    let import_error = if matches!(
+        crate::services::data_management::upgrade::status(app_paths.data_root()),
+        Ok(crate::services::data_management::upgrade::Status::Ready)
+    ) {
+        pending_import(&app_paths)
+    } else {
+        None
+    };
+    gpui::application()
+        .with_assets(Assets::new())
+        .run(move |cx: &mut App| {
+            init(cx);
+            let root = app_paths.data_root().to_owned();
+            crate::windows::upgrade::start(
+                root,
+                move |cx| {
+                    open_main(app_paths, activation_path, import_error, cx);
+                },
+                cx,
+            );
+        });
+    tracing::info!("QcClip 正常退出");
+}
+
+fn pending_import(app_paths: &AppPaths) -> Option<String> {
+    match apply_pending_import(app_paths.data_root()) {
         Ok(true) => {
             tracing::info!("已应用暂存的数据导入内容");
             None
@@ -81,7 +107,15 @@ pub fn run() {
             }
             Some(error.to_string())
         }
-    };
+    }
+}
+
+fn open_main(
+    app_paths: AppPaths,
+    activation_path: std::path::PathBuf,
+    import_error: Option<String>,
+    cx: &mut App,
+) {
     let _database = initialize_database(&app_paths).unwrap_or_else(|error| {
         tracing::error!("无法初始化数据库：{error}");
         panic!("无法初始化数据库：{error}");
@@ -144,10 +178,7 @@ pub fn run() {
     let mut clipboard_monitor = clipboard_monitor;
     let mut clipboard_events = clipboard_events;
     let state_path = app_paths.state_path();
-    gpui::application()
-        .with_assets(Assets::new())
-        .run(move |cx: &mut App| {
-            init(cx);
+    cx.defer(move |cx| {
             crate::config_runtime::ConfigRuntime::install(&config_path, cx);
             if crate::config_runtime::run_as_administrator(cx) {
                 match crate::platform::elevation::is_elevated() {
@@ -420,7 +451,6 @@ pub fn run() {
             );
             tracing::info!("QcClip 启动流程完成");
         });
-    tracing::info!("QcClip 正常退出");
 }
 
 fn initialize_database(paths: &AppPaths) -> Result<Database, DatabaseError> {

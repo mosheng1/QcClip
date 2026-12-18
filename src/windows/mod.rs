@@ -12,3 +12,4 @@ pub(crate) mod renderer_warning;
 pub(crate) mod settings;
 pub(crate) mod sticky;
 pub(crate) mod tooltip;
+pub(crate) mod upgrade;

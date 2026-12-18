@@ -89,6 +89,30 @@ pub(crate) fn create(
         }
     }
     let total = files.iter().map(|f| f.2).sum::<u64>();
+    #[cfg(windows)]
+    {
+        use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::HSTRING};
+        let mut available = 0;
+        // 快照已占用磁盘，此时只估算打包所需的额外空间。
+        if unsafe {
+            GetDiskFreeSpaceExW(
+                &HSTRING::from(parent.as_os_str()),
+                Some(&mut available),
+                None,
+                None,
+            )
+        }
+        .is_ok()
+            && available < total
+        {
+            return Err(format!(
+                "备份位置剩余 {} MiB，按未压缩大小预计还需 {} MiB，请更换位置。",
+                available / 1048576,
+                total.div_ceil(1048576)
+            )
+            .into());
+        }
+    }
     let mut output = tempfile::NamedTempFile::new_in(parent)?;
     let mut zip = ZipWriter::new(output.as_file_mut());
     let fast = SimpleFileOptions::default()
@@ -191,6 +215,11 @@ mod tests {
         assert!(!restored.join("qcclip.sqlite3-wal").exists());
         let copy = Connection::open(restored.join("qcclip.sqlite3")).unwrap();
         for conn in [&db, &copy] {
+            assert_eq!(
+                conn.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "wal"
+            );
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
                     .unwrap(),

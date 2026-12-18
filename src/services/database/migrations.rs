@@ -124,6 +124,14 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), DatabaseError> 
             .map_err(|source| DatabaseError::Migration { version: 3, source })?;
         validate_write_schema(&transaction)?;
         install_storage_schema(&transaction)?;
+        // 和结构变更一起记录待处理范围，最终检查通过后才清除断点。
+        transaction
+            .execute_batch(
+                "CREATE TABLE storage_compaction (
+            version INTEGER PRIMARY KEY, cursor INTEGER NOT NULL, end_id INTEGER NOT NULL);
+            INSERT INTO storage_compaction SELECT 1,0,coalesce(max(id),0) FROM clipboard_formats;",
+            )
+            .map_err(|source| DatabaseError::Migration { version: 3, source })?;
         ensure_capture_indexes(&transaction)?;
         transaction
             .commit()
