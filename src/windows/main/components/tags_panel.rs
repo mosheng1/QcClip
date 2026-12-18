@@ -180,6 +180,7 @@ fn action_button(
     name: &str,
     label: String,
     active: bool,
+    button_size: f32,
     theme: gpui_component::ThemeColor,
     cx: &Context<MainWindow>,
 ) -> impl IntoElement {
@@ -193,7 +194,7 @@ fn action_button(
         _ => 3_u32,
     };
     let color = if active {
-        theme.primary_foreground
+        theme.primary
     } else {
         theme.muted_foreground
     };
@@ -201,14 +202,19 @@ fn action_button(
     let mut button = div()
         .id(("tags-panel-action", action_id))
         .group(icon_group.clone())
-        .size(ui_rem(24.0))
+        .size(ui_rem(button_size))
         .flex()
         .items_center()
         .justify_center()
         .rounded_md()
         .cursor_pointer()
         .managed_tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .child(hover_icon(icon_group, name, 13.0, color));
+        .child(hover_icon(
+            icon_group,
+            name,
+            if button_size >= 26.0 { 16.0 } else { 13.0 },
+            color,
+        ));
 
     if name == "plus" {
         button = button.on_mouse_down(
@@ -241,8 +247,8 @@ fn action_button(
 
     if active {
         button
-            .bg(theme.primary)
-            .hover(|this| this.bg(theme.primary_hover))
+            .bg(theme.primary.opacity(0.14))
+            .hover(|this| this.bg(theme.primary.opacity(0.22)))
     } else {
         button.hover(|this| this.bg(theme.secondary_hover))
     }
@@ -316,20 +322,22 @@ fn tag_chip(
     tag: &Tag,
     selected: bool,
     dragging: bool,
+    external: Option<bool>,
     max_text_width: Pixels,
     window: &Window,
     cx: &Context<MainWindow>,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme().colors;
     let tag_id = tag.id;
-    let tag_name = tag.name.clone();
+
     let display_name = truncate_tag_name(&tag.name, max_text_width, window);
     let color = parse_tag_color(&tag.color, theme.blue);
     let foreground = if selected {
-        theme.primary_foreground
+        theme.primary
     } else {
         theme.foreground
     };
+    let truncated = display_name.as_ref() != tag.name;
     let tag_label = div()
         .flex_auto()
         .min_w_0()
@@ -338,8 +346,12 @@ fn tag_chip(
         .flex()
         .items_center()
         .gap(ui_rem(6.0))
-        .pl(ui_rem(9.0))
-        .pr(ui_rem(11.0))
+        .when(external.is_none(), |this| {
+            this.pl(ui_rem(9.0)).pr(ui_rem(11.0))
+        })
+        .when_some(external, |this, horizontal| {
+            this.px(ui_rem(if horizontal { 10.0 } else { 8.0 }))
+        })
         .child(div().size(ui_rem(8.0)).flex_none().rounded_full().bg(color))
         .child(div().w_full().min_w_0().truncate().child(display_name));
 
@@ -357,12 +369,12 @@ fn tag_chip(
         .w_auto()
         .min_w_0()
         .max_w_full()
-        .h(ui_rem(30.0))
+        .h(ui_rem(if external == Some(true) { 28.0 } else { 30.0 }))
         .relative()
         .flex()
         .flex_row()
         .items_center()
-        .rounded_lg()
+        .rounded(ui_rem(6.0))
         .cursor_pointer()
         .text_size(ui_rem(11.0))
         .font_weight(FontWeight::MEDIUM)
@@ -371,18 +383,22 @@ fn tag_chip(
         .border_color(theme.border.opacity(0.3))
         .overflow_hidden()
         .bg(if selected {
-            theme.primary
+            theme.primary.opacity(0.14)
         } else {
-            theme.background
+            theme.background.opacity(0.65)
         })
         .hover(|this| {
-            if selected {
-                this.bg(theme.primary_hover)
+            this.bg(if selected {
+                theme.primary.opacity(0.22)
             } else {
-                this.bg(theme.secondary_hover)
-            }
+                theme.background
+            })
         })
-        .managed_tooltip(move |window, cx| Tooltip::new(tag_name.clone()).build(window, cx))
+        .active(|this| this.bg(theme.primary.opacity(0.26)))
+        .when(truncated, |this| {
+            let name = tag.name.clone();
+            this.managed_tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+        })
         .child(tag_label)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.select_tag(tag_id, cx);
@@ -645,7 +661,29 @@ fn render_panel(
         window.viewport_size().width * 0.65 + px(1.0)
     };
     let content_width = panel_width - px(16.0 * scale);
-    let max_text_width = content_width - px(38.0 * crate::ui::scale::window_scale(window));
+    let compact = horizontal && panel_width < px(400.0 * scale);
+    let button_size = if compact {
+        18.0
+    } else if horizontal {
+        28.0
+    } else if vertical_external {
+        26.0
+    } else {
+        24.0
+    };
+    let search_width = if compact {
+        (f32::from(panel_width) / scale - 180.0).clamp(46.0, 120.0)
+    } else {
+        150.0
+    };
+    let max_text_width = if horizontal {
+        (panel_width - px((search_width + 6.0 * button_size + 82.0) * scale))
+            .clamp(px(24.0 * scale), px(240.0 * scale))
+    } else if vertical_external {
+        content_width - px(30.0 * scale + 3.0)
+    } else {
+        content_width - px(38.0 * scale)
+    };
     let tags_search_query = main.tags_search_query.trim().to_lowercase();
     let visible_tags = main
         .tags
@@ -716,29 +754,28 @@ fn render_panel(
     if let Some(clear_button) = clear_button {
         tags_search_input_element = tags_search_input_element.suffix(clear_button);
     }
-    let mut tags_search_box = Some(
-        crate::ui::common::search_field(theme, input_focused)
-            .h(ui_rem(26.0))
-            .flex_1()
-            .min_w_0()
-            .capture_any_mouse_down(
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.window_drag_start = None;
-                    if event.button != MouseButton::Left || window.is_window_active() {
-                        return;
-                    }
+    let tags_search_box = crate::ui::common::search_field(theme, input_focused)
+        .h(ui_rem(if external.is_some() { 28.0 } else { 26.0 }))
+        .when(horizontal, |this| this.w(ui_rem(search_width)).flex_none())
+        .when(!horizontal, |this| this.flex_1())
+        .min_w_0()
+        .capture_any_mouse_down(
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.window_drag_start = None;
+                if event.button != MouseButton::Left || window.is_window_active() {
+                    return;
+                }
 
-                    if let Err(error) = crate::services::focus::focus_input_window(window) {
-                        tracing::error!("点击标签搜索框时激活窗口失败：{error}");
-                        return;
-                    }
+                if let Err(error) = crate::services::focus::focus_input_window(window) {
+                    tracing::error!("点击标签搜索框时激活窗口失败：{error}");
+                    return;
+                }
 
-                    tags_search_input_for_mouse.update(cx, |input, cx| input.focus(window, cx));
-                }),
-            )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(tags_search_input_element),
-    );
+                tags_search_input_for_mouse.update(cx, |input, cx| input.focus(window, cx));
+            }),
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(tags_search_input_element);
 
     let panel_background = crate::window_material::overlay_surface_color(cx, theme.secondary);
 
@@ -823,151 +860,249 @@ fn render_panel(
                 }
             }),
         )
-        .child(
-            div()
-                .min_h(ui_rem(34.0))
-                .w_full()
+        .when(external.is_some(), |this| {
+            this.capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key != "escape" || cx.has_active_drag() {
+                    return;
+                }
+                cx.stop_propagation();
+                if this.tags_search_query.is_empty() {
+                    window.blur(cx);
+                    this.tags_panel_open = false;
+                } else if let Some(input) = this.tags_search_input.clone() {
+                    this.tags_search_query.clear();
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                cx.notify();
+            }))
+        });
+    let actions = h_flex()
+        .flex_none()
+        .max_w_full()
+        .when(external.is_none(), |this| this.flex_wrap().gap(ui_rem(4.0)))
+        .when(vertical_external, |this| {
+            this.w_full().grid().grid_cols(3).gap_y(ui_rem(2.0))
+        })
+        .child(action_button(
+            "plus",
+            translator.translate("main.tags.new"),
+            false,
+            button_size,
+            theme,
+            cx,
+        ))
+        .child(action_button(
+            "bookmark-cog",
+            translator.translate("main.tags.manage"),
+            false,
+            button_size,
+            theme,
+            cx,
+        ))
+        .child(action_button(
+            "checks",
+            translator.translate(if tags_multi_select {
+                "main.tags.multi_select_enabled"
+            } else {
+                "main.tags.multi_select_disabled"
+            }),
+            tags_multi_select,
+            button_size,
+            theme,
+            cx,
+        ))
+        .child(action_button(
+            "filter",
+            translator.translate(if main.tags_match_all {
+                "main.tags.switch_to_any"
+            } else {
+                "main.tags.switch_to_all"
+            }),
+            main.tags_match_all,
+            button_size,
+            theme,
+            cx,
+        ))
+        .child(action_button(
+            "refresh",
+            translator.translate("main.tags.reset_selection"),
+            false,
+            button_size,
+            theme,
+            cx,
+        ))
+        .child(action_button(
+            "versions-off",
+            translator.translate(if clear_tags_on_tab_switch {
+                "main.tags.clear_on_tab_switch_enabled"
+            } else {
+                "main.tags.clear_on_tab_switch_disabled"
+            }),
+            clear_tags_on_tab_switch,
+            button_size,
+            theme,
+            cx,
+        ));
+    let list = h_flex()
+        .on_children_prepainted(move |children_bounds, _, _| {
+            let mut positions = tag_chip_positions.borrow_mut();
+            positions.retain(|tag_id, _| visible_tag_ids.contains(tag_id));
+            for (tag_id, bounds) in visible_tag_ids.iter().zip(children_bounds.iter()) {
+                positions.insert(*tag_id, bounds.origin);
+            }
+        })
+        .id("tags-list-content")
+        .w_full()
+        .min_w_0()
+        .when(external.is_none(), |this| this.flex_wrap())
+        .when(external == Some(false), |this| {
+            this.flex_col().flex_nowrap()
+        })
+        .items_start()
+        .content_start()
+        .when(horizontal, |this| {
+            this.items_center()
+                .h_full()
+                .flex_nowrap()
+                .gap(ui_rem(6.0))
+                .w_auto()
+                .min_w_full()
                 .flex_none()
-                .flex()
-                .flex_wrap()
-                .when(horizontal, |this| this.min_h(ui_rem(38.0)).flex_nowrap())
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(4.0))
-                .p(ui_rem(8.0))
-                .children(if horizontal {
-                    tags_search_box.take()
-                } else {
-                    None
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(ui_rem(4.0))
-                        .flex_wrap()
-                        .max_w_full()
-                        .when(vertical_external, |this| this.w_full().grid().grid_cols(3))
-                        .child(action_button(
-                            "plus",
-                            translator.translate("main.tags.new"),
-                            false,
-                            theme,
-                            cx,
-                        ))
-                        .child(action_button(
-                            "bookmark-cog",
-                            translator.translate("main.tags.manage"),
-                            false,
-                            theme,
-                            cx,
-                        ))
-                        .child(action_button(
-                            "checks",
-                            translator.translate(if tags_multi_select {
-                                "main.tags.multi_select_enabled"
-                            } else {
-                                "main.tags.multi_select_disabled"
-                            }),
-                            tags_multi_select,
-                            theme,
-                            cx,
-                        ))
-                        .child(action_button(
-                            "filter",
-                            translator.translate(if main.tags_match_all {
-                                "main.tags.switch_to_any"
-                            } else {
-                                "main.tags.switch_to_all"
-                            }),
-                            main.tags_match_all,
-                            theme,
-                            cx,
-                        ))
-                        .child(action_button(
-                            "refresh",
-                            translator.translate("main.tags.reset_selection"),
-                            false,
-                            theme,
-                            cx,
-                        ))
-                        .child(action_button(
-                            "versions-off",
-                            translator.translate(if clear_tags_on_tab_switch {
-                                "main.tags.clear_on_tab_switch_enabled"
-                            } else {
-                                "main.tags.clear_on_tab_switch_disabled"
-                            }),
-                            clear_tags_on_tab_switch,
-                            theme,
-                            cx,
-                        )),
-                ),
-        )
-        .children(tags_search_box.take().map(|search_box| {
-            div()
-                .h(ui_rem(42.0))
-                .w_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .px_2()
-                .child(search_box)
+        })
+        .when(!horizontal, |this| {
+            this.gap(ui_rem(if vertical_external { 4.0 } else { 8.0 }))
+                .px(ui_rem(8.0))
+                .pb(ui_rem(8.0))
+        })
+        .children(visible_tags.iter().copied().map(|tag| {
+            with_tag_reorder_animation(
+                tag_chip(
+                    tag,
+                    main.selected_tag_ids.contains(&tag.id),
+                    main.is_tag_drag_source(tag.id),
+                    external,
+                    max_text_width,
+                    window,
+                    cx,
+                )
+                .when(external.is_some(), |this| this.flex_none())
+                .when(external == Some(false), |this| this.w_full())
+                .into_any_element(),
+                tag.id,
+                tag_reorder_animation,
+                config_runtime::animation_enabled(cx, crate::config::AnimationKind::TagItemReorder),
+            )
         }))
-        .child(
-            div().flex_1().overflow_hidden().child(
-                v_flex().size_full().overflow_y_scrollbar().child(
-                    h_flex()
-                        .on_children_prepainted(move |children_bounds, _, _| {
-                            let mut positions = tag_chip_positions.borrow_mut();
-                            positions.retain(|tag_id, _| visible_tag_ids.contains(tag_id));
-                            for (tag_id, bounds) in
-                                visible_tag_ids.iter().zip(children_bounds.iter())
-                            {
-                                positions.insert(*tag_id, bounds.origin);
-                            }
-                        })
-                        .id("tags-list-content")
-                        .w_full()
-                        .min_w_0()
-                        .flex_wrap()
-                        .when(external == Some(false), |this| {
-                            this.flex_col().flex_nowrap()
-                        })
-                        .items_start()
-                        .content_start()
-                        .gap(ui_rem(8.0))
-                        .px(ui_rem(8.0))
-                        .when(horizontal, |this| this.pt(ui_rem(8.0)))
-                        .pb(ui_rem(8.0))
-                        .children(visible_tags.iter().copied().map(|tag| {
-                            with_tag_reorder_animation(
-                                tag_chip(
-                                    tag,
-                                    main.selected_tag_ids.contains(&tag.id),
-                                    main.is_tag_drag_source(tag.id),
-                                    max_text_width,
-                                    window,
-                                    cx,
-                                )
-                                .when(external.is_some(), |this| this.flex_none())
-                                .when(external == Some(false), |this| this.w_full())
-                                .into_any_element(),
-                                tag.id,
-                                tag_reorder_animation,
-                                config_runtime::animation_enabled(
-                                    cx,
-                                    crate::config::AnimationKind::TagItemReorder,
-                                ),
-                            )
-                        }))
-                        .when_some(status_text, |this, message| {
-                            this.child(tag_status(message.as_ref(), theme))
-                        }),
-                ),
-            ),
-        );
+        .when_some(status_text, |this, message| {
+            this.child(tag_status(message.as_ref(), theme))
+        });
+    if horizontal {
+        let scroll = if has_search_text {
+            &main.tags_search_scroll
+        } else {
+            &main.tags_scroll
+        };
+        let divider = || {
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(ui_rem(18.0))
+                .bg(theme.border)
+        };
+        panel = panel
+            .flex_row()
+            .items_center()
+            .px(ui_rem(if compact { 4.0 } else { 8.0 }))
+            .gap(ui_rem(if compact { 2.0 } else { 6.0 }))
+            .child(tags_search_box)
+            .child(divider())
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .id("tags-scroll")
+                            .size_full()
+                            .overflow_x_scroll()
+                            .track_scroll(scroll)
+                            .child(list),
+                    )
+                    .child({
+                        let scroll = scroll.clone();
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let offset = -scroll.offset().x;
+                                let width = px(12.0 * scale).min(bounds.size.width / 2.0);
+                                for (visible, x, angle) in [
+                                    (offset > px(0.0), bounds.left(), 90.0),
+                                    (
+                                        offset < scroll.max_offset().x,
+                                        bounds.right() - width,
+                                        270.0,
+                                    ),
+                                ] {
+                                    if visible {
+                                        let rect = Bounds::new(
+                                            point(x, bounds.top()),
+                                            gpui::size(width, bounds.size.height),
+                                        );
+                                        window.paint_quad(gpui::fill(
+                                            rect,
+                                            gpui::linear_gradient(
+                                                angle,
+                                                gpui::linear_color_stop(panel_background, 0.0),
+                                                gpui::linear_color_stop(
+                                                    panel_background.opacity(0.0),
+                                                    1.0,
+                                                ),
+                                            ),
+                                        ));
+                                    }
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full()
+                    }),
+            )
+            .child(divider())
+            .child(actions);
+    } else {
+        panel = panel
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .when(vertical_external, |this| {
+                        this.px(ui_rem(6.0)).pt(ui_rem(6.0))
+                    })
+                    .when(!vertical_external, |this| {
+                        this.min_h(ui_rem(34.0)).p(ui_rem(8.0))
+                    })
+                    .child(actions),
+            )
+            .child(
+                h_flex()
+                    .h(ui_rem(if vertical_external { 40.0 } else { 42.0 }))
+                    .w_full()
+                    .flex_none()
+                    .px(ui_rem(8.0))
+                    .child(tags_search_box),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(v_flex().size_full().overflow_y_scrollbar().child(list)),
+            );
+    }
 
     if external.is_some() {
         return panel.size_full().rounded(px(10.0)).shadow_none();

@@ -1226,8 +1226,8 @@ fn external_tags_panel_renders_and_drops_tags_into_both_panes(cx: &mut gpui::Tes
 
     let fixture = Fixture::new(cx);
     let tags = [
-        "外置测试标签一：验证横向面板变窄后标签可以自动换行显示",
-        "外置测试标签二：验证横向面板变窄后标签可以自动换行显示",
+        "外置测试标签一：验证横向面板变窄后标签可以滚动显示",
+        "外置测试标签二：验证横向面板变窄后标签可以滚动显示",
     ]
     .map(|name| fixture.tags.create(name, "#1677FF").unwrap());
     let target = fixture.open_window(cx);
@@ -1248,7 +1248,7 @@ fn external_tags_panel_renders_and_drops_tags_into_both_panes(cx: &mut gpui::Tes
         let tag = &tags[index];
         if index == 1 {
             cx.update_window(panel.into(), |_, window, cx| {
-                window.resize(gpui::size(px(900.0), px(120.0)));
+                window.resize(gpui::size(px(900.0), px(44.0)));
                 window.bounds_changed(cx);
             })
             .unwrap();
@@ -1306,22 +1306,31 @@ fn external_tags_panel_renders_and_drops_tags_into_both_panes(cx: &mut gpui::Tes
     }
 
     cx.update_window(panel.into(), |_, window, cx| {
-        window.resize(gpui::size(px(220.0), px(120.0)));
+        window.resize(gpui::size(px(460.0), px(44.0)));
         window.bounds_changed(cx);
     })
     .unwrap();
     draw_window(panel.into(), cx);
     fixture.main.read_with(cx, |main, _| {
         let positions = main.tag_chip_positions.borrow();
-        assert_ne!(
-            positions[&tags[0].id].y, positions[&tags[1].id].y,
-            "横向面板宽度不足时标签应换行"
-        );
         assert_eq!(
-            positions[&tags[0].id].x, positions[&tags[1].id].x,
-            "换行后应从行首显示"
+            positions[&tags[0].id].y, positions[&tags[1].id].y,
+            "窄面板应保持单行"
         );
+        assert!(main.tags_scroll.max_offset().x > px(0.0));
     });
+    let mut source = gpui::VisualTestContext::from_window(panel.into(), cx);
+    source.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(px(210.0), px(22.0)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-40.0))),
+        ..Default::default()
+    });
+    draw_window(panel.into(), cx);
+    assert!(
+        fixture
+            .main
+            .read_with(cx, |main, _| main.tags_scroll.offset().x < px(0.0))
+    );
 
     cx.update(tags_window::hide);
     assert!(fixture.main.read_with(cx, |main, _| main.tags_panel_open));

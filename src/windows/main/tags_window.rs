@@ -326,7 +326,7 @@ fn place_panel(main: Rect, screen: Rect, scale: f32) -> Placement {
         for side in sides {
             let horizontal = matches!(side, Top | Bottom);
             let desired = if horizontal {
-                size(main.size.width, (120.0 * scale).min(main.size.height))
+                size(main.size.width, (44.0 * scale).min(main.size.height))
             } else {
                 size(100.0 * scale, main.size.height)
             };
@@ -338,7 +338,7 @@ fn place_panel(main: Rect, screen: Rect, scale: f32) -> Placement {
                 Top => (main.origin.y - screen.origin.y - gap).min(screen.size.height),
             };
             let minimum = if horizontal {
-                (100.0 * scale).min(desired.height)
+                desired.height
             } else {
                 96.0 * scale
             };
@@ -525,6 +525,7 @@ mod tests {
             assert!(!main.intersects(&panel.bounds));
             if panel.horizontal {
                 assert_eq!(panel.bounds.size.width, main.size.width);
+                assert_eq!(panel.bounds.size.height, 44.0);
                 assert_eq!(panel.bounds.origin.x, main.origin.x);
                 assert!(panel.bounds.origin.y >= screen.origin.y);
                 assert!(panel.bounds.bottom() <= screen.bottom());
@@ -584,7 +585,7 @@ mod tests {
         let compact = place_panel(main, screen, 1.0);
         assert!(compact.horizontal);
         assert_eq!(compact.bounds.origin.y, main.bottom() + 6.0);
-        assert_eq!(compact.bounds.size.height, 104.0);
+        assert_eq!(compact.bounds.size.height, 44.0);
 
         let small = Rect::new(point(0.0, 0.0), size(500.0, 300.0));
         let panel = place_panel(small, small, 2.0);
