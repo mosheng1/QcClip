@@ -1900,6 +1900,26 @@ b",
                     .unwrap(),
                 1
             );
+            // 将一个样本恢复成两个独立文件，模拟升级前的存量数据。
+            if reverse {
+                let old = store
+                    .commit_pending(
+                        &store
+                            .write_pending(input.formats[1].bytes.as_ref().unwrap())
+                            .unwrap(),
+                    )
+                    .unwrap();
+                c.execute("INSERT INTO binary_blobs(uuid,sha256,byte_length,relative_path,storage_state,created_at) VALUES('old',?1,?2,?3,'ready',1)",rusqlite::params![old.sha256(),old.byte_length() as i64,old.relative_path().to_string_lossy()]).unwrap();
+                c.execute("UPDATE clipboard_formats SET dib_recipe=NULL,blob_id=last_insert_rowid() WHERE format_key='CF_DIB'",[]).unwrap();
+                while capture.compact_storage_batch().unwrap().is_some() {}
+                assert_eq!(
+                    c.query_row("SELECT COUNT(*) FROM binary_blobs", [], |r| r
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+                assert!(!dir.path().join(old.relative_path()).exists());
+            }
             let paste = PasteService::new(db, store);
             let payloads = paste.load_payloads(&c, item).unwrap();
             for (payload, format) in payloads.iter().zip(&input.formats) {

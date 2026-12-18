@@ -76,6 +76,7 @@
   "main.gallery.sort.descending": "倒序",
   "main.gallery.edit_current_group": "编辑当前组",
   "main.gallery.choose_images": "选择图片",
+  "main.background.compact_storage": "正在优化剪贴板存储",
   "main.background.preview_rebuild": "正在恢复历史文本缩进",
   "main.gallery.importing": "正在添加 {completed}/{total}...",
   "main.gallery.drop_overlay": "松开添加图片",

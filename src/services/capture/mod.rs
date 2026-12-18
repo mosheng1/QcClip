@@ -1,3 +1,4 @@
+mod compact;
 mod hash;
 mod persistence;
 mod preview;

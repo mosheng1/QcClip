@@ -76,6 +76,7 @@
   "main.gallery.sort.descending": "Descending",
   "main.gallery.edit_current_group": "Edit current group",
   "main.gallery.choose_images": "Choose images",
+  "main.background.compact_storage": "Optimizing clipboard storage",
   "main.background.preview_rebuild": "Restoring text indentation",
   "main.gallery.importing": "Adding {completed}/{total}...",
   "main.gallery.drop_overlay": "Release to add images",
