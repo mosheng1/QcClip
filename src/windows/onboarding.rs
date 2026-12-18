@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, FocusHandle, FontWeight, Global, Hsla,
+    Animation, AnimationExt as _, AnyElement, App, Context, FocusHandle, FontWeight, Global,
     KeyDownEvent, Keystroke, ModifiersChangedEvent, Render, ScrollHandle, SharedString,
     SpringAnimation, SpringConfig, Task, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
@@ -24,7 +24,11 @@ use gpui_component::{h_flex, v_flex};
 use crate::{
     config::{AppearanceMode, ClipboardMouseBehavior, InterfaceLanguage, ShortcutBinding},
     config_runtime, hotkey, i18n,
-    ui::{icon::icon, scale::ui_rem, theme::available_theme_options},
+    ui::{
+        icon::{icon, icon_badge},
+        scale::ui_rem,
+        theme::available_theme_options,
+    },
     windows::notification::{NotificationLevel, NotificationService},
 };
 
@@ -884,19 +888,6 @@ fn choice_card(
                     .child(icon("check", 11.0, theme.primary_foreground)),
             )
         })
-}
-
-fn icon_badge(name: &str, tint: Hsla) -> AnyElement {
-    div()
-        .size(ui_rem(36.0))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(10.0))
-        .bg(tint.opacity(0.12))
-        .child(icon(name, 18.0, tint))
-        .into_any_element()
 }
 
 fn switch_row(

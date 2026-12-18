@@ -2,14 +2,19 @@ use crate::services::data_management::{
     upgrade::{self, Status},
     upgrade_backup,
 };
+use crate::ui::icon::{icon, icon_badge};
 use gpui::{
-    App, AppContext, Context, Render, Window, WindowBounds, WindowOptions, div, prelude::*, px,
-    size,
+    App, AppContext, Context, FontWeight, Render, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Root,
+    ActiveTheme, Root, Sizable, ThemeColor,
+    alert::Alert,
     button::{Button, ButtonVariants},
-    h_flex, v_flex,
+    h_flex,
+    progress::Progress,
+    spinner::Spinner,
+    v_flex,
 };
 use std::{
     path::PathBuf,
@@ -56,7 +61,7 @@ pub(crate) fn start(root: PathBuf, launch: impl FnOnce(&mut App) + 'static, cx: 
     };
     let result = cx.open_window_sync(
         WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(338.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(330.)), cx)),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("QcClip 数据升级".into()),
                 ..Default::default()
@@ -177,7 +182,7 @@ impl Upgrade {
                     .map(|_| String::new())
                 } else {
                     upgrade::run(&root, send)
-                        .map(|s| format!("{s} 用时 {:.1} 秒。", start.elapsed().as_secs_f32()))
+                        .map(|s| format!("{s}\n升级用时 {:.1} 秒", start.elapsed().as_secs_f32()))
                 };
                 let _ = sender.try_send(Event::Finished(result.map_err(|e| e.to_string())));
             })
@@ -194,7 +199,9 @@ impl Upgrade {
                     .update_in(cx, |view, window, cx| {
                         match event {
                             Event::Progress(title, done, total) => {
-                                view.message = title.into();
+                                if !view.cancel.load(Ordering::Relaxed) {
+                                    view.message = title.into();
+                                }
                                 view.progress = (total > 0).then_some((done, total));
                             }
                             Event::Finished(result) => {
@@ -255,97 +262,280 @@ impl Upgrade {
     }
 }
 
+impl Upgrade {
+    fn details(&self, colors: ThemeColor) -> gpui::AnyElement {
+        let muted = colors.muted_foreground;
+        let panel = v_flex()
+            .w_full()
+            .flex_none()
+            .gap_3()
+            .p_4()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.secondary.opacity(0.35));
+        match self.phase {
+            Phase::Confirm | Phase::Choosing => {
+                let mut details = v_flex().gap_3().w_full().flex_none();
+                if !self.message.is_empty() {
+                    let feedback = if self.cancel.load(Ordering::Relaxed) {
+                        Alert::info("cancelled", self.message.clone())
+                    } else {
+                        Alert::error("backup-error", self.message.clone())
+                    };
+                    details = details.child(feedback.small());
+                }
+                details
+                    .child(
+                        Alert::warning(
+                            "compatibility",
+                            "如需回退，请按 ZIP 内的说明恢复。备份只包含升级前的数据。",
+                        )
+                        .icon(icon("exclamation-circle", 18., colors.warning))
+                        .title("升级后，旧版无法直接打开这些数据")
+                        .text_color(colors.foreground)
+                        .rounded(px(12.)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(icon("info-circle", 15., muted))
+                            .child("备份未加密，请保存在数据目录以外的可信位置。"),
+                    )
+                    .into_any_element()
+            }
+            Phase::Backup | Phase::Upgrade => {
+                let percent = self
+                    .progress
+                    .map(|(done, total)| done as f64 * 100. / total as f64);
+                let mut status = h_flex()
+                    .w_full()
+                    .gap_2()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(div().flex_1().child(self.message.clone()));
+                if let Some(value) = percent {
+                    status = status.child(
+                        div()
+                            .text_color(colors.primary)
+                            .child(format!("{}%", value.floor() as u64)),
+                    );
+                }
+                panel
+                    .child(status)
+                    .child(
+                        Progress::new("upgrade-progress")
+                            .color(colors.primary)
+                            .accessibility_label(self.message.clone())
+                            .loading(percent.is_none())
+                            .value(percent.unwrap_or_default() as f32),
+                    )
+                    .when_some(
+                        self.progress.filter(|_| self.phase == Phase::Upgrade),
+                        |panel, (done, total)| {
+                            panel.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("已处理 {done} / {total} 个格式")),
+                            )
+                        },
+                    )
+                    .into_any_element()
+            }
+            Phase::Retry => Alert::error("upgrade-error", self.message.clone())
+                .text_color(colors.foreground)
+                .rounded(px(12.))
+                .into_any_element(),
+            Phase::Finished => panel
+                .child(self.message.clone())
+                .child(
+                    Progress::new("complete")
+                        .color(colors.success)
+                        .value(100.)
+                        .accessibility_label("数据升级完成"),
+                )
+                .into_any_element(),
+        }
+    }
+}
+
 impl Render for Upgrade {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
         let phase = self.phase;
-        let title = match phase {
-            Phase::Confirm | Phase::Choosing => "需要升级剪贴板数据",
-            Phase::Backup => "正在备份升级前的数据",
-            Phase::Upgrade => "正在升级数据",
-            Phase::Retry => "数据升级未完成",
-            Phase::Finished => "升级完成，即将进入 QcClip",
+        let (symbol, tint, title, subtitle) = match phase {
+            Phase::Confirm | Phase::Choosing => (
+                "stack-2",
+                colors.primary,
+                "升级剪贴板数据",
+                "减少重复存储，加快长文本搜索。升级期间暂停记录剪贴板。",
+            ),
+            Phase::Backup => (
+                "device-floppy",
+                colors.primary,
+                "备份现有数据",
+                "备份校验通过后，QcClip 会自动开始升级。",
+            ),
+            Phase::Upgrade => (
+                "stack-2",
+                colors.primary,
+                "正在升级数据",
+                "剪贴板记录已暂停，升级完成后会自动恢复。",
+            ),
+            Phase::Retry => (
+                "exclamation-circle",
+                colors.danger,
+                "升级未完成",
+                "请处理下方问题后重试，也可以退出后再继续。",
+            ),
+            Phase::Finished => (
+                "clipboard-check",
+                colors.success,
+                "数据升级完成",
+                "已完成数据检查，剪贴板记录即将恢复。",
+            ),
         };
+        let header = h_flex()
+            .gap_3()
+            .flex_none()
+            .child(icon_badge(symbol, tint))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.muted_foreground)
+                            .child(subtitle),
+                    ),
+            );
         let details = v_flex()
-            .id("upgrade-details").gap_3().flex_1().min_h_0().overflow_y_scroll().text_sm()
-            .when(matches!(phase,Phase::Confirm|Phase::Choosing), |v| {
-                v.child("升级将减少重复存储并优化搜索。升级期间暂停记录剪贴板内容。")
-                    .child(div().p_3().rounded_md().bg(colors.muted)
-                        .child("升级后旧版无法直接打开数据。建议先备份，按 ZIP 内的回退说明可恢复到升级前的状态，之后新增的内容不在备份中。"))
-                    .child(div().text_color(colors.muted_foreground)
-                        .child("备份未加密，请保存在数据目录以外的可信位置。"))
-            })
-            .when(!self.message.is_empty(),|v|v.child(self.message.clone()))
-            .when_some(self.progress,|v,(done,total)| {
-                let fraction=(done as f32/total as f32).min(1.);
-                let label = if phase==Phase::Upgrade {
-                    format!("{done} / {total} 个格式   ·   {:.0}%",fraction*100.)
-                } else {format!("{:.0}%",fraction*100.)};
-                let bar=div().h(px(7.)).rounded_md().bg(colors.border)
-                    .child(div().h_full().rounded_md().bg(colors.primary).w(gpui::relative(fraction)));
-                v.child(bar).child(label)
-            })
-            .when(matches!(phase,Phase::Upgrade|Phase::Backup)&&self.progress.is_none(),|v| {
-                v.child(gpui_component::spinner::Spinner::new())
-            })
-            .when_some(self.backup.as_ref(),|v,path| {
-                v.child(div().text_color(colors.muted_foreground).child(format!("备份已保存至 {}",path.display())))
+            .id("upgrade-details")
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .overflow_y_scroll()
+            .text_sm()
+            .child(self.details(colors))
+            .when_some(self.backup.as_ref(), |v, path| {
+                v.child(
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(colors.muted_foreground)
+                        .child(icon("shield-check", 16., colors.success))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(format!("备份已保存至 {}", path.display())),
+                        ),
+                )
             });
-        let buttons = h_flex()
-            .justify_end()
-            .gap_2()
-            .when(matches!(phase, Phase::Confirm | Phase::Retry), |v| {
-                let label = if phase == Phase::Confirm {
-                    "暂不升级并退出"
-                } else {
-                    "退出"
-                };
-                v.child(
-                    Button::new("exit")
-                        .label(label)
-                        .on_click(|_, _, cx| cx.quit()),
+        let buttons =
+            h_flex()
+                .w_full()
+                .flex_none()
+                .items_center()
+                .px_6()
+                .h(px(64.))
+                .border_t_1()
+                .border_color(colors.border)
+                .bg(colors.secondary.opacity(0.25))
+                .gap_2()
+                .when(matches!(phase, Phase::Confirm | Phase::Retry), |v| {
+                    let label = if phase == Phase::Confirm {
+                        "暂不升级并退出"
+                    } else {
+                        "退出"
+                    };
+                    v.child(
+                        Button::new("exit")
+                            .ghost()
+                            .small()
+                            .label(label)
+                            .on_click(|_, _, cx| cx.quit()),
+                    )
+                })
+                .when(
+                    matches!(
+                        phase,
+                        Phase::Backup | Phase::Upgrade | Phase::Finished | Phase::Choosing
+                    ),
+                    |v| {
+                        let hint = match phase {
+                            Phase::Choosing => "请选择备份位置…",
+                            Phase::Backup => "校验完成前可以取消备份",
+                            Phase::Finished => "正在启动 QcClip…",
+                            _ => "请保持应用运行，完成后将自动进入 QcClip",
+                        };
+                        v.child(Spinner::new().small()).child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.muted_foreground)
+                                .child(hint),
+                        )
+                    },
                 )
-            })
-            .when(phase == Phase::Confirm, |v| {
-                v.child(
-                    Button::new("direct")
-                        .label("直接升级")
-                        .on_click(cx.listener(|view, _, window, cx| view.begin(None, window, cx))),
-                )
-                .child(
-                    Button::new("backup")
-                        .primary()
-                        .label("备份后升级（推荐）")
-                        .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx))),
-                )
-            })
-            .when(phase == Phase::Backup, |v| {
-                v.child(
-                    Button::new("cancel")
-                        .label("取消备份")
-                        .on_click(cx.listener(|view, _, _, cx| {
+                .child(div().flex_1())
+                .when(phase == Phase::Confirm, |v| {
+                    v.child(
+                        Button::new("direct").outline().label("直接升级").on_click(
+                            cx.listener(|view, _, window, cx| view.begin(None, window, cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new("backup")
+                            .primary()
+                            .icon(icon("shield-check", 16., colors.primary_foreground))
+                            .label("备份后升级（推荐）")
+                            .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx))),
+                    )
+                })
+                .when(phase == Phase::Backup, |v| {
+                    v.child(Button::new("cancel").outline().label("取消备份").on_click(
+                        cx.listener(|view, _, _, cx| {
                             view.cancel.store(true, Ordering::Relaxed);
                             view.message = "正在取消备份…".into();
                             cx.notify();
-                        })),
-                )
-            })
-            .when(phase == Phase::Retry, |v| {
-                v.child(
-                    Button::new("retry")
-                        .primary()
-                        .label("重试")
-                        .on_click(cx.listener(|view, _, window, cx| view.begin(None, window, cx))),
-                )
-            });
+                        }),
+                    ))
+                })
+                .when(phase == Phase::Retry, |v| {
+                    v.child(
+                        Button::new("retry")
+                            .primary()
+                            .icon(icon("refresh", 16., colors.primary_foreground))
+                            .label("重试")
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.begin(None, window, cx)),
+                            ),
+                    )
+                });
         v_flex()
             .size_full()
-            .p_6()
-            .gap_4()
+            .when(cfg!(windows), |view| view.font_family("Microsoft YaHei UI"))
             .bg(colors.background)
             .text_color(colors.foreground)
-            .child(div().text_xl().child(title))
-            .child(details)
+            .child(
+                v_flex()
+                    .min_h_0()
+                    .flex_1()
+                    .p_6()
+                    .gap_5()
+                    .child(header)
+                    .child(details),
+            )
             .child(buttons)
     }
 }
