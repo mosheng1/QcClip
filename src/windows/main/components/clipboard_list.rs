@@ -1867,7 +1867,9 @@ fn image_meta_byte_length(
     }
     loaded_byte_length.or_else(|| match source? {
         ImagePreviewSource::Inline { bytes } => Some(bytes.len() as u64),
-        ImagePreviewSource::External { byte_length, .. } => Some(*byte_length),
+        ImagePreviewSource::External {
+            byte_length, dib, ..
+        } => Some(dib.as_ref().map_or(*byte_length, |r| r.length)),
     })
 }
 
@@ -1943,8 +1945,10 @@ fn render_item_surface<T>(
     let appearance = config_runtime::appearance_config(cx);
     let display = appearance.item_display;
     let row_hover_group = format!("clipboard-row-hover-{}", item.history_id);
-    let note_only = metrics.shows_only_note(&item.note_text);
-    let show_note_header = !item.note_text.is_empty() && !note_only;
+    let excerpt = item.search_excerpt.as_deref();
+    let note_only = metrics.shows_only_note(&item.note_text) && excerpt.is_none_or(|e| e.note);
+    let show_note_header =
+        !item.note_text.is_empty() && !note_only && !metrics.shows_only_note(&item.note_text);
     let content_metrics = if show_note_header {
         metrics.with_preview_height(
             (metrics.preview_height - metrics.preview_line_height).max(metrics.preview_line_height),
@@ -2092,7 +2096,27 @@ fn render_item_surface<T>(
         .w_full()
         .overflow_hidden()
         .text_color(cx.theme().foreground);
-    if note_only {
+    let highlighted = |excerpt: &crate::domain::clipboard::SearchExcerpt| {
+        gpui::StyledText::new(excerpt.text.clone()).with_highlights(
+            excerpt.highlights.iter().cloned().map(|range| {
+                (
+                    range,
+                    gpui::HighlightStyle {
+                        color: Some(theme.primary_foreground),
+                        background_color: Some(theme.primary),
+                        ..Default::default()
+                    },
+                )
+            }),
+        )
+    };
+    if let Some(hit) = excerpt.filter(|e| !e.note || note_only) {
+        preview = preview
+            .text_size(metrics.preview_font_size)
+            .line_height(metrics.preview_line_height)
+            .line_clamp(content_metrics.preview_line_count)
+            .child(highlighted(hit));
+    } else if note_only {
         preview = preview.flex().items_start().child(
             div()
                 .flex_1()
@@ -2331,14 +2355,16 @@ fn render_item_surface<T>(
             .text_size(metrics.preview_font_size)
             .line_height(metrics.preview_line_height)
             .font_weight(gpui::FontWeight::MEDIUM)
-            .child(
+            .child(if let Some(hit) = excerpt.filter(|e| e.note) {
+                div().flex_1().min_w_0().truncate().child(highlighted(hit))
+            } else {
                 div().flex_1().min_w_0().truncate().child(
                     item.note_text
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" "),
-                ),
-            );
+                )
+            });
         row = row.child(header);
     }
     row = row.child(preview);
@@ -4199,6 +4225,7 @@ pub(in crate::windows::main) mod tests {
         use crate::domain::clipboard::{ClipboardListItem, ContentKind, FormatPreview};
         use crate::windows::main::tabs::TabId;
         let mut item = ClipboardListItem {
+            search_excerpt: None,
             history_id: 1,
             item_id: 1,
             favorite_id: None,
@@ -4283,6 +4310,7 @@ pub(in crate::windows::main) mod tests {
             bytes: vec![0; 1234].into(),
         };
         let external = ImagePreviewSource::External {
+            dib: None,
             sha256: [0; 32],
             byte_length: 5678,
             relative_path: "图片.raw".into(),

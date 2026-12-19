@@ -22,7 +22,7 @@ use crate::services::{capture::CaptureStoreResult, database::Database};
 use std::sync::{OnceLock, Weak};
 
 pub(crate) use repository::ReceivedChange;
-pub(crate) use repository::managed_file_list;
+pub(crate) use repository::{MANAGED_FILES_KEY, managed_file_list};
 pub(crate) use runtime::{Runtime, Snapshot, SyncService};
 
 #[derive(Debug, thiserror::Error)]

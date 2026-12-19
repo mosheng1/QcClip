@@ -63,6 +63,7 @@ fn favorite_replace_keeps_local_history_and_creates_recoverable_backup() {
     let path = output.path().join("favorites.qcclip-data");
     source
         .export_package(
+            &PackageJob::default(),
             &path,
             &ExportOptions {
                 scope: favorites(),
@@ -74,11 +75,19 @@ fn favorite_replace_keeps_local_history_and_creates_recoverable_backup() {
     let (_target_root, target) = service();
     add(&target, "公司本机历史和收藏", true);
     fs::write(target.data_root.join("config.json"), b"{}").unwrap();
-    let package = target.inspect_package(&path, None).unwrap();
+    let package = target
+        .inspect_package(&PackageJob::default(), &path, None)
+        .unwrap();
     assert_eq!(package.manifest.favorite_count, 1);
     assert_eq!(package.manifest.history_count, 0);
     let (backup, guard) = target
-        .import_package(&package, &favorites(), ImportMode::Replace)
+        .import_package(
+            &PackageJob::default(),
+            &package,
+            &favorites(),
+            ImportMode::Replace,
+            true,
+        )
         .unwrap();
     drop(guard);
     assert_eq!(count(&target, "clipboard_history"), 1);
@@ -89,9 +98,17 @@ fn favorite_replace_keeps_local_history_and_creates_recoverable_backup() {
         fs::read(target.data_root.join("config.json")).unwrap(),
         b"{}"
     );
-    let before = target.inspect_package(&backup, None).unwrap();
+    let before = target
+        .inspect_package(&PackageJob::default(), &backup.unwrap(), None)
+        .unwrap();
     let (_, guard) = target
-        .import_package(&before, &favorites(), ImportMode::Replace)
+        .import_package(
+            &PackageJob::default(),
+            &before,
+            &favorites(),
+            ImportMode::Replace,
+            true,
+        )
         .unwrap();
     drop(guard);
     let db = target.database.connect_read().unwrap();
@@ -115,6 +132,7 @@ fn merge_deduplicates_and_subset_does_not_import_other_collections() {
     let path = output.path().join("all.qcclip-data");
     source
         .export_package(
+            &PackageJob::default(),
             &path,
             &ExportOptions {
                 scope: Scope {
@@ -131,9 +149,12 @@ fn merge_deduplicates_and_subset_does_not_import_other_collections() {
     let local_item = add(&target, "两边相同的收藏", true);
     target.database.connect().unwrap().execute("INSERT INTO clipboard_item_notes(uuid,item_id,note_text,created_at,updated_at) VALUES('local-note',?1,'本机备注',0,0)", [local_item]).unwrap();
     add(&target, "本机历史", false);
-    let package = target.inspect_package(&path, None).unwrap();
-    let (_, guard) = target
-        .import_package(&package, &favorites(), ImportMode::Merge)
+    let package = target
+        .inspect_package(&PackageJob::default(), &path, None)
+        .unwrap();
+    let job = PackageJob::default();
+    let (backup, guard) = target
+        .import_package(&job, &package, &favorites(), ImportMode::Merge, false)
         .unwrap();
     drop(guard);
     assert_eq!(count(&target, "clipboard_items"), 2);
@@ -149,6 +170,10 @@ fn merge_deduplicates_and_subset_does_not_import_other_collections() {
             |r| r.get(0),
         )
         .unwrap();
+    let stats = job.progress();
+    assert_eq!((stats.added, stats.reused, stats.resources), (0, 1, 0));
+    assert!(backup.is_none());
+    assert!(!target.data_root.join(".package-backups").exists());
     assert_eq!(note, "本机备注");
 }
 
@@ -160,6 +185,7 @@ fn failed_merge_keeps_original_data_and_does_not_schedule_a_future_import() {
     let path = output.path().join("favorites.qcclip-data");
     source
         .export_package(
+            &PackageJob::default(),
             &path,
             &ExportOptions {
                 scope: favorites(),
@@ -181,18 +207,51 @@ fn failed_merge_keeps_original_data_and_does_not_schedule_a_future_import() {
     let conflict = target.data_root.join(resource);
     fs::create_dir_all(conflict.parent().unwrap()).unwrap();
     fs::write(&conflict, "同路径的不同本机资源".as_bytes()).unwrap();
-    let package = target.inspect_package(&path, None).unwrap();
+    let package = target
+        .inspect_package(&PackageJob::default(), &path, None)
+        .unwrap();
     assert!(
         target
-            .import_package(&package, &favorites(), ImportMode::Replace)
+            .import_package(
+                &PackageJob::default(),
+                &package,
+                &favorites(),
+                ImportMode::Replace,
+                true
+            )
             .is_err()
     );
     assert_eq!(count(&target, "clipboard_history"), 1);
     assert_eq!(count(&target, "favorites"), 1);
     assert_eq!(
-        fs::read(conflict).unwrap(),
+        fs::read(&conflict).unwrap(),
         "同路径的不同本机资源".as_bytes()
     );
+    // 同一资源已有数据库记录，但文件损坏时也不能给新条目复用。
+    fs::remove_file(&conflict).unwrap();
+    let item = add(&target, "将要导入的收藏", false);
+    target
+        .database
+        .connect()
+        .unwrap()
+        .execute(
+            "UPDATE clipboard_items SET hash_version=hash_version+1 WHERE id=?1",
+            [item],
+        )
+        .unwrap();
+    fs::write(&conflict, b"damaged").unwrap();
+    assert!(matches!(
+        target.import_package(
+            &PackageJob::default(),
+            &package,
+            &favorites(),
+            ImportMode::Merge,
+            false
+        ),
+        Err(Error::Data(DataManagementError::Storage(_)))
+    ));
+    assert_eq!(count(&target, "favorites"), 1);
+    assert_eq!(count(&target, "clipboard_items"), 2);
     assert!(
         !target
             .data_root
@@ -261,13 +320,23 @@ fn failed_application_rolls_back_and_can_be_retried_without_restart() {
 
     let (_source_root, source) = service();
     add(&source, "远程收藏", true);
+    fs::write(
+        source.data_root.join("config.json"),
+        br#"{"schemaVersion":1}"#,
+    )
+    .unwrap();
+    let scope = Scope {
+        settings: true,
+        ..favorites()
+    };
     let output = tempfile::tempdir().unwrap();
     let path = output.path().join("favorites.qcclip-data");
     source
         .export_package(
+            &PackageJob::default(),
             &path,
             &ExportOptions {
-                scope: favorites(),
+                scope: scope.clone(),
                 ..Default::default()
             },
             None,
@@ -275,16 +344,24 @@ fn failed_application_rolls_back_and_can_be_retried_without_restart() {
         .unwrap();
     let (_target_root, target) = service();
     add(&target, "保留本机历史", true);
-    let state_path = target.data_root.join("state.json");
-    fs::write(&state_path, b"{}").unwrap();
+    let config_path = target.data_root.join("config.json");
+    fs::write(&config_path, b"{}").unwrap();
     let handle = fs::OpenOptions::new()
         .read(true)
         .share_mode(3)
-        .open(&state_path)
+        .open(&config_path)
         .unwrap();
-    let package = target.inspect_package(&path, None).unwrap();
+    let package = target
+        .inspect_package(&PackageJob::default(), &path, None)
+        .unwrap();
     let error = target
-        .import_package(&package, &favorites(), ImportMode::Replace)
+        .import_package(
+            &PackageJob::default(),
+            &package,
+            &scope,
+            ImportMode::Replace,
+            false,
+        )
         .err()
         .expect("文件被持续占用时应报告导入失败");
     assert!(error.to_string().contains("占用"), "{error}");
@@ -300,23 +377,20 @@ fn failed_application_rolls_back_and_can_be_retried_without_restart() {
         )
         .unwrap();
     assert_eq!(local_text, "保留本机历史");
-    assert_eq!(fs::read(&state_path).unwrap(), b"{}");
+    assert_eq!(fs::read(&config_path).unwrap(), b"{}");
     assert!(!super::super::apply_pending_import(&target.data_root).unwrap());
-    assert!(
-        fs::read_dir(target.data_root.join(".package-backups"))
-            .unwrap()
-            .any(|entry| entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("failed-import-"))
-    );
-
+    assert!(!target.data_root.join(".package-switch").exists());
+    assert_eq!(count(&target, "binary_blobs"), 1);
     drop(handle);
-    target.stage_package_directory(package.root()).unwrap();
     add(&target, "失败之后新增的本机历史", false);
     let (_, guard) = target
-        .import_package(&package, &favorites(), ImportMode::Replace)
+        .import_package(
+            &PackageJob::default(),
+            &package,
+            &scope,
+            ImportMode::Replace,
+            false,
+        )
         .unwrap();
     drop(guard);
     assert_eq!(count(&target, "clipboard_history"), 2);
@@ -379,24 +453,57 @@ fn independent_password_rejects_wrong_password_tampering_and_truncation() {
         ..Default::default()
     };
     source
-        .export_package(&path, &options, Some("独立的密码"))
+        .export_package(&PackageJob::default(), &path, &options, Some("独立的密码"))
         .unwrap();
     assert!(DataManagementService::package_is_encrypted(&path).unwrap());
-    assert!(source.inspect_package(&path, Some("错误密码")).is_err());
-    let package = source.inspect_package(&path, Some("独立的密码")).unwrap();
+    assert!(source.preview_package(&path, Some("错误密码")).is_err());
+    let preview = source.preview_package(&path, Some("独立的密码")).unwrap();
+    assert_eq!(preview.manifest.favorite_count, 1);
+    assert!(
+        source
+            .prepare_package(&PackageJob::default(), &preview, &favorites())
+            .is_ok()
+    );
+    let package = source
+        .inspect_package(&PackageJob::default(), &path, Some("独立的密码"))
+        .unwrap();
     assert_eq!(package.manifest.favorite_count, 1);
     let original = fs::read(&path).unwrap();
     let second = output.path().join("second.qcclip-data");
     source
-        .export_package(&second, &options, Some("独立的密码"))
+        .export_package(
+            &PackageJob::default(),
+            &second,
+            &options,
+            Some("独立的密码"),
+        )
         .unwrap();
     assert_ne!(original, fs::read(second).unwrap());
     let mut damaged = original.clone();
     damaged[55] ^= 1;
     fs::write(&path, damaged).unwrap();
-    assert!(source.inspect_package(&path, Some("独立的密码")).is_err());
+    assert!(
+        source
+            .inspect_package(&PackageJob::default(), &path, Some("独立的密码"))
+            .is_err()
+    );
     fs::write(&path, &original[..original.len() - 20]).unwrap();
-    assert!(source.inspect_package(&path, Some("独立的密码")).is_err());
+    assert!(
+        source
+            .prepare_package(&PackageJob::default(), &preview, &favorites())
+            .is_err()
+    );
+    let truncated = source.preview_package(&path, Some("独立的密码")).unwrap();
+    assert!(
+        source
+            .prepare_package(&PackageJob::default(), &truncated, &favorites())
+            .is_err()
+    );
+    assert!(
+        source
+            .inspect_package(&PackageJob::default(), &path, Some("独立的密码"))
+            .is_err()
+    );
     assert_eq!(count(&source, "favorites"), 1);
     assert!(
         !source
@@ -416,7 +523,7 @@ fn published_archive_remains_importable_and_missing_resources_fail_before_apply(
     assert!(!DataManagementService::package_is_encrypted(&path).unwrap());
     assert_eq!(
         source
-            .inspect_package(&path, None)
+            .inspect_package(&PackageJob::default(), &path, None)
             .unwrap()
             .manifest
             .favorite_count,
@@ -424,6 +531,7 @@ fn published_archive_remains_importable_and_missing_resources_fail_before_apply(
     );
     let snapshot = tempfile::tempdir().unwrap();
     let manifest = snapshot::export(
+        &PackageJob::default(),
         &source,
         snapshot.path(),
         &ExportOptions {
@@ -440,8 +548,20 @@ fn published_archive_remains_importable_and_missing_resources_fail_before_apply(
         .unwrap();
     drop(db);
     fs::remove_file(snapshot.path().join(resource)).unwrap();
-    archive::write(snapshot.path(), &manifest, &path, None).unwrap();
-    assert!(source.inspect_package(&path, None).is_err());
+    archive::write(
+        &PackageJob::default(),
+        false,
+        snapshot.path(),
+        &manifest,
+        &path,
+        None,
+    )
+    .unwrap();
+    assert!(
+        source
+            .inspect_package(&PackageJob::default(), &path, None)
+            .is_err()
+    );
     assert_eq!(count(&source, "favorites"), 1);
 }
 
@@ -464,6 +584,7 @@ fn history_date_and_favorite_tag_filters_are_applied_before_packaging() {
     let path = output.path().join("selected.qcclip-data");
     source
         .export_package(
+            &PackageJob::default(),
             &path,
             &ExportOptions {
                 scope: Scope {
@@ -477,7 +598,9 @@ fn history_date_and_favorite_tag_filters_are_applied_before_packaging() {
             None,
         )
         .unwrap();
-    let package = source.inspect_package(&path, None).unwrap();
+    let package = source
+        .inspect_package(&PackageJob::default(), &path, None)
+        .unwrap();
     assert_eq!(
         (
             package.manifest.history_count,
@@ -508,6 +631,7 @@ fn gallery_merge_preserves_conflicting_images_and_replace_keeps_history() {
     };
     source
         .export_package(
+            &PackageJob::default(),
             &path,
             &ExportOptions {
                 scope: scope.clone(),
@@ -526,9 +650,17 @@ fn gallery_merge_preserves_conflicting_images_and_replace_keeps_history() {
         b"local-image",
     )
     .unwrap();
-    let package = target.inspect_package(&path, None).unwrap();
+    let package = target
+        .inspect_package(&PackageJob::default(), &path, None)
+        .unwrap();
     let (_, guard) = target
-        .import_package(&package, &scope, ImportMode::Merge)
+        .import_package(
+            &PackageJob::default(),
+            &package,
+            &scope,
+            ImportMode::Merge,
+            false,
+        )
         .unwrap();
     drop(guard);
     assert_eq!(local_gallery.load_groups().unwrap().len(), 3);
@@ -539,7 +671,13 @@ fn gallery_merge_preserves_conflicting_images_and_replace_keeps_history() {
     assert_eq!(files.len(), 2);
     assert!(files.contains(&b"local-image".to_vec()) && files.contains(&b"source-image".to_vec()));
     let (_, guard) = target
-        .import_package(&package, &scope, ImportMode::Merge)
+        .import_package(
+            &PackageJob::default(),
+            &package,
+            &scope,
+            ImportMode::Merge,
+            false,
+        )
         .unwrap();
     drop(guard);
     assert_eq!(
@@ -549,7 +687,13 @@ fn gallery_merge_preserves_conflicting_images_and_replace_keeps_history() {
         2
     );
     let (_, guard) = target
-        .import_package(&package, &scope, ImportMode::Replace)
+        .import_package(
+            &PackageJob::default(),
+            &package,
+            &scope,
+            ImportMode::Replace,
+            true,
+        )
         .unwrap();
     drop(guard);
     assert_eq!(local_gallery.load_groups().unwrap().len(), 2);
@@ -594,7 +738,11 @@ fn archive_rejects_unsafe_paths_and_duplicated_paths() {
         let mut bytes = b"QCCLIPPKG2\n\0".to_vec();
         bytes.extend(compressed);
         fs::write(&path, bytes).unwrap();
-        assert!(source.inspect_package(&path, None).is_err());
+        assert!(
+            source
+                .inspect_package(&PackageJob::default(), &path, None)
+                .is_err()
+        );
     }
     assert!(
         !source
@@ -719,4 +867,306 @@ fn webdav_packages_use_manual_requests_and_do_not_require_pairing_or_sync_indexe
             .iter()
             .all(|(_, path)| !path.contains("indexes") && !path.contains("objects"))
     );
+}
+
+#[test]
+#[ignore = "手动测量数据包导出、预览、合并与重复导入，仅使用临时数据"]
+fn package_round_trip_latency() {
+    use std::time::Instant;
+    let (_from, source) = service();
+    let (_to, target) = service();
+    crate::services::capture::perf_tests::seed(&source.database, 5000);
+    for n in 0..128 {
+        add(
+            &source,
+            &format!("大文本{n}{}", "示例文本".repeat(4096)),
+            false,
+        );
+    }
+    let output = tempfile::tempdir().unwrap();
+    let path = output.path().join("bench.qcclip-data");
+    let scope = Scope {
+        history: true,
+        ..Default::default()
+    };
+    let start = Instant::now();
+    source
+        .export_package(
+            &PackageJob::default(),
+            &path,
+            &ExportOptions {
+                scope: scope.clone(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    println!(
+        "导出 {:?}，包大小 {} 字节",
+        start.elapsed(),
+        fs::metadata(&path).unwrap().len()
+    );
+    for (label, backup) in [("首次", false), ("重复", false), ("重复并备份", true)] {
+        let start = Instant::now();
+        let job = PackageJob::default();
+        let info = target.preview_package(&path, None).unwrap();
+        let preview = start.elapsed();
+        let package = target.prepare_package(&job, &info, &scope).unwrap();
+        let check = start.elapsed() - preview;
+        let applied = Instant::now();
+        let (saved, guard) = target
+            .import_package(&job, &package, &scope, ImportMode::Merge, backup)
+            .unwrap();
+        drop(guard);
+        let stats = job.progress();
+        println!(
+            "{label}预览 {preview:?}，解包校验 {check:?}，应用 {:?}，含预览总耗时 {:?}，新增 {} 复用 {} 写入资源 {}",
+            applied.elapsed(),
+            start.elapsed(),
+            stats.added,
+            stats.reused,
+            stats.resources
+        );
+        assert_eq!(saved.is_some(), backup);
+        assert_eq!(count(&target, "clipboard_history"), 5128);
+        if label != "首次" {
+            assert_eq!((stats.added, stats.reused, stats.resources), (0, 5128, 0));
+        }
+    }
+    let scope = Scope {
+        settings: true,
+        ..Default::default()
+    };
+    fs::write(source.data_root.join("config.json"), b"{}").unwrap();
+    let start = Instant::now();
+    source
+        .export_package(
+            &PackageJob::default(),
+            &path,
+            &ExportOptions {
+                scope: scope.clone(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let export = start.elapsed();
+    let job = PackageJob::default();
+    let info = target.preview_package(&path, None).unwrap();
+    let package = target.prepare_package(&job, &info, &scope).unwrap();
+    drop(
+        target
+            .import_package(&job, &package, &scope, ImportMode::Merge, false)
+            .unwrap(),
+    );
+    println!(
+        "仅设置导出 {export:?}，直接导入 {:?}",
+        start.elapsed() - export
+    );
+    assert_eq!(count(&target, "clipboard_history"), 5128);
+    assert_eq!(
+        fs::read(target.data_root.join("config.json")).unwrap(),
+        b"{}"
+    );
+}
+
+#[test]
+fn interrupted_settings_switch_follows_database_commit() {
+    let (_from, source) = service();
+    let (_to, target) = service();
+    let root = target.data_root();
+    let scope = Scope {
+        settings: true,
+        ..Default::default()
+    };
+    fs::write(source.data_root.join("config.json"), b"new").unwrap();
+    for committed in [false, true] {
+        fs::write(root.join("config.json"), b"old").unwrap();
+        let mut db = target.database.connect_rewrite().unwrap();
+        let tx = db.transaction().unwrap();
+        switch::prepare(root, source.data_root(), &scope, ImportMode::Merge).unwrap();
+        switch::publish(&tx, root).unwrap();
+        if committed {
+            tx.commit().unwrap();
+        } else {
+            drop(tx);
+        }
+        drop(db);
+        recover_switch(root).unwrap();
+        assert_eq!(
+            fs::read(root.join("config.json")).unwrap(),
+            if committed { b"new" } else { b"old" }
+        );
+    }
+}
+
+#[test]
+fn beta9_package_upgrades_text_and_bitmaps_before_merge() {
+    use sha2::{Digest, Sha256};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::create_dir(root.join("data")).unwrap();
+    let db = rusqlite::Connection::open(root.join("qcclip.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../../database/schema.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../../database/sync.sql"))
+        .unwrap();
+    db.execute_batch("PRAGMA user_version=2; PRAGMA journal_mode=WAL;
+        INSERT INTO clipboard_items(uuid,hash_version,content_hash,content_kind,created_at,updated_at) VALUES('item',2,randomblob(32),'text',1,1);").unwrap();
+    let text = "旧版文本".repeat(240);
+    let plain = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let bitmap = |head: usize| {
+        let mut bytes = vec![0; head + 1024];
+        bytes[..4].copy_from_slice(&(head as u32).to_le_bytes());
+        bytes[4] = 16;
+        bytes[8] = 16;
+        bytes[12] = 1;
+        bytes[14] = 32;
+        bytes[head..].fill(42);
+        bytes
+    };
+    let mut total = 0;
+    for (index, (key, bytes)) in [
+        ("CF_UNICODETEXT", plain),
+        ("CF_DIB", bitmap(40)),
+        ("CF_DIBV5", bitmap(124)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        total += bytes.len() as i64;
+        let hash = Sha256::digest(&bytes);
+        let path = format!(
+            "data/{}.bin",
+            hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+        fs::write(root.join(&path), &bytes).unwrap();
+        db.execute("INSERT INTO binary_blobs(uuid,sha256,byte_length,relative_path,storage_state,created_at) VALUES(?1,?2,?3,?4,'ready',1)",rusqlite::params![key,hash.as_slice(),bytes.len() as i64,path]).unwrap();
+        db.execute("INSERT INTO clipboard_formats(uuid,item_id,format_order,format_namespace,format_key,format_name,format_kind,is_primary,storage_kind,blob_id,byte_length,data_hash,restore_state,capture_state,preview_text,preview_char_count,preview_content_kind,created_at)
+            VALUES(?1,1,?2,'windows',?1,?1,iif(?2=0,'text','image'),?2=0,'external',?2+1,?3,?4,'restorable','captured',iif(?2=0,?5,NULL),iif(?2=0,length(?5),NULL),iif(?2=0,'text',NULL),1)",rusqlite::params![key,index as i64,bytes.len() as i64,hash.as_slice(),text]).unwrap();
+    }
+    db.execute("UPDATE clipboard_items SET capture_state='ready',format_count=3,total_bytes=?1,preview_text=?2,preview_char_count=length(?2)",rusqlite::params![total,text]).unwrap();
+    db.execute_batch("INSERT INTO clipboard_history(uuid,item_id,first_seen_at,last_seen_at,sort_order,updated_at) VALUES('history',1,1,1,1,1);").unwrap();
+    drop(db);
+    let scope = Scope {
+        history: true,
+        ..Default::default()
+    };
+    let manifest = snapshot::manifest(root, scope.clone(), false).unwrap();
+    let path = root.join("beta9.qcclip-data");
+    archive::write(&PackageJob::default(), false, root, &manifest, &path, None).unwrap();
+    let (_target, target) = service();
+    let preview = target.preview_package(&path, None).unwrap();
+    let package = target
+        .prepare_package(&PackageJob::default(), &preview, &scope)
+        .unwrap();
+    assert_eq!(
+        super::super::upgrade::status(package.root()).unwrap(),
+        super::super::upgrade::Status::Ready
+    );
+    drop(
+        target
+            .import_package(
+                &PackageJob::default(),
+                &package,
+                &scope,
+                ImportMode::Merge,
+                false,
+            )
+            .unwrap(),
+    );
+    assert_eq!(count(&target, "binary_blobs"), 2);
+    let db = target.database.connect_read().unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT sum(preview_shared),count(dib_recipe) FROM clipboard_formats",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        (1, 1)
+    );
+    let job = PackageJob::default();
+    snapshot::validate(&job, target.data_root(), &manifest).unwrap();
+    assert_eq!((job.progress().done, job.progress().total), (2, 2));
+}
+
+#[test]
+fn encrypted_stream_round_trip_across_chunks() {
+    let (_root, source) = service();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("multi.qcclip-data");
+    let mut bytes = vec![0; 2 * 1024 * 1024 + 135];
+    use crypto_box::aead::{OsRng, rand_core::RngCore};
+    OsRng.fill_bytes(&mut bytes);
+    let gallery = source.data_root.join("image_library");
+    fs::create_dir_all(&gallery).unwrap();
+    fs::write(gallery.join("test.png"), &bytes).unwrap();
+    source
+        .export_package(
+            &PackageJob::default(),
+            &path,
+            &ExportOptions {
+                scope: Scope {
+                    gallery: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Some("测试密码"),
+        )
+        .unwrap();
+    let preview = source.preview_package(&path, Some("测试密码")).unwrap();
+    let package = source
+        .prepare_package(&PackageJob::default(), &preview, &preview.manifest.scope)
+        .unwrap();
+    assert_eq!(
+        fs::read(package.root().join("image_library/test.png")).unwrap(),
+        bytes
+    );
+    let mut damaged = fs::read(&path).unwrap();
+    let n = damaged.len();
+    damaged[n - 1] ^= 1;
+    fs::write(&path, damaged).unwrap();
+    assert!(
+        source
+            .inspect_package(&PackageJob::default(), &path, Some("测试密码"))
+            .is_err()
+    );
+}
+
+#[test]
+fn cancelled_package_keeps_existing_output_and_collections() {
+    let (_from, source) = service();
+    let (_to, target) = service();
+    add(&source, "包内收藏", true);
+    add(&target, "本机收藏", true);
+    let output = tempfile::tempdir().unwrap();
+    let path = output.path().join("original.qcclip-data");
+    fs::write(&path, b"original").unwrap();
+    let job = PackageJob::default();
+    job.cancel();
+    let manifest = snapshot::manifest(source.data_root(), favorites(), false).unwrap();
+    assert!(matches!(
+        archive::write(&job, false, source.data_root(), &manifest, &path, None),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert!(matches!(
+        snapshot::merge(
+            &job,
+            &target,
+            source.data_root(),
+            &favorites(),
+            ImportMode::Replace,
+            false,
+        ),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(count(&target, "favorites"), 1);
+    assert_eq!(count(&target, "clipboard_items"), 1);
 }

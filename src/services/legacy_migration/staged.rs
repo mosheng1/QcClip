@@ -14,9 +14,10 @@ impl StagedMigration {
                 primary_namespace TEXT, primary_key TEXT, source_key TEXT NOT NULL,
                 content_hash BLOB NOT NULL, icon_id INTEGER);
             CREATE INDEX records_content_hash ON records(content_hash);
+            CREATE TABLE payloads (id INTEGER PRIMARY KEY, digest BLOB NOT NULL UNIQUE, bytes BLOB NOT NULL);
             CREATE TABLE formats (record_id INTEGER NOT NULL, format_order INTEGER NOT NULL,
                 namespace TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
-                native_id INTEGER, encoding TEXT, generated INTEGER NOT NULL, bytes BLOB NOT NULL,
+                native_id INTEGER, encoding TEXT, generated INTEGER NOT NULL, payload_id INTEGER NOT NULL,
                 PRIMARY KEY(record_id, format_order));
             CREATE TABLE icons (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL, sha256 BLOB NOT NULL,
                 relative_path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL);
@@ -71,13 +72,30 @@ impl StagedMigration {
                 primary.map(|value| &value.1), source_key, hashed.content_hash.as_slice(), icon_id])?;
         let id = self.connection.last_insert_rowid();
         let mut statement = self.connection.prepare("INSERT INTO formats
-            (record_id, format_order, namespace, key, name, kind, native_id, encoding, generated, bytes)
+            (record_id, format_order, namespace, key, name, kind, native_id, encoding, generated, payload_id)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?;
-        for format in &captured.formats {
+        for (format, digest) in captured.formats.iter().zip(&hashed.format_hashes) {
             let bytes = format
                 .bytes
                 .as_deref()
                 .ok_or_else(|| MigrationError::Invalid("暂存格式缺少原始字节".to_owned()))?;
+            let digest = digest
+                .as_ref()
+                .ok_or_else(|| MigrationError::Invalid("暂存格式缺少哈希".to_owned()))?;
+            let payload_id = match self
+                .connection
+                .prepare("SELECT id FROM payloads WHERE digest=?1")?
+                .query_row([digest.as_slice()], |r| r.get::<_, i64>(0))
+                .optional()?
+            {
+                Some(id) => id,
+                None => {
+                    self.connection
+                        .prepare("INSERT INTO payloads(digest,bytes) VALUES(?1,?2)")?
+                        .execute(params![digest.as_slice(), bytes])?;
+                    self.connection.last_insert_rowid()
+                }
+            };
             statement.execute(params![
                 id,
                 format.format_order,
@@ -88,7 +106,7 @@ impl StagedMigration {
                 format.native_format_id,
                 format.encoding,
                 format.capture_state == FormatCaptureState::Generated,
-                bytes
+                payload_id
             ])?;
         }
         Ok(duplicate)
@@ -101,7 +119,7 @@ impl StagedMigration {
                 row.get::<_, Option<String>>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<i64>>(4)?, row.get::<_, Vec<u8>>(5)?)))?;
         let legacy: LegacyRecord = serde_json::from_str(&json)?;
         let mut statement = self.connection.prepare("SELECT namespace, key, name, kind, native_id,
-            encoding, generated, bytes, format_order FROM formats WHERE record_id = ?1 ORDER BY format_order")?;
+            encoding, generated, bytes, format_order FROM formats JOIN payloads ON payloads.id=formats.payload_id WHERE record_id = ?1 ORDER BY format_order")?;
         let mut rows = statement.query([id])?;
         let mut formats = Vec::new();
         while let Some(row) = rows.next()? {
@@ -179,15 +197,15 @@ impl StagedMigration {
     pub(super) fn for_each_record(
         &self,
         options: MigrationOptions,
-        mut visit: impl FnMut(PreparedRecord) -> Result<(), MigrationError>,
+        mut visit: impl FnMut(i64, String, bool) -> Result<(), MigrationError>,
     ) -> Result<(), MigrationError> {
         let mut statement = self.connection.prepare(
-            "SELECT id FROM records
+            "SELECT id,source_key,icon_id IS NOT NULL FROM records
             WHERE (kind = 'clipboard' AND ?1) OR (kind = 'favorite' AND ?2) ORDER BY id",
         )?;
         let mut rows = statement.query(params![options.history, options.favorites])?;
         while let Some(row) = rows.next()? {
-            visit(self.load_record(row.get(0)?)?)?;
+            visit(row.get(0)?, row.get(1)?, row.get(2)?)?;
         }
         Ok(())
     }

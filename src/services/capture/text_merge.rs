@@ -21,7 +21,9 @@ pub(super) const CANDIDATE_QUERY: &str = "SELECT i.id FROM clipboard_items i
                  SELECT item_id FROM clipboard_formats
                  WHERE format_kind = 'text'
                    AND substr(preview_text, 1, 128) IN (substr(?1, 1, 128), substr(?3, 1, 128), substr(?1 || char(13, 10), 1, 128))
-                   AND +preview_text IN (?1, ?3, ?1 || char(13, 10))
+                   AND CASE WHEN preview_shared=1 THEN
+                       (SELECT preview_text FROM clipboard_items WHERE id=clipboard_formats.item_id)
+                       ELSE +preview_text END IN (?1, ?3, ?1 || char(13, 10))
                  UNION
                  SELECT item_id FROM clipboard_formats
                  WHERE format_kind = 'text' AND substr(preview_text, 1, 128) IS NULL
@@ -432,7 +434,7 @@ fn load_capture(
                 f.native_format_id, f.format_kind, f.capture_state, f.restore_state,
                 f.inline_data, b.sha256, b.byte_length, b.relative_path,
                 f.encoding, f.mime_type, f.error_code, f.error_message,
-                f.restore_error_code, f.restore_error_message, f.is_primary, f.storage_kind
+                f.restore_error_code, f.restore_error_message, f.is_primary, f.storage_kind, f.dib_recipe, f.byte_length, f.data_hash
          FROM clipboard_formats f LEFT JOIN binary_blobs b ON b.id = f.blob_id
          WHERE f.item_id = ?1 ORDER BY f.format_order",
     )?;
@@ -482,7 +484,10 @@ fn load_capture(
                     })?;
                     let length = u64::try_from(length)
                         .map_err(|_| CaptureError::InvalidFormat("外部格式长度无效".to_owned()))?;
-                    Some(blob_store.read(&RawBlob::from_record(hash, length, path))?)
+                    Some(crate::services::storage::dib::restore(
+                        blob_store.read(&RawBlob::from_record(hash, length, path))?,
+                        crate::services::storage::dib::DibRecipe::read(row, 20)?,
+                    )?)
                 }
                 "none" => None,
                 _ => return Ok(None),

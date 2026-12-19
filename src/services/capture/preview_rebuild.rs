@@ -60,7 +60,7 @@ impl CaptureService {
                         f.format_name, f.encoding, f.byte_length, f.data_hash, f.inline_data,
                         b.relative_path, CAST(f.preview_text AS BLOB)
                  FROM clipboard_formats f NOT INDEXED LEFT JOIN binary_blobs b ON b.id = f.blob_id
-                 WHERE f.id > ?1 AND f.id <= ?2 AND f.format_kind = 'text' ORDER BY f.id LIMIT 100",
+                 WHERE f.id > ?1 AND f.id <= ?2 AND f.format_kind = 'text' AND f.preview_shared=0 ORDER BY f.id LIMIT 100",
             )?;
             let mut rows = statement.query(params![cursor, end])?;
             while bytes < 2 * 1024 * 1024 {

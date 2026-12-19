@@ -809,7 +809,10 @@ fn released_database_migrates_preserving_history_and_allows_zero_local_captures(
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(
+        version,
+        i64::from(crate::services::database::CURRENT_SCHEMA_VERSION)
+    );
     let count: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('sync_items', 'sync_watermarks', 'sync_receipts')", [], |r| r.get(0)).unwrap();
     assert_eq!(count, 3);
     let preserved: (i64, i64, i64, String) = c.query_row("SELECT capture_count, is_pinned, sort_order, last_source_app_name FROM clipboard_history WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();

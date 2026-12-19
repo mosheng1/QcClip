@@ -14,6 +14,19 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Icon {
         .text_color(color)
 }
 
+pub(crate) fn icon_badge(name: &str, tint: Hsla) -> gpui::AnyElement {
+    div()
+        .size(ui_rem(36.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(10.0))
+        .bg(tint.opacity(0.12))
+        .child(icon(name, 18.0, tint))
+        .into_any_element()
+}
+
 /// 创建带悬停缩放动画的图标，外层槽位固定以避免影响按钮布局。
 pub fn hover_icon(
     group: impl Into<SharedString>,

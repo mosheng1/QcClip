@@ -159,7 +159,7 @@ fn incompatible_reader_is_rejected_without_changing_database() {
     let path = directory.path().join("test.sqlite3");
     let database = Database::open(&path).expect("无法创建数据库");
     let connection = database.connect().expect("无法连接数据库");
-    future_database(&connection, 2, 2);
+    future_database(&connection, 3, 3);
     drop(connection);
     assert!(Database::open(&path).is_err());
     let connection = Connection::open(&path).expect("无法核验数据库");
@@ -383,11 +383,11 @@ fn list_read_connection_is_read_only_and_rechecks_compatibility() {
     drop(reader);
 
     let writer = database.connect_write().expect("无法创建写入连接");
-    future_database(&writer, 1, 2);
+    future_database(&writer, 1, 3);
     assert!(database.connect_read().is_ok());
     writer
         .execute(
-            "UPDATE database_compatibility SET minimum_read_version = 2",
+            "UPDATE database_compatibility SET minimum_read_version = 3",
             [],
         )
         .expect("无法修改读取版本");

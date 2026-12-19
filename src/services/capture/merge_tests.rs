@@ -982,7 +982,7 @@ fn preview_rebuild_resumes_and_only_restores_verified_whitespace() {
     fixture.store(&text(&long));
     fixture.store(&text("  xyz"));
     let db = fixture.database.connect().unwrap();
-    db.execute_batch("UPDATE clipboard_formats SET preview_text = trim(preview_text, char(9, 10, 13, 32)), preview_char_count = 3;
+    db.execute_batch("UPDATE clipboard_formats SET preview_shared=0, preview_text = trim((SELECT preview_text FROM clipboard_items WHERE id=item_id), char(9, 10, 13, 32)), preview_char_count = 3;
         UPDATE clipboard_items SET preview_text = trim(preview_text, char(9, 10, 13, 32)), preview_char_count = 3;
         UPDATE clipboard_formats SET preview_text = '其他预览' WHERE preview_text = 'xyz';").unwrap();
     assert!(fixture.capture.preview_rebuild_pending().unwrap());

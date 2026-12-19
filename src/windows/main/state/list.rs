@@ -583,6 +583,7 @@ impl MainWindow {
             let service = self.image_preview_service.clone();
             let task = cx.background_spawn(async move {
                 let source = ImagePreviewSource::External {
+                    dib: None,
                     sha256: source.sha256,
                     byte_length: source.byte_length,
                     relative_path: source.relative_path,

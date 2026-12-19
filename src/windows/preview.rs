@@ -2509,7 +2509,9 @@ fn interpolate_reveal_size(start: f32, target: f32, progress: f32) -> f32 {
 fn image_source_byte_length(source: Option<&ImagePreviewSource>) -> Option<u64> {
     match source? {
         ImagePreviewSource::Inline { bytes } => Some(bytes.len() as u64),
-        ImagePreviewSource::External { byte_length, .. } => Some(*byte_length),
+        ImagePreviewSource::External {
+            byte_length, dib, ..
+        } => Some(dib.as_ref().map_or(*byte_length, |r| r.length)),
     }
 }
 
@@ -3105,6 +3107,7 @@ mod tests {
             content_kind,
             html_content: None,
             image_source: Some(ImagePreviewSource::External {
+                dib: None,
                 sha256: [0; 32],
                 byte_length: 1,
                 relative_path: "preview.bin".to_owned(),
@@ -3944,6 +3947,7 @@ mod tests {
             bytes: vec![0; 1234].into(),
         };
         let external = ImagePreviewSource::External {
+            dib: None,
             sha256: [0; 32],
             byte_length: 5678,
             relative_path: "image.bin.zst".into(),

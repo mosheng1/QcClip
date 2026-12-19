@@ -285,7 +285,7 @@ impl HistoryRepository {
             query,
             remaining,
             sender,
-            |page, ids| self.query_on_connection(&db, page, None, Some(ids), None),
+            |page, ids| self.query_on_connection(&db, page, None, Some(ids), None, true),
         )
     }
 
@@ -963,7 +963,7 @@ impl HistoryRepository {
         let connection = self.database.connect_read()?;
         // 主记录和整页格式必须来自同一份只读快照。
         let connection = connection.unchecked_transaction()?;
-        self.query_on_connection(&connection, query, history_id, history_ids, policy)
+        self.query_on_connection(&connection, query, history_id, history_ids, policy, false)
     }
 
     fn query_on_connection(
@@ -973,6 +973,7 @@ impl HistoryRepository {
         history_id: Option<HistoryItemId>,
         history_ids: Option<&[HistoryItemId]>,
         policy: Option<&HistoryConfig>,
+        matched: bool,
     ) -> Result<Vec<HistoryListRecord>, HistoryQueryError> {
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
@@ -1025,7 +1026,9 @@ impl HistoryRepository {
         parameters.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
         let preview_text = preview_text_expression("i.preview_text", query.preview_char_limit);
 
-        append_search_filter(connection, &mut conditions, query, None)?;
+        if !matched {
+            append_search_filter(connection, &mut conditions, query, None)?;
+        }
         // 先按列表主键取页，避免缺少统计信息时先遍历所有 ready 内容。
         let sql = format!(
             "SELECT
@@ -1115,6 +1118,7 @@ impl HistoryRepository {
             let loaded_preview_options = previews.remove(&item_id).unwrap_or_default();
             let selected_preview = loaded_preview_options.visible.first();
             records.push(HistoryListRecord {
+                search_excerpt: None,
                 history_id,
                 item_id,
                 note_text,
@@ -1146,6 +1150,7 @@ impl HistoryRepository {
                 )?,
             });
         }
+        super::query::load_search_excerpts(connection, query, &mut records)?;
         Ok(records)
     }
 }
@@ -2741,6 +2746,45 @@ mod tests {
         let text = format!("{}尾部AbC%_\\", "长文本".repeat(16_384));
         let id = services.store(MockClipboardSource::text(&text).capture());
         let db = services.database.connect_write().unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT preview_shared,length(preview_text) FROM clipboard_formats",
+                [],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?))
+            )
+            .unwrap(),
+            (true, 128)
+        );
+        let search = HistoryQuery {
+            search: Some("尾部abc".into()),
+            ..Default::default()
+        };
+        let rows = services.repository.query(&search).unwrap();
+        assert_eq!(rows[0].preview_text, text);
+        let page = HistoryQuery {
+            preview_char_limit: Some(300),
+            ..search
+        };
+        let (tx, rx) = async_channel::unbounded();
+        services
+            .repository
+            .stream_search(&page, &HistoryConfig::default(), tx)
+            .unwrap();
+        let first = rx.try_recv().unwrap().1;
+        let next = services
+            .repository
+            .query_by_ids_scoped(&page, &[id], &HistoryConfig::default())
+            .unwrap();
+        assert_eq!(first[0].search_excerpt, next[0].search_excerpt);
+        assert!(
+            first[0]
+                .search_excerpt
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("尾部AbC")
+        );
+        assert!(!first[0].preview_text.contains("尾部"));
         db.execute(
             "UPDATE clipboard_items SET preview_text = '旧版预览'
              WHERE id = (SELECT item_id FROM clipboard_history WHERE id = ?1)",

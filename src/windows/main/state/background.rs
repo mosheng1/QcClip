@@ -54,7 +54,9 @@ impl MainWindow {
                     Ok(None) => break,
                     Err(error) => {
                         tracing::warn!(%error, "历史文本预览重建中断，下次启动时继续");
-                        break;
+                        let _ = this
+                            .update(cx, |main, cx| main.set_background_progress(TITLE, None, cx));
+                        return;
                     }
                 };
                 changed |= updated;

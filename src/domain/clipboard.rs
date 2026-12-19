@@ -36,6 +36,7 @@ pub enum ImagePreviewSource {
         bytes: Arc<[u8]>,
     },
     External {
+        dib: Option<crate::services::storage::dib::DibRecipe>,
         sha256: [u8; 32],
         byte_length: u64,
         relative_path: String,
@@ -328,7 +329,15 @@ pub struct ApplicationIconSource {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SearchExcerpt {
+    pub text: String,
+    pub highlights: Vec<std::ops::Range<usize>>,
+    pub note: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClipboardListItem {
+    pub search_excerpt: Option<Arc<SearchExcerpt>>,
     /// 当前列表关系 ID：历史页对应 `clipboard_history.id`，收藏页对应 `favorites.id`。
     pub history_id: HistoryItemId,
     pub item_id: ClipboardItemId,
@@ -360,6 +369,7 @@ pub struct ClipboardListItem {
 impl ClipboardListItem {
     pub fn from_models(item: &ClipboardItem, history: &ClipboardHistory) -> Self {
         Self {
+            search_excerpt: None,
             history_id: history.id,
             item_id: item.id,
             favorite_id: None,

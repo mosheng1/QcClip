@@ -527,7 +527,7 @@ impl PasteService {
                 CASE WHEN NOT ?2 OR f.format_kind = 'text' THEN f.inline_data END,
                 b.sha256,
                 b.byte_length,
-                b.relative_path
+                b.relative_path, f.dib_recipe, f.byte_length, f.data_hash
              FROM clipboard_formats AS f
              LEFT JOIN binary_blobs AS b ON b.id = f.blob_id
              WHERE f.item_id = ?1
@@ -548,6 +548,7 @@ impl PasteService {
                 row.get::<_, Option<Vec<u8>>>(8)?,
                 row.get::<_, Option<i64>>(9)?,
                 row.get::<_, Option<String>>(10)?,
+                crate::services::storage::dib::DibRecipe::read(row, 11)?,
             ))
         })?;
         let mut loaded_payloads = Vec::new();
@@ -566,6 +567,7 @@ impl PasteService {
                 sha256,
                 byte_length,
                 relative_path,
+                recipe,
             ) = row?;
             let Some(kind) = FormatKind::from_str(&format_kind) else {
                 continue;
@@ -590,6 +592,7 @@ impl PasteService {
                 byte_length,
                 relative_path,
             )?;
+            let bytes = crate::services::storage::dib::restore(bytes, recipe)?;
             loaded_payloads.push(LoadedPayload {
                 payload: ClipboardPayload {
                     format_kind,
@@ -1849,6 +1852,99 @@ b",
         assert_eq!(payloads.len(), 1);
         assert_eq!(payloads[0].format_key, "CF_UNICODETEXT");
         assert_eq!(payloads[0].bytes, "测试".as_bytes());
+    }
+
+    #[test]
+    fn shared_dib_round_trips_in_format_order_and_rejects_corruption() {
+        for reverse in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Database::open(dir.path().join("test.sqlite3")).unwrap();
+            let store = RawBlobStore::new(dir.path()).unwrap();
+            let capture = CaptureService::with_inline_threshold(db.clone(), store.clone(), 1);
+            let make = |key: &str, header: u32, order| {
+                let mut bytes = vec![0; header as usize];
+                bytes[..4].copy_from_slice(&header.to_le_bytes());
+                bytes[4] = 2;
+                bytes[8] = 1;
+                bytes[12] = 1;
+                bytes[14] = 32;
+                if header == 124 && reverse {
+                    bytes.extend([7; 12]);
+                }
+                bytes.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+                RawFormat::captured("windows", key, key, FormatKind::Image, bytes, order, true)
+            };
+            let mut formats = vec![
+                make("CF_DIB", 40, reverse as u32),
+                make("CF_DIBV5", 124, !reverse as u32),
+            ];
+            formats.sort_by_key(|f| f.format_order);
+            let mut input = CapturedClipboard {
+                primary_format_identity: Some(("windows".into(), "CF_DIB".into())),
+                formats,
+                preview_candidate: None,
+                source_application: SourceApplication::default(),
+            };
+            capture.store_captured_clipboard(&input).unwrap();
+            let c = db.connect_write().unwrap();
+            let item: i64 = c
+                .query_row(
+                    "SELECT item_id FROM clipboard_formats WHERE dib_recipe IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM binary_blobs", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            // 将一个样本恢复成两个独立文件，模拟升级前的存量数据。
+            if reverse {
+                let old = store
+                    .commit_pending(
+                        &store
+                            .write_pending(input.formats[1].bytes.as_ref().unwrap())
+                            .unwrap(),
+                    )
+                    .unwrap();
+                c.execute("INSERT INTO binary_blobs(uuid,sha256,byte_length,relative_path,storage_state,created_at) VALUES('old',?1,?2,?3,'ready',1)",rusqlite::params![old.sha256(),old.byte_length() as i64,old.relative_path().to_string_lossy()]).unwrap();
+                c.execute("UPDATE clipboard_formats SET dib_recipe=NULL,blob_id=last_insert_rowid() WHERE format_key='CF_DIB'",[]).unwrap();
+                while capture.compact_storage_batch().unwrap().is_some() {}
+                assert_eq!(
+                    c.query_row("SELECT COUNT(*) FROM binary_blobs", [], |r| r
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+                assert!(!dir.path().join(old.relative_path()).exists());
+            }
+            let paste = PasteService::new(db, store);
+            let payloads = paste.load_payloads(&c, item).unwrap();
+            for (payload, format) in payloads.iter().zip(&input.formats) {
+                assert_eq!(payload.format_key, format.format_key);
+                assert_eq!(Some(&payload.bytes), format.bytes.as_ref());
+            }
+            assert_eq!(payloads.len(), 2);
+            c.execute(
+                "UPDATE clipboard_formats SET dib_recipe=zeroblob(41) WHERE dib_recipe IS NOT NULL",
+                [],
+            )
+            .unwrap();
+            assert!(paste.load_payloads(&c, item).is_err());
+            *input.formats[0].bytes.as_mut().unwrap().last_mut().unwrap() = 42;
+            capture.store_captured_clipboard(&input).unwrap();
+            assert_eq!(
+                c.query_row(
+                    "SELECT count(*) FROM clipboard_formats WHERE dib_recipe IS NOT NULL",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                1
+            );
+        }
     }
 
     #[test]

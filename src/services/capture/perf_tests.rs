@@ -55,7 +55,7 @@ fn rich(value: &str, variant: usize, private_bytes: usize) -> CapturedClipboard 
     captured
 }
 
-fn seed(database: &Database, count: usize) {
+pub(crate) fn seed(database: &Database, count: usize) {
     let mut connection = database.connect_write().expect("无法连接性能测试库");
     let transaction = connection.transaction().expect("无法创建准备事务");
     for index in 0..count {
@@ -380,7 +380,7 @@ fn long_text_search_latency() {
     let text = text.repeat(65536 / text.len());
     let db = database.connect_write().unwrap();
     db.execute("UPDATE clipboard_items SET preview_text=?1 || id || CASE WHEN id%100=0 THEN '特殊目标' ELSE '' END",[&text]).unwrap();
-    db.execute("UPDATE clipboard_formats SET preview_text=(SELECT preview_text FROM clipboard_items WHERE id=item_id)",[]).unwrap();
+    db.execute("UPDATE clipboard_formats SET preview_shared=1,preview_text=(SELECT substr(preview_text,1,128) FROM clipboard_items WHERE id=item_id)",[]).unwrap();
     drop(db);
     for (term, max_items) in [
         ("特殊目标", None),
@@ -429,4 +429,105 @@ fn long_text_search_latency() {
             });
         }
     }
+}
+
+#[test]
+#[ignore = "通过 QCCLIP_STORAGE_SAMPLE 指定只读样本目录，仅迁移临时副本"]
+fn storage_snapshot_round_trip() {
+    use crate::services::{
+        database::{HistoryRepository, query::HistoryQuery},
+        storage::{RawBlob, dib::DibRecipe},
+    };
+    let source = std::path::PathBuf::from(
+        std::env::var_os("QCCLIP_STORAGE_SAMPLE").expect("未指定只读样本"),
+    );
+    let original = rusqlite::Connection::open_with_flags(
+        source.join("qcclip.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("snapshot.sqlite3");
+    original.backup(rusqlite::MAIN_DB, &path, None).unwrap();
+    drop(original);
+    let store = RawBlobStore::new(temp.path()).unwrap();
+    let database = Database::open(&path).unwrap();
+    let c = database.connect_read().unwrap();
+    let mut paths=c.prepare("SELECT DISTINCT b.relative_path FROM binary_blobs b JOIN clipboard_formats f ON f.blob_id=b.id WHERE f.format_key IN ('CF_DIB','CF_DIBV5')").unwrap();
+    for row in paths.query_map([], |r| r.get::<_, String>(0)).unwrap() {
+        let relative = std::path::PathBuf::from(row.unwrap());
+        assert_eq!(relative.parent(), Some(std::path::Path::new("data")));
+        std::fs::copy(source.join(&relative), temp.path().join(&relative)).unwrap();
+    }
+    let history = HistoryRepository::new(database.clone(), store.clone());
+    let searches = || {
+        ["a", "文", "图片", "不存在的搜索样本"].map(|term| {
+            history
+                .ordered_ids(&HistoryQuery {
+                    search: Some(term.into()),
+                    ..Default::default()
+                })
+                .unwrap()
+        })
+    };
+    let size = || {
+        std::fs::read_dir(temp.path().join("data"))
+            .unwrap()
+            .filter_map(|e| e.unwrap().metadata().ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .sum::<u64>()
+    };
+    let before = size();
+    let expected = searches();
+    let service = CaptureService::new(database.clone(), store.clone());
+    let start = Instant::now();
+    let mut batches = 0;
+    while service.compact_storage_batch().unwrap().is_some() {
+        batches += 1;
+        if batches % 500 == 0 {
+            println!("已处理 {batches} 批");
+        }
+    }
+    println!(
+        "处理 {batches} 批耗时 {:?}，回收 {} 字节",
+        start.elapsed(),
+        before - size()
+    );
+    assert!(expected == searches(), "查询结果或顺序变化");
+    let mut q=c.prepare("SELECT b.sha256,b.byte_length,b.relative_path,f.dib_recipe,f.byte_length,f.data_hash FROM clipboard_formats f JOIN binary_blobs b ON b.id=f.blob_id WHERE f.dib_recipe IS NOT NULL").unwrap();
+    let mut rows = q.query([]).unwrap();
+    let mut checked = 0;
+    while let Some(r) = rows.next().unwrap() {
+        let blob = RawBlob::from_record(
+            r.get(0).unwrap(),
+            r.get::<_, i64>(1).unwrap() as u64,
+            r.get::<_, String>(2).unwrap(),
+        );
+        DibRecipe::read(r, 3)
+            .unwrap()
+            .unwrap()
+            .restore(store.read(&blob).unwrap())
+            .unwrap();
+        checked += 1;
+    }
+    assert!(
+        !c.prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    assert_eq!(
+        c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    let shared: i64 = c
+        .query_row(
+            "SELECT sum(preview_shared) FROM clipboard_formats",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    println!("已校验 {checked} 个共享位图，{shared} 个预览引用，4 组搜索顺序一致");
 }

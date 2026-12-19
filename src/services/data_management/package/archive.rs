@@ -40,55 +40,13 @@ fn key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
 }
 
 pub(super) fn write(
+    job: &super::PackageJob,
+    backup: bool,
     root: &Path,
     manifest: &Manifest,
     path: &Path,
     password: Option<&str>,
 ) -> Result<()> {
-    let mut plain = tempfile::tempfile()?;
-    {
-        let mut output = zstd::stream::write::Encoder::new(&mut plain, 3)?;
-        let json = serde_json::to_vec(manifest)?;
-        output.write_all(&(json.len() as u32).to_le_bytes())?;
-        output.write_all(&json)?;
-        let files = super::super::managed_files(root)?;
-        let files: Vec<_> = files
-            .into_iter()
-            .filter(|p| {
-                !matches!(
-                    p.file_name().and_then(|n| n.to_str()),
-                    Some("qcclip.sqlite3-wal" | "qcclip.sqlite3-shm")
-                )
-            })
-            .collect();
-        if files.len() > 1_000_000 {
-            return invalid("数据包文件数量过多");
-        }
-        output.write_all(&(files.len() as u32).to_le_bytes())?;
-        let mut total = 0u64;
-        for file in files {
-            let name = file
-                .strip_prefix(root)
-                .map_err(|_| super::Error::Message("数据包文件路径无效".into()))?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let length = fs::metadata(&file)?.len();
-            total = total
-                .checked_add(length)
-                .ok_or_else(|| super::Error::Message("数据包大小溢出".into()))?;
-            if length > super::super::MAX_ENTRY_BYTES || total > MAX_TOTAL {
-                return invalid("数据包超过支持的大小");
-            }
-            output.write_all(&(name.len() as u32).to_le_bytes())?;
-            output.write_all(&length.to_le_bytes())?;
-            output.write_all(&super::super::hash_file(&file)?)?;
-            output.write_all(name.as_bytes())?;
-            io::copy(&mut File::open(file)?, &mut output)?;
-        }
-        output.finish()?;
-    }
-    use std::io::{Seek, SeekFrom};
-    plain.seek(SeekFrom::Start(0))?;
     let mut output = atomic_write_file::AtomicWriteFile::open(path)?;
     output.write_all(MAGIC)?;
     output.write_all(&[u8::from(password.is_some())])?;
@@ -103,66 +61,244 @@ pub(super) fn write(
         let cipher = XChaCha20Poly1305::new_from_slice(derived.as_ref())
             .map_err(|_| super::Error::Message("数据包密钥无效".into()))?;
         let header = [MAGIC, &[1], &salt, &prefix].concat();
-        let mut index = 0u64;
-        let mut buffer = Zeroizing::new(vec![0; CHUNK]);
-        loop {
-            let length = plain.read(&mut buffer)?;
-            let final_chunk = length == 0;
-            let mut nonce = [0; 24];
-            nonce[..16].copy_from_slice(&prefix);
-            nonce[16..].copy_from_slice(&index.to_le_bytes());
-            let aad = [&header[..], &index.to_le_bytes(), &[u8::from(final_chunk)]].concat();
-            let encrypted = cipher
-                .encrypt(
-                    XNonce::from_slice(&nonce),
-                    Payload {
-                        msg: &buffer[..length],
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| super::Error::Message("数据包加密失败".into()))?;
-            output.write_all(&(encrypted.len() as u32).to_le_bytes())?;
-            output.write_all(&encrypted)?;
-            if final_chunk {
-                break;
-            }
-            index += 1;
-        }
+        let mut encrypted = EncryptWriter {
+            output: &mut output,
+            cipher,
+            prefix,
+            header,
+            index: 0,
+            buffer: Zeroizing::new(Vec::with_capacity(CHUNK)),
+        };
+        pack(job, backup, root, manifest, &mut encrypted)?;
+        encrypted.flush()?;
+        encrypted.block()?;
     } else {
-        io::copy(&mut plain, &mut output)?;
+        pack(job, backup, root, manifest, &mut output)?;
+    }
+    if backup {
+        job.check()?;
+    } else {
+        job.commit()?;
     }
     output.as_file().sync_all()?;
     output.commit()?;
     Ok(())
 }
 
-pub(super) fn read(path: &Path, root: &Path, password: Option<&str>) -> Result<Manifest> {
+fn pack(
+    job: &super::PackageJob,
+    backup: bool,
+    root: &Path,
+    manifest: &Manifest,
+    writer: &mut dyn Write,
+) -> Result<()> {
+    let mut output = zstd::stream::write::Encoder::new(writer, 3)?;
+    let json = serde_json::to_vec(manifest)?;
+    output.write_all(&(json.len() as u32).to_le_bytes())?;
+    output.write_all(&json)?;
+    let files = super::super::managed_files(root)?;
+    let files: Vec<_> = files
+        .into_iter()
+        .filter(|p| {
+            !matches!(
+                p.file_name().and_then(|n| n.to_str()),
+                Some("qcclip.sqlite3-wal" | "qcclip.sqlite3-shm")
+            )
+        })
+        .collect();
+    if files.len() > 1_000_000 {
+        return invalid("数据包文件数量过多");
+    }
+    output.write_all(&(files.len() as u32).to_le_bytes())?;
+    let mut total = 0u64;
+    let count = files.len() as u64;
+    for (index, file) in files.into_iter().enumerate() {
+        job.report(
+            if backup {
+                "package.backing_up"
+            } else {
+                "package.packing"
+            },
+            index as u64,
+            count,
+        )?;
+        let name = file
+            .strip_prefix(root)
+            .map_err(|_| super::Error::Message("数据包文件路径无效".into()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let length = fs::metadata(&file)?.len();
+        total = total
+            .checked_add(length)
+            .ok_or_else(|| super::Error::Message("数据包大小溢出".into()))?;
+        if length > super::super::MAX_ENTRY_BYTES || total > MAX_TOTAL {
+            return invalid("数据包超过支持的大小");
+        }
+        output.write_all(&(name.len() as u32).to_le_bytes())?;
+        output.write_all(&length.to_le_bytes())?;
+        // PKG2 在正文前保存物理文件哈希；小文件一次读取，大文件保持有界内存。
+        if length <= CHUNK as u64 {
+            use sha2::{Digest, Sha256};
+            let mut bytes = vec![0; length as usize];
+            File::open(&file)?.read_exact(&mut bytes)?;
+            output.write_all(&Sha256::digest(&bytes))?;
+            output.write_all(name.as_bytes())?;
+            output.write_all(&bytes)?;
+        } else {
+            output.write_all(&super::super::hash_file(&file)?)?;
+            output.write_all(name.as_bytes())?;
+            if io::copy(&mut File::open(file)?, &mut output)? != length {
+                return invalid("打包时资源大小发生变化");
+            }
+        }
+    }
+    output.finish()?;
+    Ok(())
+}
+
+// 保持 PKG2 的分块边界；空块认证流结束，写入失败时不发布目标文件。
+struct EncryptWriter<'a> {
+    output: &'a mut dyn Write,
+    cipher: XChaCha20Poly1305,
+    prefix: [u8; 16],
+    header: Vec<u8>,
+    index: u64,
+    buffer: Zeroizing<Vec<u8>>,
+}
+impl EncryptWriter<'_> {
+    fn block(&mut self) -> io::Result<()> {
+        let mut nonce = [0; 24];
+        nonce[..16].copy_from_slice(&self.prefix);
+        nonce[16..].copy_from_slice(&self.index.to_le_bytes());
+        let aad = [
+            self.header.as_slice(),
+            &self.index.to_le_bytes(),
+            &[u8::from(self.buffer.is_empty())],
+        ]
+        .concat();
+        let encrypted = self
+            .cipher
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &self.buffer,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| io::Error::other("数据包加密失败"))?;
+        self.output
+            .write_all(&(encrypted.len() as u32).to_le_bytes())?;
+        self.output.write_all(&encrypted)?;
+        self.index += 1;
+        self.buffer.clear();
+        Ok(())
+    }
+}
+impl Write for EncryptWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = bytes.len().min(CHUNK - self.buffer.len());
+        self.buffer.extend_from_slice(&bytes[..n]);
+        if self.buffer.len() == CHUNK {
+            self.block()?;
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.buffer.is_empty() {
+            self.block()?;
+        }
+        self.output.flush()
+    }
+}
+
+// 只在解码器需要更多输入时读取下一块；完整导入必须消费到已认证的结束块。
+struct DecryptReader {
+    file: File,
+    cipher: XChaCha20Poly1305,
+    header: Vec<u8>,
+    prefix: [u8; 16],
+    index: u64,
+    bytes: Zeroizing<Vec<u8>>,
+    pos: usize,
+    done: bool,
+}
+impl Read for DecryptReader {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if self.done || dst.is_empty() {
+            return Ok(0);
+        }
+        if self.pos == self.bytes.len() {
+            let mut size = [0; 4];
+            self.file.read_exact(&mut size)?;
+            let length = u32::from_le_bytes(size) as usize;
+            if !(16..=CHUNK + 16).contains(&length) {
+                return Err(io::Error::other("数据包加密分块无效"));
+            }
+            let mut encrypted = vec![0; length];
+            self.file.read_exact(&mut encrypted)?;
+            let last = length == 16;
+            let mut nonce = [0; 24];
+            nonce[..16].copy_from_slice(&self.prefix);
+            nonce[16..].copy_from_slice(&self.index.to_le_bytes());
+            let aad = [
+                self.header.as_slice(),
+                &self.index.to_le_bytes(),
+                &[u8::from(last)],
+            ]
+            .concat();
+            self.bytes = Zeroizing::new(
+                self.cipher
+                    .decrypt(
+                        XNonce::from_slice(&nonce),
+                        Payload {
+                            msg: &encrypted,
+                            aad: &aad,
+                        },
+                    )
+                    .map_err(|_| io::Error::other("密码错误或数据包已损坏"))?,
+            );
+            self.index += 1;
+            self.pos = 0;
+            if last {
+                if self.file.read(&mut [0])? != 0 {
+                    return Err(io::Error::other("加密数据包包含多余内容"));
+                }
+                self.done = true;
+                return Ok(0);
+            }
+        }
+        let count = (&self.bytes[self.pos..]).read(dst)?;
+        self.pos += count;
+        Ok(count)
+    }
+}
+
+struct Bounded {
+    inner: Box<dyn Read>,
+    remaining: u64,
+}
+impl Read for Bounded {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(n as u64)
+            .ok_or_else(|| io::Error::other("数据包超过支持的大小"))?;
+        Ok(n)
+    }
+}
+fn decoder(path: &Path, password: Option<&str>) -> Result<Option<impl Read>> {
     let mut file = File::open(path)?;
-    let mut magic = vec![0; MAGIC.len() + 1];
+    let mut magic = [0; 12];
     file.read_exact(&mut magic)?;
     if magic == super::super::MAGIC {
-        super::super::extract_archive(path, root)?;
-        crate::services::database::Database::open(root.join("qcclip.sqlite3"))?;
-        return super::snapshot::manifest(
-            root,
-            Scope {
-                history: true,
-                favorites: true,
-                settings: root.join("config.json").is_file(),
-                gallery: root.join("image_library").is_dir(),
-            },
-            false,
-        );
+        return Ok(None);
     }
     if !magic.starts_with(MAGIC) {
         return invalid("无法识别数据包格式");
     }
-    let mode = [magic[MAGIC.len()]];
-    let mut compressed = tempfile::tempfile()?;
-    match mode[0] {
-        0 => {
-            io::copy(&mut file.take(MAX_TOTAL + 1), &mut compressed)?;
-        }
+    let stream: Box<dyn Read> = match magic[MAGIC.len()] {
+        0 => Box::new(file),
         1 => {
             let password = password
                 .filter(|p| !p.is_empty())
@@ -174,55 +310,27 @@ pub(super) fn read(path: &Path, root: &Path, password: Option<&str>) -> Result<M
             let derived = key(password, &salt)?;
             let cipher = XChaCha20Poly1305::new_from_slice(derived.as_ref())
                 .map_err(|_| super::Error::Message("数据包密钥无效".into()))?;
-            let header = [MAGIC, &[1], &salt, &prefix].concat();
-            let mut index = 0u64;
-            let mut total = 0u64;
-            loop {
-                let length = super::super::read_u32(&mut file)? as usize;
-                if !(16..=CHUNK + 16).contains(&length) {
-                    return invalid("数据包加密分块无效");
-                }
-                let final_chunk = length == 16;
-                let mut encrypted = vec![0; length];
-                file.read_exact(&mut encrypted)?;
-                let mut nonce = [0; 24];
-                nonce[..16].copy_from_slice(&prefix);
-                nonce[16..].copy_from_slice(&index.to_le_bytes());
-                let aad = [&header[..], &index.to_le_bytes(), &[u8::from(final_chunk)]].concat();
-                let plain = Zeroizing::new(
-                    cipher
-                        .decrypt(
-                            XNonce::from_slice(&nonce),
-                            Payload {
-                                msg: &encrypted,
-                                aad: &aad,
-                            },
-                        )
-                        .map_err(|_| super::Error::Message("密码错误或数据包已损坏".into()))?,
-                );
-                total += plain.len() as u64;
-                if total > MAX_TOTAL {
-                    return invalid("数据包超过支持的大小");
-                }
-                compressed.write_all(&plain)?;
-                if final_chunk {
-                    break;
-                }
-                index += 1;
-            }
-            let mut extra = [0];
-            if file.read(&mut extra)? != 0 {
-                return invalid("加密数据包包含多余内容");
-            }
+            Box::new(DecryptReader {
+                file,
+                cipher,
+                header: [MAGIC, &[1], &salt, &prefix].concat(),
+                prefix,
+                index: 0,
+                bytes: Zeroizing::new(Vec::new()),
+                pos: 0,
+                done: false,
+            })
         }
         _ => return invalid("不支持的数据包加密方式"),
-    }
-    if compressed.metadata()?.len() > MAX_TOTAL {
-        return invalid("数据包超过支持的大小");
-    }
-    use std::io::{Seek, SeekFrom};
-    compressed.seek(SeekFrom::Start(0))?;
-    let mut input = zstd::stream::read::Decoder::new(compressed)?;
+    };
+    let limited = Bounded {
+        inner: stream,
+        remaining: MAX_TOTAL,
+    };
+    Ok(Some(zstd::stream::read::Decoder::new(limited)?))
+}
+
+fn manifest(mut input: impl Read) -> Result<Manifest> {
     let json_length = super::super::read_u32(&mut input)? as usize;
     if json_length > 1024 * 1024 {
         return invalid("数据包清单过大");
@@ -233,13 +341,45 @@ pub(super) fn read(path: &Path, root: &Path, password: Option<&str>) -> Result<M
     if manifest.version != 2 || !manifest.scope.any() {
         return invalid("不支持的数据包版本或数据范围");
     }
+    Ok(manifest)
+}
+
+pub(super) fn preview(path: &Path, password: Option<&str>) -> Result<Option<Manifest>> {
+    decoder(path, password)?.map(manifest).transpose()
+}
+
+pub(super) fn read(
+    job: &super::PackageJob,
+    path: &Path,
+    root: &Path,
+    password: Option<&str>,
+) -> Result<Manifest> {
+    let Some(mut input) = decoder(path, password)? else {
+        super::super::extract_archive(path, root)?;
+        crate::services::database::Database::open(root.join("qcclip.sqlite3"))?;
+        let mut manifest = super::snapshot::manifest(
+            root,
+            Scope {
+                history: true,
+                favorites: true,
+                settings: root.join("config.json").is_file(),
+                gallery: root.join("image_library").is_dir(),
+            },
+            false,
+        )?;
+        // 已发布的 DATA1 是包含迁移指纹的整库快照。
+        manifest.full_backup = true;
+        return Ok(manifest);
+    };
+    let manifest = manifest(&mut input)?;
     let count = super::super::read_u32(&mut input)?;
     if count > 1_000_000 {
         return invalid("数据包文件数量过多");
     }
     let mut paths = std::collections::HashSet::new();
     let mut total = 0u64;
-    for _ in 0..count {
+    for index in 0..count {
+        job.report("package.unpacking", index as u64, count as u64)?;
         let name_length = super::super::read_u32(&mut input)? as usize;
         let length = super::super::read_u64(&mut input)?;
         total = total

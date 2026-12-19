@@ -478,7 +478,7 @@ impl FavoriteRepository {
             query,
             None,
             sender,
-            |page, ids| self.query_on_connection(&db, page, None, Some(ids)),
+            |page, ids| self.query_on_connection(&db, page, None, Some(ids), true),
         )
     }
 
@@ -568,7 +568,7 @@ impl FavoriteRepository {
         let connection = self.database.connect_read()?;
         // 主记录和整页格式必须来自同一份只读快照。
         let connection = connection.unchecked_transaction()?;
-        self.query_on_connection(&connection, query, favorite_id, favorite_ids)
+        self.query_on_connection(&connection, query, favorite_id, favorite_ids, false)
     }
 
     fn query_on_connection(
@@ -577,6 +577,7 @@ impl FavoriteRepository {
         query: &HistoryQuery,
         favorite_id: Option<i64>,
         favorite_ids: Option<&[i64]>,
+        matched: bool,
     ) -> Result<Vec<HistoryListRecord>, HistoryQueryError> {
         let mut conditions = vec!["i.capture_state = 'ready'".to_owned()];
         let mut parameters = Vec::new();
@@ -625,7 +626,9 @@ impl FavoriteRepository {
         parameters.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
         let preview_text = preview_text_expression("i.preview_text", query.preview_char_limit);
 
-        append_search_filter(connection, &mut conditions, query, None)?;
+        if !matched {
+            append_search_filter(connection, &mut conditions, query, None)?;
+        }
         // 先按列表主键取页，避免缺少统计信息时先遍历所有 ready 内容。
         let sql = format!(
             "SELECT
@@ -712,6 +715,7 @@ impl FavoriteRepository {
             let loaded_preview_options = previews.remove(&item_id).unwrap_or_default();
             let selected_preview = loaded_preview_options.visible.first();
             records.push(HistoryListRecord {
+                search_excerpt: None,
                 history_id: favorite_id,
                 item_id,
                 note_text,
@@ -743,6 +747,7 @@ impl FavoriteRepository {
                 )?,
             });
         }
+        super::query::load_search_excerpts(connection, query, &mut records)?;
         Ok(records)
     }
 }

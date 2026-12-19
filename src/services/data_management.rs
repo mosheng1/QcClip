@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(test)]
 use atomic_write_file::AtomicWriteFile;
 use gpui::{App, Global};
 use rusqlite::Connection;
@@ -16,6 +17,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub(crate) mod package;
+pub(crate) mod upgrade;
+pub(crate) mod upgrade_backup;
 
 use crate::{
     app_paths::write_location,
@@ -588,6 +591,7 @@ impl DataManagementService {
         })
     }
 
+    #[cfg(test)]
     pub fn export_data(&self, destination: &Path) -> Result<(), DataManagementError> {
         let _operation = super::data_runtime::begin_operation()
             .map_err(|_| DataManagementError::DataSwitching)?;

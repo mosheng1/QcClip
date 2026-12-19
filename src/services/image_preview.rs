@@ -291,14 +291,18 @@ impl ImagePreviewService {
         match source {
             ImagePreviewSource::Inline { bytes } => Ok(bytes.to_vec()),
             ImagePreviewSource::External {
+                dib,
                 sha256,
                 byte_length,
                 relative_path,
-            } => Ok(self.blob_store.read_for_preview(&RawBlob::from_record(
-                *sha256,
-                *byte_length,
-                relative_path,
-            ))?),
+            } => Ok(crate::services::storage::dib::restore(
+                self.blob_store.read_for_preview(&RawBlob::from_record(
+                    *sha256,
+                    *byte_length,
+                    relative_path,
+                ))?,
+                dib.clone(),
+            )?),
         }
     }
 }
@@ -911,6 +915,7 @@ mod tests {
                 bytes: bytes.into(),
             },
             ImagePreviewSource::External {
+                dib: None,
                 sha256: *blob.sha256(),
                 byte_length: blob.byte_length(),
                 relative_path: blob.relative_path().to_string_lossy().into_owned(),

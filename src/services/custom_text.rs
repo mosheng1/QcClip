@@ -296,7 +296,7 @@ impl CustomTextService {
                      inline_data = ?4, blob_id = ?5, byte_length = ?6, data_hash = ?7,
                      restore_state = 'restorable', restore_error_code = NULL,
                      restore_error_message = NULL, mime_type = NULL, encoding = 'utf-16le',
-                     preview_text = ?8, preview_char_count = ?9,
+                     preview_shared = 0, preview_text = ?8, preview_char_count = ?9,
                      preview_content_kind = ?10, capture_state = 'generated',
                      error_code = NULL, error_message = NULL,
                      image_width = NULL, image_height = NULL
@@ -815,7 +815,7 @@ fn load_formats(
                 f.native_format_id, f.format_kind, f.storage_kind, f.inline_data,
                 b.sha256, b.byte_length, b.relative_path, f.restore_state,
                 f.capture_state, f.restore_error_code, f.restore_error_message,
-                f.mime_type, f.encoding, f.error_code, f.error_message
+                f.mime_type, f.encoding, f.error_code, f.error_message, f.dib_recipe, f.byte_length, f.data_hash
          FROM clipboard_formats AS f
          LEFT JOIN binary_blobs AS b ON b.id = f.blob_id
          WHERE f.item_id = ?1
@@ -842,6 +842,7 @@ fn load_formats(
             row.get::<_, Option<String>>(16)?,
             row.get::<_, Option<String>>(17)?,
             row.get::<_, Option<String>>(18)?,
+            crate::services::storage::dib::DibRecipe::read(row, 19)?,
         ))
     })?;
     let mut formats = Vec::new();
@@ -866,6 +867,7 @@ fn load_formats(
             encoding,
             error_code,
             error_message,
+            recipe,
         ) = row?;
         let bytes = match storage_kind.as_str() {
             "inline" => inline_data,
@@ -882,13 +884,16 @@ fn load_formats(
                 let relative_path = relative_path.ok_or_else(|| {
                     CustomTextError::InvalidFormat("外部格式缺少文件路径".to_owned())
                 })?;
-                Some(blob_store.read(&RawBlob::from_record(
-                    hash,
-                    u64::try_from(byte_length).map_err(|_| {
-                        CustomTextError::InvalidFormat("格式长度不能为负数".to_owned())
-                    })?,
-                    relative_path,
-                ))?)
+                Some(crate::services::storage::dib::restore(
+                    blob_store.read(&RawBlob::from_record(
+                        hash,
+                        u64::try_from(byte_length).map_err(|_| {
+                            CustomTextError::InvalidFormat("格式长度不能为负数".to_owned())
+                        })?,
+                        relative_path,
+                    ))?,
+                    recipe,
+                )?)
             }
             "none" => None,
             _ => return Err(CustomTextError::InvalidFormat("未知存储类型".to_owned())),

@@ -3,7 +3,6 @@ use std::{
     fs::{self, File},
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +16,10 @@ use super::{
     capture::{
         ClipboardPreview, HashedClipboard, generate_preview, hash_clipboard, select_default_preview,
     },
-    data_management::DataManagementService,
+    data_management::{
+        DataManagementService,
+        package::{self, PackageJob},
+    },
     database::{Database, LIST_ORDER_GAP},
     storage::RawBlobStore,
 };
@@ -57,10 +59,22 @@ pub(crate) enum MigrationError {
     Database(#[from] super::database::DatabaseError),
     #[error("迁移二进制存储失败：{0}")]
     Storage(#[from] super::storage::RawBlobError),
-    #[error("迁移前备份失败：{0}")]
-    Backup(#[from] super::data_management::DataManagementError),
-    #[error("迁移未提交，数据库事务已回滚：{cause}。迁移前备份：{backup}")]
+    #[error("{0}")]
+    Package(#[from] package::Error),
+    #[error("迁移未提交，数据库事务已回滚：{cause}{backup}")]
     RolledBack { cause: String, backup: String },
+}
+
+impl MigrationError {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        match self {
+            Self::Package(package::Error::Cancelled) => true,
+            Self::Sql(e) => {
+                e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +116,7 @@ impl MigrationPreview {
 pub(crate) struct PreparedMigration {
     pub(crate) source: PathBuf,
     pub(crate) preview: MigrationPreview,
+    pub(crate) local_data: bool,
     groups: Vec<LegacyGroup>,
     staged_path: PathBuf,
     options: MigrationOptions,
@@ -164,7 +179,7 @@ pub(crate) struct MigrationReport {
     pub(crate) added_tags: usize,
     pub(crate) imported_icons: usize,
     pub(crate) skipped: usize,
-    pub(crate) backup: PathBuf,
+    pub(crate) backup: Option<PathBuf>,
 }
 
 pub(crate) fn detect_source() -> Option<PathBuf> {
@@ -220,7 +235,9 @@ pub(crate) fn prepare(
     source: &Path,
     destination: &Path,
     options: MigrationOptions,
+    job: &PackageJob,
 ) -> Result<PreparedMigration, MigrationError> {
+    job.check()?;
     if !options.history && !options.favorites {
         return Err(MigrationError::Invalid(
             "请选择需要迁移的数据范围".to_owned(),
@@ -231,11 +248,13 @@ pub(crate) fn prepare(
     let scratch = tempfile::Builder::new()
         .prefix(".legacy-migration-")
         .tempdir_in(destination)?;
+    // 分析返回前在工作线程释放解压目录和旧库快照，预览阶段只需转换后的暂存库。
+    let inputs = tempfile::tempdir_in(scratch.path())?;
     let mut preview = MigrationPreview::default();
     let root = if source.is_file() {
-        let extracted = scratch.path().join("source");
+        let extracted = inputs.path().join("source");
         fs::create_dir(&extracted)?;
-        extract_zip(source, &extracted, options, &mut preview)?;
+        extract_zip(source, &extracted, options, &mut preview, job)?;
         if !extracted.join("quickclipboard.db").is_file() {
             return Err(MigrationError::Invalid(
                 "ZIP 根目录中没有 quickclipboard.db".to_owned(),
@@ -253,15 +272,14 @@ pub(crate) fn prepare(
     }
     let old = Connection::open_with_flags(&old_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     old.busy_timeout(Duration::from_secs(5))?;
-    let mut snapshot = Connection::open(scratch.path().join("snapshot.sqlite3"))?;
+    let mut snapshot = Connection::open(inputs.path().join("snapshot.sqlite3"))?;
     snapshot.execute_batch("PRAGMA cache_size = -4096; PRAGMA temp_store = FILE;")?;
     // SQLite 在线备份同时读取主库和 WAL，不修改旧版的结构、数据或版本号。
-    rusqlite::backup::Backup::new(&old, &mut snapshot)?.run_to_completion(
-        128,
-        Duration::from_millis(10),
-        None,
-    )?;
+    job.report("migration.snapshot", 0, 0)?;
+    package::copy_pages(job, &old, &mut snapshot)?;
     drop(old);
+    job.report("migration.analyzing", 0, 0)?;
+    job.observe_sql(&snapshot)?;
     if snapshot.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))? != "ok" {
         return Err(MigrationError::Invalid(
             "旧版数据库完整性检查未通过".to_owned(),
@@ -280,15 +298,45 @@ pub(crate) fn prepare(
     };
     check_group_conflicts(&groups, destination, &mut preview)?;
     let has_raw = table_exists(&snapshot, "clipboard_data")?;
+    if has_raw && !snapshot.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_index_list('clipboard_data') i
+         JOIN pragma_index_info(i.name) c WHERE i.partial=0 AND c.seqno<=1 AND c.name IN ('target_kind','target_id')
+         GROUP BY i.name HAVING count(DISTINCT c.name)=2)",
+        [], |r| r.get::<_,bool>(0),
+    )? {
+        // 只在临时快照建索引，避免对没有索引的旧库逐条全表扫描。
+        snapshot.execute_batch("CREATE INDEX IF NOT EXISTS migration_target ON clipboard_data(target_id,target_kind,format_order,id)")?;
+    }
     let destination_connection = Connection::open_with_flags(
         destination.join("qcclip.sqlite3"),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     let has_ledger = table_exists(&destination_connection, "legacy_import_records")?;
+    let mut imported = has_ledger
+        .then(|| {
+            destination_connection
+                .prepare("SELECT EXISTS(SELECT 1 FROM legacy_import_records WHERE source_key = ?1)")
+        })
+        .transpose()?;
     let staged_path = scratch.path().join("prepared.sqlite3");
     let staged = StagedMigration::create(&staged_path)?;
     let mut icons = HashMap::new();
-    read_records(&snapshot, options, |legacy| {
+    let root = dunce::canonicalize(root)?;
+    let mut total = 0u64;
+    for (table, selected) in [
+        ("clipboard", options.history),
+        ("favorites", options.favorites),
+    ] {
+        if selected {
+            total += snapshot.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })? as u64;
+        }
+    }
+    let mut done = 0;
+    read_records(&snapshot, options, |mut legacy| {
+        job.report("migration.analyzing", done, total)?;
+        done += 1;
         let label = format!(
             "{} {}",
             if legacy.kind == "clipboard" {
@@ -365,14 +413,19 @@ pub(crate) fn prepare(
             None
         };
         let source_key = record_key(&legacy, &hashed);
-        if has_ledger
-            && destination_connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM legacy_import_records WHERE source_key = ?1)",
-                [&source_key],
-                |row| row.get::<_, bool>(0),
-            )?
+        if let Some(check) = &mut imported
+            && check.query_row([&source_key], |row| row.get::<_, bool>(0))?
         {
             preview.already_imported += 1;
+        }
+        // 格式字节已包含原文，只有文件列表预览仍需要旧版的描述。
+        legacy.html = None;
+        if !captured
+            .formats
+            .iter()
+            .any(|f| f.format_kind == FormatKind::FileList)
+        {
+            legacy.content.clear();
         }
         if staged.save_record(&legacy, &captured, &hashed, &source_key, icon_id)? {
             preview.duplicate_contents += 1;
@@ -384,9 +437,14 @@ pub(crate) fn prepare(
         }
         Ok(())
     })?;
+    job.report("migration.analyzing", done, total)?;
     staged.finish()?;
     preview.groups = groups.len();
     Ok(PreparedMigration {
+        local_data: destination_connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clipboard_history) OR EXISTS(SELECT 1 FROM favorites) OR EXISTS(SELECT 1 FROM tags)",
+            [], |r| r.get(0),
+        )?,
         source: source.to_path_buf(),
         preview,
         groups,
@@ -447,6 +505,7 @@ fn extract_zip(
     root: &Path,
     options: MigrationOptions,
     preview: &mut MigrationPreview,
+    job: &PackageJob,
 ) -> Result<(), MigrationError> {
     let mut archive = zip::ZipArchive::new(File::open(source)?)?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
@@ -458,7 +517,9 @@ fn extract_zip(
     let mut total = 0_u64;
     let mut has_gallery = false;
     let mut has_settings = false;
+    let mut buffer = vec![0u8; 256 * 1024];
     for index in 0..archive.len() {
+        job.report("migration.extracting", index as u64, archive.len() as u64)?;
         let mut entry = archive.by_index(index)?;
         let name = entry.name().replace('\\', "/");
         let path = Path::new(&name);
@@ -501,10 +562,18 @@ fn extract_zip(
             fs::create_dir_all(parent)?;
         }
         let expected = entry.size();
-        let copied = std::io::copy(
-            &mut entry.by_ref().take(expected.saturating_add(1)),
-            &mut File::create(target)?,
-        )?;
+        let mut output = File::create(target)?;
+        let mut input = entry.by_ref().take(expected.saturating_add(1));
+        let mut copied = 0;
+        loop {
+            job.check()?;
+            let n = input.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            std::io::Write::write_all(&mut output, &buffer[..n])?;
+            copied += n as u64;
+        }
         if copied != expected {
             return Err(MigrationError::Invalid(format!(
                 "ZIP 文件长度不一致：{name}"
@@ -684,22 +753,19 @@ fn read_raw_formats(
     connection: &Connection,
     record: &LegacyRecord,
 ) -> Result<Vec<(String, Vec<u8>, bool)>, MigrationError> {
-    let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM (SELECT 1 FROM clipboard_data
+    let (count, largest): (i64, i64) = connection.prepare(
+        "SELECT count(*),coalesce(max(size),0) FROM (SELECT length(raw_data) AS size FROM clipboard_data
         WHERE target_kind = ?1 AND target_id = ?2 LIMIT 257)",
-        params![record.kind, record.id],
-        |row| row.get(0),
-    )?;
+    )?.query_row(params![record.kind, record.id], |row| Ok((row.get(0)?,row.get(1)?)))?;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
     if count > 256 {
         return Err(MigrationError::Invalid(
             "单条记录的原始格式数量超过 256 个".to_owned(),
         ));
     }
-    let too_large: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM clipboard_data WHERE target_kind = ?1 AND target_id = ?2 AND length(raw_data) > ?3)",
-        params![record.kind, record.id, MAX_FORMAT_BYTES as i64], |row| row.get(0),
-    )?;
-    if too_large {
+    if largest > MAX_FORMAT_BYTES as i64 {
         return Err(MigrationError::Invalid(format!(
             "记录 {} 的单个原始格式超过 64 MB",
             record.id
@@ -833,7 +899,6 @@ fn convert_record(
                 .map(|id| format!("clipboard_images/{id}.png")),
         );
     }
-    let root_canonical = dunce::canonicalize(root)?;
     let mut loaded_image = false;
     for image_path in image_paths {
         let requested = if Path::new(&image_path).is_absolute() {
@@ -842,7 +907,7 @@ fn convert_record(
             root.join(&image_path)
         };
         let path = match dunce::canonicalize(requested) {
-            Ok(path) if path.starts_with(&root_canonical) => path,
+            Ok(path) if path.starts_with(root) => path,
             _ => continue,
         };
         if fs::metadata(&path)?.len() > MAX_FORMAT_BYTES {
@@ -1031,7 +1096,8 @@ pub(crate) fn migrate(
     prepared: &PreparedMigration,
     options: MigrationOptions,
     service: &DataManagementService,
-    progress: &AtomicUsize,
+    job: &PackageJob,
+    keep_backup: bool,
 ) -> Result<MigrationReport, MigrationError> {
     if !options.history && !options.favorites {
         return Err(MigrationError::Invalid(
@@ -1045,19 +1111,26 @@ pub(crate) fn migrate(
             "迁移范围已改变，请重新分析旧版数据".to_owned(),
         ));
     }
+    job.check()?;
     super::data_runtime::with_exclusive_operation(|| {
+        job.check()?;
         let root = service.data_root();
         let database = Database::open(root.join("qcclip.sqlite3"))?;
         let mut connection = database.connect_rewrite()?;
         let store = RawBlobStore::new(root)?;
-        let parent = root
-            .parent()
-            .ok_or_else(|| MigrationError::Invalid("无法确定备份目录".to_owned()))?;
-        let folder = root.file_name().unwrap_or_default().to_string_lossy();
-        let backup = parent
-            .join(format!("{folder}-migration-backups"))
-            .join(format!("before-legacy-{}.qcclip-data", Uuid::new_v4()));
-        service.export_data(&backup)?;
+        let backup = if keep_backup {
+            let parent = root
+                .parent()
+                .ok_or_else(|| MigrationError::Invalid("无法确定备份目录".to_owned()))?;
+            let folder = root.file_name().unwrap_or_default().to_string_lossy();
+            let path = parent
+                .join(format!("{folder}-migration-backups"))
+                .join(format!("before-legacy-{}.qcclip-data", Uuid::new_v4()));
+            service.backup_current(job, &path)?;
+            Some(path)
+        } else {
+            None
+        };
         let mut report = MigrationReport {
             backup,
             skipped: prepared.preview.skipped,
@@ -1065,6 +1138,8 @@ pub(crate) fn migrate(
         };
         let mut new_blobs = Vec::new();
         let result = (|| {
+            let total = prepared.selected_count(options) as u64;
+            job.report("migration.merging", 0, total)?;
             let transaction =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             transaction.execute_batch(LEDGER_SCHEMA)?;
@@ -1075,6 +1150,7 @@ pub(crate) fn migrate(
             let mut tags = HashMap::new();
             if options.favorites {
                 for group in prepared.groups.iter().rev() {
+                    job.check()?;
                     let source_key = format!("group:{}", group.name.to_lowercase());
                     if transaction.query_row(
                         "SELECT EXISTS(SELECT 1 FROM legacy_import_records WHERE source_key = ?1)",
@@ -1091,18 +1167,21 @@ pub(crate) fn migrate(
             }
             let staged = StagedMigration::open(&prepared.staged_path)?;
             let mut completed = 0;
-            staged.for_each_record(options, |record| {
+            let mut lookup = transaction
+                .prepare("SELECT item_id FROM legacy_import_records WHERE source_key = ?1")?;
+            staged.for_each_record(options, |id, source_key, has_icon| {
+                job.check()?;
                 completed += 1;
-                let imported: Option<Option<i64>> = transaction.query_row(
-                    "SELECT item_id FROM legacy_import_records WHERE source_key = ?1", [&record.source_key], |row| row.get(0)).optional()?;
+                let imported: Option<Option<i64>> = lookup.query_row([&source_key], |row| row.get(0)).optional()?;
                 if let Some(item_id) = imported {
                     let filled = match item_id {
-                        Some(item_id) => import_history_icon(&transaction, item_id, &record, root, now, &mut new_blobs, &mut report)?,
-                        None => false,
+                        Some(item_id) if has_icon => import_history_icon(&transaction, item_id, &staged.load_record(id)?, root, now, &mut new_blobs, &mut report)?,
+                        _ => false,
                     };
                     if !filled { report.skipped += 1; }
-                    progress.store(completed, Ordering::Relaxed); return Ok(());
+                    job.report("migration.merging", completed as u64, total)?; return Ok(());
                 }
+                let record = staged.load_record(id)?;
                 let item_id = import_content(&transaction, &record, &store, root, now, &mut new_blobs, &mut report)?;
                 if record.legacy.kind == "clipboard" {
                     import_history(&transaction, item_id, &record.legacy, &mut report)?;
@@ -1122,14 +1201,16 @@ pub(crate) fn migrate(
                     import_title(&transaction, item_id, &record.legacy.title, now)?;
                 }
                 transaction.execute("INSERT INTO legacy_import_records (source_key, item_id, imported_at) VALUES (?1, ?2, ?3)", params![record.source_key, item_id, now])?;
-                progress.store(completed, Ordering::Relaxed);
+                job.report("migration.merging", completed as u64, total)?;
                 Ok(())
             })?;
+            drop(lookup);
             if completed != prepared.selected_count(options) {
                 return Err(MigrationError::Invalid(
                     "暂存记录数量与迁移预览不一致".to_owned(),
                 ));
             }
+            job.commit()?;
             transaction.commit()?;
             Ok::<_, MigrationError>(())
         })();
@@ -1139,9 +1220,16 @@ pub(crate) fn migrate(
                     tracing::warn!("清理迁移未提交的资产文件失败：{}：{error}", path.display());
                 }
             }
+            if error.is_cancelled() {
+                return Err(error);
+            }
             return Err(MigrationError::RolledBack {
                 cause: error.to_string(),
-                backup: report.backup.display().to_string(),
+                backup: report
+                    .backup
+                    .as_ref()
+                    .map(|p| format!("。迁移前备份：{}", p.display()))
+                    .unwrap_or_default(),
             });
         }
         Ok(report)
@@ -1323,16 +1411,17 @@ fn import_content(
                     && preview.format_key == format.format_key
             })
             .ok_or_else(|| MigrationError::Invalid("迁移格式缺少预览".to_owned()))?;
+        let (text, shared) = super::capture::stored_preview(preview, primary);
         let is_primary = primary.format_namespace == format.format_namespace
             && primary.format_key == format.format_key;
         tx.execute("INSERT INTO clipboard_formats (uuid, item_id, format_order, format_namespace, format_key, format_name, native_format_id,
             format_kind, is_primary, storage_kind, inline_data, blob_id, byte_length, data_hash, restore_state, encoding, preview_text,
-            preview_char_count, preview_content_kind, image_width, image_height, capture_state, created_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'restorable', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            preview_char_count, preview_content_kind, image_width, image_height, capture_state, created_at, preview_shared)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'restorable', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             params![Uuid::new_v4().to_string(), item_id, index as i64, format.format_namespace, format.format_key, format.format_name,
                 format.native_format_id.map(i64::from), format.format_kind.as_str(), is_primary, storage, inline, blob_id, bytes.len() as i64,
-                digest.as_slice(), format.encoding, preview.text, preview.char_count as i64, preview.content_kind.as_str(),
-                preview.image_dimensions.map(|size| i64::from(size.width)), preview.image_dimensions.map(|size| i64::from(size.height)), format.capture_state.as_str(), record.legacy.created_at])?;
+                digest.as_slice(), format.encoding, text, preview.char_count as i64, preview.content_kind.as_str(),
+                preview.image_dimensions.map(|size| i64::from(size.width)), preview.image_dimensions.map(|size| i64::from(size.height)), format.capture_state.as_str(), record.legacy.created_at, shared])?;
     }
     tx.execute("UPDATE clipboard_items SET capture_state = 'ready', format_count = ?1, total_bytes = ?2 WHERE id = ?3",
         params![record.captured.formats.len() as i64, total, item_id])?;
