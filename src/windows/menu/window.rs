@@ -302,7 +302,7 @@ impl MenuWindowView {
         measured_size: gpui::Size<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> MenuRect {
         let scale_factor = self.display_scale_factor(window);
         let screen = screen_bounds(window, cx, scale_factor, self.target_display);
         let size = (
@@ -373,9 +373,10 @@ impl MenuWindowView {
             self.level,
             content_bounds,
             initial_bounds,
+            screen,
             window,
             cx,
-        );
+        )
     }
 
     fn render_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -541,12 +542,13 @@ impl MenuWindowView {
 impl Render for MenuWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(crate::ui::scale::standalone_rem_size(13.0, cx));
-        let measured_size = self.measure_content_size(window, cx);
-        self.place_window(measured_size, window, cx);
+        let bounds = self.entrance.target_bounds().unwrap_or_else(|| {
+            let measured_size = self.measure_content_size(window, cx);
+            self.place_window(measured_size, window, cx)
+        });
         let scale_factor = self.display_scale_factor(window);
         let max_height = logical_menu_max_height(window, cx, scale_factor, self.target_display);
         let colors = crate::window_material::menu_window_colors(cx);
-        let target_bounds = self.entrance.target_bounds();
         let menu = menu_shell(
             self.render_items(cx),
             colors,
@@ -554,34 +556,19 @@ impl Render for MenuWindowView {
             self.level,
             &self.scroll_handle,
         )
-        .when_some(target_bounds, |menu, bounds| {
-            menu.w(px(bounds.width / scale_factor))
-                .h(px(bounds.height / scale_factor))
-        });
-        let content = if let Some(target_bounds) = target_bounds {
-            let window_bounds = self.entrance.current_bounds().unwrap_or(target_bounds);
-            let left = (target_bounds.x - window_bounds.x) / scale_factor;
-            let top = (target_bounds.y - window_bounds.y) / scale_factor;
-            div()
-                .id(("qcclip-menu-window", self.level as u64))
-                .size_full()
-                .relative()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .w(px(target_bounds.width / scale_factor))
-                        .h(px(target_bounds.height / scale_factor))
-                        .child(menu),
-                )
-        } else {
-            div()
-                .id(("qcclip-menu-window", self.level as u64))
-                .size_full()
-                .child(menu)
-        };
+        .absolute()
+        .left_0()
+        .top_0()
+        .w(px(bounds.width / scale_factor))
+        .h(px(bounds.height / scale_factor));
+        let opacity = self.entrance.content_opacity();
+        let content = menu_surface(colors)
+            .id(("qcclip-menu-window", self.level as u64))
+            .relative()
+            .overflow_hidden()
+            .when(opacity == 0.0, |this| this.invisible())
+            .opacity(opacity)
+            .child(menu);
         crate::window_material::with_background(content, window, cx)
     }
 }
@@ -597,7 +584,8 @@ fn menu_shell(
         .id(("qcclip-menu-shell", level as u64))
         .relative()
         .child(
-            menu_surface(colors)
+            div()
+                .w_full()
                 .id(("qcclip-menu-surface", level as u64))
                 .min_w(gpui::rems(MENU_MIN_WIDTH / 13.0))
                 .max_h(px(max_height))
@@ -612,8 +600,9 @@ fn menu_shell(
         .vertical_scrollbar(scroll_handle)
 }
 
+// 底色随原生窗口一起回弹，菜单项保持最终尺寸，不随窗口反复排版。
 pub(super) fn menu_surface(colors: ThemeColor) -> gpui::Div {
-    div().w_full().bg(colors.popover)
+    div().size_full().bg(colors.popover)
 }
 
 fn screen_bounds(

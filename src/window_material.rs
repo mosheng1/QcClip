@@ -94,20 +94,29 @@ impl Render for BackgroundRoot {
     }
 }
 
-/// 供不走 [`new_root`] 的窗口（如菜单弹窗）复用同一套背景。
+/// 菜单弹窗的背景和外框。描边跟随窗口回弹，不参与菜单项布局和淡入。
 pub(crate) fn with_background(
     view: impl IntoElement,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
     let background = background_element(window, cx);
+    let radius = crate::platform::window_appearance::frame_style(window)
+        .map_or(10.0, |style| style.corner_radius);
     div()
         .relative()
         .size_full()
         .font_family(cx.theme().font_family.clone())
         .child(background)
         .child(view)
-        .child(window_frame())
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius))
+                .border(px(0.5))
+                .border_color(cx.theme().border),
+        )
 }
 
 /// 边框只参与绘制，不占布局空间，也不创建会拦截鼠标的命中区域。

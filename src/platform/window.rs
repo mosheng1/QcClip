@@ -417,7 +417,7 @@ where
     .map_err(|error| error.to_string())
 }
 
-fn open_borderless_popup_with_options<V>(
+pub(crate) fn open_borderless_popup_with_options<V>(
     cx: &mut App,
     initial_bounds: Bounds<Pixels>,
     display_id: Option<DisplayId>,

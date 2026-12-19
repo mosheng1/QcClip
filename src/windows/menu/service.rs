@@ -479,10 +479,13 @@ where
         point(px(x / display_scale_factor), px(y / display_scale_factor)),
         size(px(1.0), px(1.0)),
     );
-    let handle = crate::platform::window::open_borderless_popup(
+    let handle = window::open_borderless_popup_with_options(
         cx,
         initial_bounds,
         display_id,
+        false,
+        false,
+        true, // 菜单不抢焦点，展开时仍需按显示帧率更新。
         move |window, cx, popup| build_root_view(window, cx, popup, display),
     )
     .map_err(|error| tracing::error!("打开菜单窗口失败：{error}"))

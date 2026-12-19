@@ -1,12 +1,10 @@
-use std::cell::Cell;
-
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AvailableSpace, Context, IntoElement, MouseButton, Pixels,
     Render, ScrollHandle, Window, div, px, size,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, ThemeColor};
 
 use crate::platform::window as platform_window;
 
@@ -27,18 +25,11 @@ const DROPDOWN_SHELL_PADDING_Y: f32 = DROPDOWN_ITEM_PADDING_Y;
 const DROPDOWN_GAP: f32 = 2.0;
 const DROPDOWN_MAX_HEIGHT: f32 = 240.0;
 
-#[derive(Clone, Copy)]
-struct DropdownPlacementResult {
-    content_bounds: MenuRect,
-    initial_bounds: MenuRect,
-}
-
 pub(super) struct DropdownMenuView {
     generation: u64,
     menu: DropdownModel,
     anchor: DropdownAnchor,
     entrance: MenuPopupEntrance,
-    rendered_content_width: Cell<Option<f32>>,
     scroll_handle: ScrollHandle,
     initial_scroll_index: Option<usize>,
     on_select: DropdownSelectHandler,
@@ -62,7 +53,6 @@ impl DropdownMenuView {
             menu,
             anchor,
             entrance: MenuPopupEntrance::default(),
-            rendered_content_width: Cell::new(None),
             scroll_handle: ScrollHandle::new(),
             initial_scroll_index,
             on_select,
@@ -105,7 +95,6 @@ impl DropdownMenuView {
         let max_height = logical_dropdown_max_height(window, cx, scale_factor, self.target_display);
         let measured_size = dropdown_shell(
             self.render_measurement_items(),
-            crate::window_material::menu_window_colors(cx),
             max_height,
             &self.scroll_handle,
             1.0,
@@ -131,7 +120,7 @@ impl DropdownMenuView {
         measured_size: gpui::Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> DropdownPlacementResult {
+    ) -> MenuRect {
         let scale_factor = self.display_scale_factor(window);
         let screen = screen_bounds(window, cx, scale_factor, self.target_display);
         let size = (
@@ -147,30 +136,16 @@ impl DropdownMenuView {
         } else {
             MenuEntranceDirection::Up
         };
-        let placement = DropdownPlacementResult {
-            content_bounds,
-            initial_bounds: animated_dropdown_bounds(
-                content_bounds,
-                self.anchor,
-                entrance_direction,
-                0.0,
-            ),
-        };
-
-        // content_bounds 使用物理像素，渲染树使用逻辑像素。使用最终取整后的物理宽度
-        // 反推渲染宽度，避免高 DPI 下窗口宽度和下拉面板宽度出现像素级分叉。
-        self.rendered_content_width
-            .set(Some(content_bounds.width / scale_factor));
         self.entrance.update_window(
             self.popup,
             self.generation,
             0,
             content_bounds,
-            placement.initial_bounds,
+            animated_dropdown_bounds(content_bounds, self.anchor, entrance_direction, 0.0),
+            screen,
             window,
             cx,
-        );
-        placement
+        )
     }
 
     fn render_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -256,8 +231,10 @@ impl DropdownMenuView {
 impl Render for DropdownMenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(crate::ui::scale::standalone_rem_size(13.0, cx));
-        let measured_size = self.measure_content_size(window, cx);
-        let placement = self.place_window(measured_size, window, cx);
+        let content_bounds = self.entrance.target_bounds().unwrap_or_else(|| {
+            let measured_size = self.measure_content_size(window, cx);
+            self.place_window(measured_size, window, cx)
+        });
         if let Some(index) = self.initial_scroll_index.take() {
             let scroll_handle = self.scroll_handle.clone();
             // 首帧预绘制后滚动容器才有有效边界；每次打开只定位一次。
@@ -268,41 +245,31 @@ impl Render for DropdownMenuView {
         }
         let scale_factor = self.display_scale_factor(window);
         let max_height = logical_dropdown_max_height(window, cx, scale_factor, self.target_display);
-        let content_bounds = placement.content_bounds;
-        let width = self
-            .rendered_content_width
-            .get()
-            .unwrap_or_else(|| f32::from(measured_size.width));
+        // 用最终物理尺寸反推布局宽度，避免高 DPI 下窗口和面板相差一个像素。
+        let width = content_bounds.width / scale_factor;
         let height = content_bounds.height / scale_factor;
-        let window_bounds = self.entrance.current_bounds().unwrap_or(content_bounds);
-        let left = (content_bounds.x - window_bounds.x) / scale_factor;
-        let top = (content_bounds.y - window_bounds.y) / scale_factor;
-        let content = div()
+        let opacity = self.entrance.content_opacity();
+        let content = menu_surface(crate::window_material::menu_window_colors(cx))
             .id("qcclip-dropdown-window")
-            .size_full()
             .relative()
             .overflow_hidden()
+            .when(opacity == 0.0, |this| this.invisible())
+            .opacity(opacity)
             .child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(width))
-                    .h(px(height))
-                    .child(
-                        dropdown_shell(
-                            self.render_items(cx),
-                            crate::window_material::menu_window_colors(cx),
-                            max_height,
-                            &self.scroll_handle,
-                            width,
-                        )
-                        .when_some(self.menu.font_family.clone(), |this, family| {
-                            this.font_family(family)
-                        })
-                        .w(px(width))
-                        .h(px(height)),
-                    ),
+                dropdown_shell(
+                    self.render_items(cx),
+                    max_height,
+                    &self.scroll_handle,
+                    width,
+                )
+                .when_some(self.menu.font_family.clone(), |this, family| {
+                    this.font_family(family)
+                })
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(width))
+                .h(px(height)),
             );
         crate::window_material::with_background(content, window, cx)
     }
@@ -323,7 +290,6 @@ fn animated_dropdown_bounds(
 
 fn dropdown_shell(
     items: Vec<AnyElement>,
-    colors: ThemeColor,
     max_height: f32,
     scroll_handle: &ScrollHandle,
     min_width: f32,
@@ -332,7 +298,8 @@ fn dropdown_shell(
         .id("qcclip-dropdown-shell")
         .relative()
         .child(
-            menu_surface(colors)
+            div()
+                .w_full()
                 .id("qcclip-dropdown-surface")
                 .min_w(px(min_width))
                 .max_h(px(max_height))
