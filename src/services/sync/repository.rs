@@ -27,7 +27,7 @@ pub struct Packet {
     pub skipped: Vec<String>,
 }
 
-const MANAGED_FILES_KEY: &str = "sync-managed-files";
+pub(crate) const MANAGED_FILES_KEY: &str = "sync-managed-files";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ManagedFile {

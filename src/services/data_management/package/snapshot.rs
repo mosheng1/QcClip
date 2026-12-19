@@ -3,13 +3,8 @@ use crate::services::{
     database::Database,
     storage::{RawBlob, RawBlobStore},
 };
-use rusqlite::{Connection, OptionalExtension, params, types::Value};
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::Path,
-    time::Duration,
-};
+use rusqlite::Connection;
+use std::{fs, path::Path, time::Duration};
 
 pub(super) fn copy_current(service: &DataManagementService, target: &Path) -> Result<()> {
     copy_database(service, target)?;
@@ -91,11 +86,10 @@ pub(super) fn export(
     }
     let store =
         RawBlobStore::new(&service.data_root).map_err(super::DataManagementError::Storage)?;
-    let mut statement = db.prepare("SELECT id FROM clipboard_items")?;
     let canonical_root = dunce::canonicalize(&service.data_root)?;
-    for item in statement.query_map([], |row| row.get::<_, i64>(0))? {
+    for item in managed_ids(&db)? {
         if let Some(paths) =
-            crate::services::sync::managed_file_list(&db, &store, &service.data_root, item?)?
+            crate::services::sync::managed_file_list(&db, &store, &service.data_root, item)?
         {
             for path in paths {
                 resources.push(
@@ -107,7 +101,6 @@ pub(super) fn export(
             }
         }
     }
-    drop(statement);
     for relative in resources {
         copy_file(&service.data_root, root, &relative)?;
     }
@@ -212,18 +205,16 @@ pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
             .and_then(|bytes| crate::services::storage::dib::restore(bytes, recipe))
             .map_err(super::DataManagementError::Storage)?;
     }
-    for row in rows(&connection, "application_icon_assets")? {
-        let relative = text(&row, "relative_path")?.replace('\\', "/");
+    let mut icons =
+        connection.prepare("SELECT relative_path,sha256 FROM application_icon_assets")?;
+    let mut rows = icons.query([])?;
+    while let Some(row) = rows.next()? {
+        let relative = row.get::<_, String>(0)?.replace('\\', "/");
         if !relative.starts_with("data/app-icons/") || relative.split('/').count() != 3 {
             return invalid("数据包图标路径无效");
         }
         let path = super::super::safe_join(root, &relative)?;
-        if super::super::hash_file(&path)?.as_slice()
-            != match &row["sha256"] {
-                Value::Blob(bytes) => bytes.as_slice(),
-                _ => return invalid("图标哈希无效"),
-            }
-        {
+        if super::super::hash_file(&path)? != row.get::<_, [u8; 32]>(1)? {
             return invalid("数据包图标校验失败");
         }
     }
@@ -232,9 +223,8 @@ pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
             serde_json::from_slice(&fs::read(root.join("config.json"))?)?;
     }
     // 不读取普通文件引用指向的本机文件，只验证包内受管理的同步文件。
-    let mut statement = connection.prepare("SELECT id FROM clipboard_items")?;
-    for id in statement.query_map([], |r| r.get::<_, i64>(0))? {
-        crate::services::sync::managed_file_list(&connection, &store, root, id?)?;
+    for id in managed_ids(&connection)? {
+        crate::services::sync::managed_file_list(&connection, &store, root, id)?;
     }
     Ok(())
 }
@@ -273,7 +263,72 @@ fn copy_directory(source: &Path, target: &Path, relative: &str) -> Result<()> {
     Ok(())
 }
 
-// 在本机快照上合并，完整校验成功后才交给既有目录替换流程。
+// 表名和列名由程序固定，包内只提供数据。所有临时映射随连接释放。
+fn merge_rows(db: &Connection, source: &Path, scope: &Scope, mode: ImportMode) -> Result<()> {
+    db.create_scalar_function(
+        "package_uuid",
+        0,
+        rusqlite::functions::FunctionFlags::SQLITE_DIRECTONLY,
+        |_| Ok(uuid::Uuid::new_v4().to_string()),
+    )?;
+    db.execute(
+        "ATTACH DATABASE ?1 AS incoming",
+        [source
+            .join("qcclip.sqlite3")
+            .to_str()
+            .ok_or_else(|| super::Error::Message("数据包路径无效".into()))?],
+    )?;
+    db.execute_batch("CREATE TEMP TABLE choices(replacing INTEGER,history INTEGER); CREATE TEMP TABLE wanted(id INTEGER PRIMARY KEY);")?;
+    db.execute(
+        "INSERT INTO choices VALUES(?1,?2)",
+        [mode == ImportMode::Replace, scope.history],
+    )?;
+    for (table, enabled) in [
+        ("clipboard_history", scope.history),
+        ("favorites", scope.favorites),
+    ] {
+        if enabled {
+            db.execute(
+                &format!("INSERT OR IGNORE INTO wanted SELECT item_id FROM incoming.{table}"),
+                [],
+            )?;
+            if mode == ImportMode::Replace {
+                db.execute(&format!("DELETE FROM main.{table}"), [])?;
+            }
+        }
+    }
+    db.execute_batch(include_str!("merge.sql"))?;
+    for (table,enabled,query) in [
+        ("clipboard_history",scope.history,"INSERT INTO main.clipboard_history(uuid,item_id,first_seen_at,last_seen_at,capture_count,paste_count,last_pasted_at,is_pinned,sort_order,last_source_app_name,last_source_app_path,last_source_app_icon_id,updated_at)
+SELECT package_uuid(),m.local_id,h.first_seen_at,h.last_seen_at,h.capture_count,h.paste_count,h.last_pasted_at,h.is_pinned,
+    CASE h.is_pinned WHEN 1 THEN ?1 ELSE ?2 END + 1000000*row_number() OVER(PARTITION BY h.is_pinned ORDER BY h.sort_order),
+    h.last_source_app_name,h.last_source_app_path,l.id,h.updated_at
+FROM incoming.clipboard_history h JOIN selected_items m ON m.source_id=h.item_id
+LEFT JOIN incoming.application_icon_assets a ON a.id=h.last_source_app_icon_id LEFT JOIN main.application_icon_assets l ON l.sha256=a.sha256
+WHERE NOT EXISTS(SELECT 1 FROM main.clipboard_history old WHERE old.item_id=m.local_id);"),
+        ("favorites",scope.favorites,"INSERT INTO main.favorites(uuid,item_id,is_pinned,sort_order,paste_count,last_pasted_at,added_at,updated_at)
+SELECT package_uuid(),m.local_id,f.is_pinned,
+    CASE f.is_pinned WHEN 1 THEN ?1 ELSE ?2 END + 1000000*row_number() OVER(PARTITION BY f.is_pinned ORDER BY f.sort_order),
+    f.paste_count,f.last_pasted_at,f.added_at,f.updated_at
+FROM incoming.favorites f JOIN selected_items m ON m.source_id=f.item_id
+WHERE NOT EXISTS(SELECT 1 FROM main.favorites old WHERE old.item_id=m.local_id);"),
+    ] {
+        if enabled {
+            let last=|pinned:bool|db.query_row(&format!("SELECT coalesce(max(sort_order),0) FROM main.{table} WHERE is_pinned=?1"),[pinned],|r|r.get::<_,i64>(0));
+            db.execute(query,[last(true)?,last(false)?])?;
+        }
+    }
+    Ok(())
+}
+
+fn managed_ids(db: &Connection) -> rusqlite::Result<Vec<i64>> {
+    db.prepare(
+        "SELECT item_id FROM clipboard_formats WHERE format_namespace='qcclip' AND format_key=?1",
+    )?
+    .query_map([crate::services::sync::MANAGED_FILES_KEY], |r| r.get(0))?
+    .collect()
+}
+
 pub(super) fn merge(target: &Path, source: &Path, scope: &Scope, mode: ImportMode) -> Result<()> {
     let source_db = Connection::open_with_flags(
         source.join("qcclip.sqlite3"),
@@ -282,228 +337,47 @@ pub(super) fn merge(target: &Path, source: &Path, scope: &Scope, mode: ImportMod
     let mut target_db = Connection::open(target.join("qcclip.sqlite3"))?;
     target_db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
     let tx = target_db.transaction()?;
-    let mut wanted = HashSet::new();
-    for (table, enabled) in [
-        ("clipboard_history", scope.history),
-        ("favorites", scope.favorites),
-    ] {
-        if enabled {
-            let mut statement = source_db.prepare(&format!("SELECT item_id FROM {table}"))?;
-            wanted.extend(
-                statement
-                    .query_map([], |r| r.get::<_, i64>(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?,
-            );
-            if mode == ImportMode::Replace {
-                tx.execute(&format!("DELETE FROM {table}"), [])?;
-            }
-        }
-    }
-    let mut blob_map = HashMap::new();
-    let mut icon_map = HashMap::new();
-    let mut item_map = HashMap::new();
-    let mut tag_map = HashMap::new();
-    for table in ["binary_blobs", "application_icon_assets"] {
-        let map = if table == "binary_blobs" {
-            &mut blob_map
-        } else {
-            &mut icon_map
-        };
-        for mut row in rows(&source_db, table)? {
-            let id = integer(&row, "id")?;
-            let referenced = if table == "binary_blobs" {
-                rows_for_item_ids(&source_db, "clipboard_formats", "blob_id", id, &wanted)?
-            } else if scope.history {
-                source_db.query_row("SELECT EXISTS(SELECT 1 FROM clipboard_history WHERE last_source_app_icon_id=?1)", [id], |r| r.get(0))?
-            } else {
-                false
-            };
-            if !referenced {
-                continue;
-            }
-            let existing: Option<i64> = tx
-                .query_row(
-                    &format!("SELECT id FROM {table} WHERE sha256=?1"),
-                    [&row["sha256"]],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let local = if let Some(local) = existing {
-                local
-            } else {
-                let path = text(&row, "relative_path")?;
-                if target.join(&path).exists()
-                    && super::super::hash_file(&target.join(&path))?
-                        != super::super::hash_file(&source.join(&path))?
-                {
-                    return invalid("导入资源与本机同路径资源冲突");
-                }
-                copy_file(source, target, &path)?;
-                insert(&tx, table, &mut row)?
-            };
-            map.insert(id, local);
-        }
-    }
-    let mut item_ids: Vec<_> = wanted.iter().copied().collect();
-    item_ids.sort_unstable();
-    for id in item_ids {
-        let mut row = query_rows(
-            &source_db,
-            "SELECT * FROM clipboard_items WHERE id=?1",
-            [id],
-        )?
-        .pop()
-        .ok_or_else(|| super::Error::Message("数据包内容引用不存在".into()))?;
-        let existing: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM clipboard_items WHERE hash_version=?1 AND content_hash=?2",
-                params![row["hash_version"], row["content_hash"]],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(local) = existing {
-            item_map.insert(id, local);
-            continue;
-        }
-        let state = row["capture_state"].clone();
-        row.insert("capture_state".into(), Value::Text("pending".into()));
-        row.insert("parent_item_id".into(), Value::Null);
-        row.insert("origin_kind".into(), Value::Text("imported".into()));
-        let local = insert(&tx, "clipboard_items", &mut row)?;
-        for mut format in rows_for_item(&source_db, "clipboard_formats", id)? {
-            format.insert("item_id".into(), Value::Integer(local));
-            remap(&mut format, "blob_id", &blob_map)?;
-            insert(&tx, "clipboard_formats", &mut format)?;
-        }
-        tx.execute(
-            "UPDATE clipboard_items SET capture_state=?1 WHERE id=?2",
-            params![state, local],
-        )?;
-        item_map.insert(id, local);
-    }
-    for mut row in rows(&source_db, "tags")? {
-        let id = integer(&row, "id")?;
-        if !rows_for_item_ids(&source_db, "clipboard_item_tags", "tag_id", id, &wanted)? {
-            continue;
-        }
-        let existing: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM tags WHERE normalized_name=?1",
-                [&row["normalized_name"]],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let local = if let Some(local) = existing {
-            local
-        } else {
-            let order: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(sort_order), 0) + 1000000 FROM tags",
-                [],
-                |r| r.get(0),
-            )?;
-            row.insert("sort_order".into(), Value::Integer(order));
-            insert(&tx, "tags", &mut row)?
-        };
-        tag_map.insert(id, local);
-    }
-    for (id, local) in &item_map {
-        if mode == ImportMode::Replace {
-            tx.execute("DELETE FROM clipboard_item_tags WHERE item_id=?1", [local])?;
-            tx.execute("DELETE FROM clipboard_item_notes WHERE item_id=?1", [local])?;
-        }
-        for mut row in rows_for_item(&source_db, "clipboard_item_tags", *id)? {
-            row.insert("item_id".into(), Value::Integer(*local));
-            remap(&mut row, "tag_id", &tag_map)?;
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM clipboard_item_tags WHERE item_id=?1 AND tag_id=?2)",
-                params![local, row["tag_id"]],
-                |r| r.get(0),
-            )?;
-            if !exists {
-                insert(&tx, "clipboard_item_tags", &mut row)?;
-            }
-        }
-        for mut row in rows_for_item(&source_db, "clipboard_item_notes", *id)? {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM clipboard_item_notes WHERE item_id=?1)",
-                [local],
-                |r| r.get(0),
-            )?;
-            if !exists {
-                row.insert("item_id".into(), Value::Integer(*local));
-                insert(&tx, "clipboard_item_notes", &mut row)?;
-            }
-        }
-    }
-    for (table, enabled) in [
-        ("clipboard_history", scope.history),
-        ("favorites", scope.favorites),
-    ] {
-        if !enabled {
-            continue;
-        }
-        let mut relations = rows(&source_db, table)?;
-        relations.sort_by_key(|row| integer(row, "sort_order").unwrap_or(0));
-        for mut row in relations {
-            remap(&mut row, "item_id", &item_map)?;
-            let exists: bool = tx.query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE item_id=?1)"),
-                [&row["item_id"]],
-                |r| r.get(0),
-            )?;
-            if exists {
-                continue;
-            }
-            let order: i64 = tx.query_row(
-                &format!(
-                    "SELECT COALESCE(MAX(sort_order),0) + 1000000 FROM {table} WHERE is_pinned=?1"
-                ),
-                [&row["is_pinned"]],
-                |r| r.get(0),
-            )?;
-            row.insert("sort_order".into(), Value::Integer(order));
-            if table == "clipboard_history" {
-                remap(&mut row, "last_source_app_icon_id", &icon_map)?;
-            }
-            insert(&tx, table, &mut row)?;
-        }
-    }
-    for mut row in rows(&source_db, "sync_sources")? {
-        let id = integer(&row, "item_id")?;
-        if let Some(local) = item_map.get(&id)
-            && !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_sources WHERE item_id=?1)",
-                [local],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            row.insert("item_id".into(), Value::Integer(*local));
-            insert(&tx, "sync_sources", &mut row)?;
-        }
-    }
-    tx.commit()?;
-    // 受管理的同步文件保留包内随机目录；普通路径引用不读取文件内容。
+    merge_rows(&tx, source, scope, mode)?;
+    let mut files = tx
+        .prepare("SELECT path FROM new_files")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let source_store = RawBlobStore::new(source).map_err(super::DataManagementError::Storage)?;
     let canonical_source = dunce::canonicalize(source)?;
-    for id in &wanted {
+    for id in managed_ids(&source_db)? {
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM selected_items WHERE source_id=?1 AND NOT existing)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            continue;
+        }
         if let Some(paths) =
-            crate::services::sync::managed_file_list(&source_db, &source_store, source, *id)?
+            crate::services::sync::managed_file_list(&source_db, &source_store, source, id)?
         {
             for path in paths {
-                let relative = path
-                    .strip_prefix(&canonical_source)
-                    .map_err(|_| super::Error::Message("受管理文件路径无效".into()))?
-                    .to_string_lossy();
-                let destination = super::super::safe_join(target, &relative)?;
-                if destination.exists()
-                    && super::super::hash_file(&destination)? != super::super::hash_file(&path)?
-                {
-                    return invalid("导入文件与本机同路径文件冲突");
-                }
-                copy_file(source, target, &relative)?;
+                files.push(
+                    path.strip_prefix(&canonical_source)
+                        .map_err(|_| super::Error::Message("受管理文件路径无效".into()))?
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
         }
     }
+    for path in files {
+        let destination = super::super::safe_join(target, &path)?;
+        if destination.try_exists()? {
+            if super::super::hash_file(&destination)?
+                != super::super::hash_file(&source.join(&path))?
+            {
+                return invalid("导入资源与本机同路径资源冲突");
+            }
+            continue;
+        }
+        copy_file(source, target, &path)?;
+    }
+    tx.commit()?;
     if scope.settings {
         if source.join("config.json").is_file() {
             copy_file(source, target, "config.json")?;
@@ -514,103 +388,6 @@ pub(super) fn merge(target: &Path, source: &Path, scope: &Scope, mode: ImportMod
         merge_gallery(source, target, mode)?;
     }
     target_db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-    Ok(())
-}
-
-type Row = std::collections::BTreeMap<String, Value>;
-fn rows(connection: &Connection, table: &str) -> Result<Vec<Row>> {
-    query_rows(connection, &format!("SELECT * FROM {table}"), [])
-}
-fn rows_for_item(connection: &Connection, table: &str, id: i64) -> Result<Vec<Row>> {
-    query_rows(
-        connection,
-        &format!("SELECT * FROM {table} WHERE item_id=?1"),
-        [id],
-    )
-}
-fn rows_for_item_ids(
-    connection: &Connection,
-    table: &str,
-    column: &str,
-    id: i64,
-    wanted: &HashSet<i64>,
-) -> Result<bool> {
-    let mut statement =
-        connection.prepare(&format!("SELECT item_id FROM {table} WHERE {column}=?1"))?;
-    for item in statement.query_map([id], |r| r.get::<_, i64>(0))? {
-        if wanted.contains(&item?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-fn query_rows(
-    connection: &Connection,
-    sql: &str,
-    params: impl rusqlite::Params,
-) -> Result<Vec<Row>> {
-    let mut statement = connection.prepare(sql)?;
-    let names: Vec<_> = statement
-        .column_names()
-        .iter()
-        .map(|n| n.to_string())
-        .collect();
-    Ok(statement
-        .query_map(params, |row| {
-            names
-                .iter()
-                .enumerate()
-                .map(|(i, n)| Ok((n.clone(), row.get(i)?)))
-                .collect::<rusqlite::Result<Row>>()
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
-}
-fn insert(connection: &Connection, table: &str, row: &mut Row) -> Result<i64> {
-    row.remove("id");
-    if row.contains_key("uuid") {
-        row.insert("uuid".into(), Value::Text(uuid::Uuid::new_v4().to_string()));
-    }
-    // 列名只允许来自当前程序结构，不执行包内的动态 SQL。
-    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
-    let allowed: HashSet<String> = statement
-        .query_map([], |r| r.get(1))?
-        .collect::<rusqlite::Result<_>>()?;
-    row.retain(|key, _| allowed.contains(key));
-    if row
-        .keys()
-        .any(|key| !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-    {
-        return invalid("数据包字段名称无效");
-    }
-    let columns = row.keys().cloned().collect::<Vec<_>>().join(",");
-    let placeholders = vec!["?"; row.len()].join(",");
-    connection.execute(
-        &format!("INSERT INTO {table} ({columns}) VALUES ({placeholders})"),
-        rusqlite::params_from_iter(row.values()),
-    )?;
-    Ok(connection.last_insert_rowid())
-}
-fn integer(row: &Row, key: &str) -> Result<i64> {
-    match row.get(key) {
-        Some(Value::Integer(v)) => Ok(*v),
-        _ => invalid("数据包整数字段无效"),
-    }
-}
-fn text(row: &Row, key: &str) -> Result<String> {
-    match row.get(key) {
-        Some(Value::Text(v)) => Ok(v.clone()),
-        _ => invalid("数据包文本字段无效"),
-    }
-}
-fn remap(row: &mut Row, key: &str, map: &HashMap<i64, i64>) -> Result<()> {
-    if row.get(key).is_none_or(|v| *v == Value::Null) {
-        return Ok(());
-    }
-    let id = integer(row, key)?;
-    let local = map
-        .get(&id)
-        .ok_or_else(|| super::Error::Message("数据包关系引用不存在".into()))?;
-    row.insert(key.into(), Value::Integer(*local));
     Ok(())
 }
 
