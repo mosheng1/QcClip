@@ -720,3 +720,55 @@ fn webdav_packages_use_manual_requests_and_do_not_require_pairing_or_sync_indexe
             .all(|(_, path)| !path.contains("indexes") && !path.contains("objects"))
     );
 }
+
+#[test]
+#[ignore = "手动测量数据包导出、预览、合并与重复导入，仅使用临时数据"]
+fn package_round_trip_latency() {
+    use std::time::Instant;
+    let (_from, source) = service();
+    let (_to, target) = service();
+    crate::services::capture::perf_tests::seed(&source.database, 5000);
+    for n in 0..128 {
+        add(
+            &source,
+            &format!("大文本{n}{}", "示例文本".repeat(4096)),
+            false,
+        );
+    }
+    let output = tempfile::tempdir().unwrap();
+    let path = output.path().join("bench.qcclip-data");
+    let scope = Scope {
+        history: true,
+        ..Default::default()
+    };
+    let start = Instant::now();
+    source
+        .export_package(
+            &path,
+            &ExportOptions {
+                scope: scope.clone(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    println!(
+        "导出 {:?}，包大小 {} 字节",
+        start.elapsed(),
+        fs::metadata(&path).unwrap().len()
+    );
+    for label in ["首次", "重复"] {
+        let start = Instant::now();
+        let package = target.inspect_package(&path, None).unwrap();
+        let preview = start.elapsed();
+        let (_, guard) = target
+            .import_package(&package, &scope, ImportMode::Merge)
+            .unwrap();
+        drop(guard);
+        println!(
+            "{label}预览 {preview:?}，含预览总耗时 {:?}",
+            start.elapsed()
+        );
+        assert_eq!(count(&target, "clipboard_history"), 5128);
+    }
+}

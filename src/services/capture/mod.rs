@@ -9,7 +9,7 @@ mod text_merge;
 mod merge_tests;
 
 #[cfg(test)]
-mod perf_tests;
+pub(crate) mod perf_tests;
 
 #[cfg(test)]
 pub(crate) mod mock;

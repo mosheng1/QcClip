@@ -55,7 +55,7 @@ fn rich(value: &str, variant: usize, private_bytes: usize) -> CapturedClipboard 
     captured
 }
 
-fn seed(database: &Database, count: usize) {
+pub(crate) fn seed(database: &Database, count: usize) {
     let mut connection = database.connect_write().expect("无法连接性能测试库");
     let transaction = connection.transaction().expect("无法创建准备事务");
     for index in 0..count {
