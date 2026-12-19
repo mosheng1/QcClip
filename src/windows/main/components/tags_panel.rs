@@ -610,6 +610,27 @@ fn drag_preview_bounds(
     Some((bounds, display_id, cursor_offset_physical))
 }
 
+pub(crate) const PANEL_DURATION: Duration = Duration::from_millis(230);
+
+pub(crate) fn panel_spring(progress: f32) -> f32 {
+    if progress >= 1.0 {
+        return 1.0;
+    }
+    let spring =
+        gpui::SpringConfig::new(50.0, 9.0, 1.0).step(gpui::SpringState::default(), 1.0, progress);
+    // 只保留第一次回弹，避免收尾时再次缩小。
+    if spring.velocity < 0.0 && spring.position <= 1.0 {
+        1.0
+    } else {
+        spring.position
+    }
+}
+
+pub(crate) fn panel_animation_enabled(cx: &App) -> bool {
+    !cx.reduce_motion()
+        && config_runtime::animation_enabled(cx, crate::config::AnimationKind::TagPanel)
+}
+
 pub fn render(
     main: &MainWindow,
     window: &Window,
@@ -634,9 +655,9 @@ fn render_panel(
     cx: &Context<MainWindow>,
     sidebar_layout: bool,
     external: Option<bool>,
-) -> gpui::Stateful<gpui::Div> {
+) -> AnyElement {
     if !main.tags_panel_open {
-        return div().id("tags-panel");
+        return div().id("tags-panel").into_any_element();
     }
     let horizontal = external == Some(true);
     let vertical_external = external == Some(false);
@@ -650,8 +671,9 @@ fn render_panel(
     let material_enabled = appearance.window_material != WindowMaterial::Disabled;
     let translator = i18n::translator(cx);
     let scale = crate::ui::scale::window_scale(window);
-    let panel_width = if external.is_some() {
-        window.viewport_size().width
+    let external_layout = external.map(|_| super::super::tags_window::content_layout(window, cx));
+    let panel_width = if let Some((size, _)) = external_layout {
+        size.width
     } else if sidebar_layout {
         px(sidebar_panel_width(
             main.tags_panel_width,
@@ -996,6 +1018,8 @@ fn render_panel(
         .when_some(status_text, |this, message| {
             this.child(tag_status(message.as_ref(), theme))
         });
+    // 展开时只改变外框，内部保持最终尺寸，避免按钮和标签逐帧换行。
+    let mut body = div().flex().flex_col().min_h_0();
     if horizontal {
         let scroll = if has_search_text {
             &main.tags_search_scroll
@@ -1009,7 +1033,7 @@ fn render_panel(
                 .h(ui_rem(18.0))
                 .bg(theme.border)
         };
-        panel = panel
+        body = body
             .flex_row()
             .items_center()
             .px(ui_rem(if compact { 4.0 } else { 8.0 }))
@@ -1073,7 +1097,7 @@ fn render_panel(
             .child(divider())
             .child(actions);
     } else {
-        panel = panel
+        body = body
             .child(
                 div()
                     .w_full()
@@ -1104,12 +1128,26 @@ fn render_panel(
             );
     }
 
-    if external.is_some() {
-        return panel.size_full().rounded(px(10.0)).shadow_none();
+    if let Some((size, offset)) = external_layout {
+        return panel
+            .size_full()
+            .rounded(px(10.0))
+            .shadow_none()
+            .child(
+                body.absolute()
+                    .left(offset.x)
+                    .top(offset.y)
+                    .w(size.width - px(1.0))
+                    .h(size.height - px(1.0)),
+            )
+            .into_any_element();
     }
 
+    let animate = panel_animation_enabled(cx);
+    let animation = Animation::new(PANEL_DURATION).with_easing(panel_spring);
     if sidebar_layout {
         panel = panel
+            .child(body.w(panel_width - px(1.0)).h_full().flex_none())
             .w(panel_width)
             .h_full()
             .flex_none()
@@ -1138,8 +1176,18 @@ fn render_panel(
                         }),
                     ),
             );
+        if animate {
+            return panel
+                .with_animation("tags-sidebar-open", animation, move |panel, reveal| {
+                    let overshoot =
+                        (panel_width * 0.4).min(px(84.0 * scale)) * (reveal - 1.0).max(0.0);
+                    panel
+                        .w(panel_width * reveal.min(1.0) + overshoot)
+                        .opacity(reveal.min(1.0))
+                })
+                .into_any_element();
+        }
     } else {
-        let scale = crate::ui::scale::window_scale(window);
         let content_left = if matches!(titlebar_position, TitlebarPosition::Left) {
             px(36.0 * scale)
         } else {
@@ -1195,9 +1243,27 @@ fn render_panel(
                 .rounded_tl(px(16.0))
                 .rounded_tr(px(16.0))
         };
+        if animate {
+            // 外框始终止于按钮边缘，避免滑入时盖住按钮的点击区域。
+            let travel = px(if panel_below_tags_button { -16.0 } else { 16.0 } * scale);
+            let body = body.with_animation(
+                "tags-popover-slide",
+                animation.clone(),
+                move |body, reveal| body.relative().top(travel * (1.0 - reveal)),
+            );
+            return panel
+                .child(body)
+                .with_animation("tags-popover-open", animation, |panel, reveal| {
+                    panel
+                        .max_h(relative(0.70 * reveal))
+                        .opacity(reveal.min(1.0))
+                })
+                .into_any_element();
+        }
+        panel = panel.child(body);
     }
 
-    panel
+    panel.into_any_element()
 }
 
 #[cfg(test)]

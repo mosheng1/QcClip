@@ -1,9 +1,12 @@
+use std::time::Instant;
+
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Bounds, Context, Entity, Global,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
     PlatformInput, Point, Render, Styled, Subscription, Window, WindowHandle, div, point, px, size,
 };
 
+use super::window_state::EdgeSide;
 use super::{MainWindow, MainWindowService, components::tags_panel, window_drag, window_state};
 use crate::{config_runtime, platform::window as platform_window};
 use gpui_component::ActiveTheme as _;
@@ -13,13 +16,52 @@ type Rect = Bounds<f32>;
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Placement {
     bounds: Rect,
-    horizontal: bool,
+    side: EdgeSide,
+}
+
+impl Placement {
+    fn horizontal(self) -> bool {
+        matches!(self.side, EdgeSide::Top | EdgeSide::Bottom)
+    }
+
+    fn frame(self, screen: Rect, progress: f32) -> Rect {
+        use EdgeSide::*;
+        let mut bounds = self.bounds;
+        let reveal = 0.16 + 0.84 * tags_panel::panel_spring(progress);
+        // 以最终整数尺寸为基准，左侧和上方展开时固定靠主窗口的一边。
+        let (origin, extent, limit) = if self.horizontal() {
+            (
+                &mut bounds.origin.y,
+                &mut bounds.size.height,
+                (screen.origin.y, screen.bottom()),
+            )
+        } else {
+            (
+                &mut bounds.origin.x,
+                &mut bounds.size.width,
+                (screen.origin.x, screen.right()),
+            )
+        };
+        let target = extent.round().max(1.0);
+        let reverse = matches!(self.side, Left | Top);
+        let room = if reverse {
+            origin.round() - limit.0
+        } else {
+            limit.1 - origin.round() - target
+        };
+        *extent = (target * reveal)
+            .round()
+            .clamp(1.0, target + room.floor().max(0.0));
+        *origin = origin.round() + if reverse { target - *extent } else { 0.0 };
+        bounds
+    }
 }
 
 #[derive(Default)]
 struct TagsWindowService {
     window: Option<WindowHandle<gpui_component::Root>>,
     placement: Option<Placement>,
+    opening: Option<Instant>,
     // 将窗口间隙纳入交互范围，避免跨越间隙时触发自动隐藏。
     bridge: Option<Rect>,
     sync_pending: bool,
@@ -48,6 +90,7 @@ pub(super) fn install(cx: &mut App) {
             cx.update_global::<TagsWindowService, _>(|service, _| {
                 service.window = None;
                 service.placement = None;
+                service.opening = None;
                 service.bridge = None;
                 service.hovered_window = None;
             });
@@ -93,6 +136,7 @@ pub(super) fn hide(cx: &mut App) {
     }
     cx.update_global::<TagsWindowService, _>(|service, _| {
         service.placement = None;
+        service.opening = None;
         service.bridge = None;
         service.hovered_window = None;
     });
@@ -267,14 +311,20 @@ fn sync(cx: &mut App) -> Result<(), String> {
             window
         }
     };
+    let animate = cfg!(windows) && previous.is_none() && tags_panel::panel_animation_enabled(cx);
     cx.update_global::<TagsWindowService, _>(|service, _| {
         service.placement = Some(placement);
+        service.opening = None;
         service.bridge = panel_bridge(main_bounds, placement.bounds);
         service.hovered_window = None;
     });
     handle
         .update(cx, |_, window, cx| {
-            let bounds = placement.bounds;
+            let bounds = if animate {
+                placement.frame(work_area, 0.0)
+            } else {
+                placement.bounds
+            };
             if !platform_window::BorderlessPopup.prepare_to_physical_bounds(
                 window,
                 cx,
@@ -286,11 +336,80 @@ fn sync(cx: &mut App) -> Result<(), String> {
                 return Err("调整外置标签面板位置失败".to_owned());
             }
             platform_window::show_popup(window)?;
+            if animate {
+                let start = Instant::now();
+                cx.update_global::<TagsWindowService, _>(|service, _| {
+                    service.opening = Some(start)
+                });
+                animate_panel(window, placement, work_area, start, bounds);
+            }
             window.refresh();
             Ok(())
         })
         .map_err(|error| error.to_string())??;
     sync_hovered_window(cx)
+}
+
+fn animate_panel(
+    window: &Window,
+    placement: Placement,
+    screen: Rect,
+    start: Instant,
+    previous: Rect,
+) {
+    window.on_next_frame(move |window, cx| {
+        if cx.global::<TagsWindowService>().opening != Some(start) {
+            return;
+        }
+        let progress = start.elapsed().as_secs_f32() / tags_panel::PANEL_DURATION.as_secs_f32();
+        let bounds = placement.frame(screen, progress);
+        let popup = platform_window::BorderlessPopup;
+        if bounds != previous
+            && !popup.set_animation_bounds(
+                window,
+                cx,
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.size.width,
+                bounds.size.height,
+            )
+        {
+            let target = placement.bounds;
+            popup.prepare_to_physical_bounds(
+                window,
+                cx,
+                target.origin.x,
+                target.origin.y,
+                target.size.width,
+                target.size.height,
+            );
+        } else if progress < 1.0 {
+            animate_panel(window, placement, screen, start, bounds);
+            return;
+        }
+        cx.update_global::<TagsWindowService, _>(|service, _| service.opening = None);
+    });
+}
+
+pub(super) fn content_layout(
+    window: &Window,
+    cx: &App,
+) -> (gpui::Size<gpui::Pixels>, Point<gpui::Pixels>) {
+    let viewport = window.viewport_size();
+    let Some(placement) = cx.global::<TagsWindowService>().placement else {
+        return (viewport, point(px(0.0), px(0.0)));
+    };
+    let logical = |value: f32| px(value.round() / window.scale_factor());
+    let target = size(
+        logical(placement.bounds.size.width),
+        logical(placement.bounds.size.height),
+    );
+    let offset = match placement.side {
+        EdgeSide::Left => point(viewport.width - target.width, px(0.0)),
+        EdgeSide::Top => point(px(0.0), viewport.height - target.height),
+        _ => point(px(0.0), px(0.0)),
+    };
+    (target, offset)
 }
 
 fn panel_bridge(main: Rect, panel: Rect) -> Option<Rect> {
@@ -374,7 +493,7 @@ fn place_panel(main: Rect, screen: Rect, scale: f32) -> Placement {
             }
             return Placement {
                 bounds: Rect::new(point(x, y), dimensions),
-                horizontal,
+                side,
             };
         }
     }
@@ -392,7 +511,7 @@ fn place_panel(main: Rect, screen: Rect, scale: f32) -> Placement {
             ),
             dimensions,
         ),
-        horizontal: false,
+        side: Right,
     }
 }
 
@@ -411,7 +530,7 @@ impl Render for TagsWindow {
         let horizontal = cx
             .global::<TagsWindowService>()
             .placement
-            .is_some_and(|placement| placement.horizontal);
+            .is_some_and(|placement| placement.horizontal());
         let content = self.main.update(cx, |main, cx| {
             main.sync_tags_panel_host(true);
             main.ensure_tags_search_input(window, cx);
@@ -504,6 +623,22 @@ mod tests {
     use window_state::EdgeSide::*;
 
     #[test]
+    fn spring_keeps_the_attached_edge_fixed_and_stays_on_screen() {
+        let screen = Rect::new(point(-1200.0, 0.0), size(1200.0, 900.0));
+        let panel = Placement {
+            bounds: Rect::new(point(-1197.0, 50.0), size(125.0, 400.0)),
+            side: Left,
+        };
+        let first = panel.frame(screen, 0.0);
+        let peak = panel.frame(screen, 0.58);
+        assert!(first.size.width < panel.bounds.size.width);
+        assert_eq!(first.right(), panel.bounds.right());
+        assert_eq!(peak.right(), panel.bounds.right());
+        assert_eq!(peak.origin.x, screen.origin.x);
+        assert_eq!(panel.frame(screen, 1.0), panel.bounds);
+    }
+
+    #[test]
     fn placement_checks_space_only_in_the_placement_direction() {
         let screen = Rect::new(point(-1920.0, 0.0), size(1920.0, 1040.0));
         for (main, expected_side) in [
@@ -515,7 +650,7 @@ mod tests {
             (Rect::new(point(-360.0, 0.0), size(360.0, 1040.0)), Left),
         ] {
             let panel = place_panel(main, screen, 1.0);
-            assert_eq!(panel.horizontal, matches!(expected_side, Top | Bottom));
+            assert_eq!(panel.horizontal(), matches!(expected_side, Top | Bottom));
             match expected_side {
                 Right => assert_eq!(panel.bounds.origin.x, main.right() + 6.0),
                 Left => assert_eq!(panel.bounds.right(), main.origin.x - 6.0),
@@ -523,7 +658,7 @@ mod tests {
                 Top => assert_eq!(panel.bounds.bottom(), main.origin.y - 6.0),
             }
             assert!(!main.intersects(&panel.bounds));
-            if panel.horizontal {
+            if panel.horizontal() {
                 assert_eq!(panel.bounds.size.width, main.size.width);
                 assert_eq!(panel.bounds.size.height, 44.0);
                 assert_eq!(panel.bounds.origin.x, main.origin.x);
@@ -554,11 +689,11 @@ mod tests {
 
         let narrow_main = Rect::new(point(-1200.0, 0.0), size(280.0, 180.0));
         let panel = place_panel(narrow_main, screen, 1.0);
-        assert!(!panel.horizontal);
+        assert!(!panel.horizontal());
         assert_eq!(panel.bounds.origin.x, narrow_main.right() + 6.0);
 
         let fallback = place_panel(screen, screen, 1.0);
-        assert!(!fallback.horizontal);
+        assert!(!fallback.horizontal());
         assert_eq!(fallback.bounds.size.height, screen.size.height);
 
         let narrow = Rect::new(point(0.0, 0.0), size(260.0, 1040.0));
@@ -570,20 +705,20 @@ mod tests {
         for y in [-800.0, 800.0] {
             let main = Rect::new(point(-1200.0, y), size(360.0, 1600.0));
             let panel = place_panel(main, screen, 1.0);
-            assert!(!panel.horizontal);
+            assert!(!panel.horizontal());
             assert_eq!(panel.bounds.origin.y, main.origin.y);
             assert_eq!(panel.bounds.size.height, main.size.height);
         }
         let main = Rect::new(point(-2100.0, 740.0), size(2280.0, 300.0));
         let panel = place_panel(main, screen, 1.0);
-        assert!(panel.horizontal);
+        assert!(panel.horizontal());
         assert_eq!(panel.bounds.origin.x, main.origin.x);
         assert_eq!(panel.bounds.size.width, main.size.width);
         assert_eq!(panel.bounds.bottom(), main.origin.y - 6.0);
 
         let main = Rect::new(point(-1920.0, 110.0), size(1920.0, 820.0));
         let compact = place_panel(main, screen, 1.0);
-        assert!(compact.horizontal);
+        assert!(compact.horizontal());
         assert_eq!(compact.bounds.origin.y, main.bottom() + 6.0);
         assert_eq!(compact.bounds.size.height, 44.0);
 

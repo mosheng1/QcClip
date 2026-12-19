@@ -929,6 +929,8 @@
   "settings.personalization.animation.list_item_reorder_description": "列表项排序时的位置平滑过渡。",
   "settings.personalization.animation.smooth_scroll": "列表平滑滚动",
   "settings.personalization.animation.smooth_scroll_description": "列表滚动时的平滑缓动效果。",
+  "settings.personalization.animation.tag_panel": "标签面板展开",
+  "settings.personalization.animation.tag_panel_description": "内置和外置标签面板打开时的弹簧动画。",
   "settings.personalization.animation.tag_item_reorder": "标签项排序",
   "settings.personalization.animation.tag_item_reorder_description": "标签排序时的位置平滑过渡。",
   "settings.personalization.animation.tag_indicator_hover": "标签指示器悬停",

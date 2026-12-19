@@ -929,6 +929,8 @@
   "settings.personalization.animation.list_item_reorder_description": "Smooth position transition when list items are reordered.",
   "settings.personalization.animation.smooth_scroll": "Smooth list scrolling",
   "settings.personalization.animation.smooth_scroll_description": "Smooth easing when scrolling lists.",
+  "settings.personalization.animation.tag_panel": "Tag panel opening",
+  "settings.personalization.animation.tag_panel_description": "Spring animation when the embedded or external tag panel opens.",
   "settings.personalization.animation.tag_item_reorder": "Tag item reordering",
   "settings.personalization.animation.tag_item_reorder_description": "Smooth position transition when tags are reordered.",
   "settings.personalization.animation.tag_indicator_hover": "Tag indicator hover",

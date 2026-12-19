@@ -1758,6 +1758,7 @@ pub struct AnimationConfig {
     pub list_item_load: bool,
     pub list_item_reorder: bool,
     pub smooth_scroll: bool,
+    pub tag_panel: bool,
     pub tag_item_reorder: bool,
     pub tag_indicator_hover: bool,
     pub floating_toolbar: bool,
@@ -1780,6 +1781,7 @@ impl Default for AnimationConfig {
             list_item_load: false,
             list_item_reorder: true,
             smooth_scroll: true,
+            tag_panel: true,
             tag_item_reorder: true,
             tag_indicator_hover: true,
             floating_toolbar: true,
@@ -1803,6 +1805,7 @@ pub enum AnimationKind {
     ListItemLoad,
     ListItemReorder,
     SmoothScroll,
+    TagPanel,
     TagItemReorder,
     TagIndicatorHover,
     FloatingToolbar,
@@ -1814,7 +1817,7 @@ pub enum AnimationKind {
 }
 
 impl AnimationConfig {
-    pub const ALL: [AnimationKind; 17] = [
+    pub const ALL: [AnimationKind; 18] = [
         AnimationKind::WindowVisibility,
         AnimationKind::MenuPopup,
         AnimationKind::QuickPaste,
@@ -1824,6 +1827,7 @@ impl AnimationConfig {
         AnimationKind::ListItemLoad,
         AnimationKind::ListItemReorder,
         AnimationKind::SmoothScroll,
+        AnimationKind::TagPanel,
         AnimationKind::TagItemReorder,
         AnimationKind::TagIndicatorHover,
         AnimationKind::FloatingToolbar,
@@ -1845,6 +1849,7 @@ impl AnimationConfig {
             AnimationKind::ListItemLoad => self.list_item_load,
             AnimationKind::ListItemReorder => self.list_item_reorder,
             AnimationKind::SmoothScroll => self.smooth_scroll,
+            AnimationKind::TagPanel => self.tag_panel,
             AnimationKind::TagItemReorder => self.tag_item_reorder,
             AnimationKind::TagIndicatorHover => self.tag_indicator_hover,
             AnimationKind::FloatingToolbar => self.floating_toolbar,
@@ -1867,6 +1872,7 @@ impl AnimationConfig {
             AnimationKind::ListItemLoad => self.list_item_load = enabled,
             AnimationKind::ListItemReorder => self.list_item_reorder = enabled,
             AnimationKind::SmoothScroll => self.smooth_scroll = enabled,
+            AnimationKind::TagPanel => self.tag_panel = enabled,
             AnimationKind::TagItemReorder => self.tag_item_reorder = enabled,
             AnimationKind::TagIndicatorHover => self.tag_indicator_hover = enabled,
             AnimationKind::FloatingToolbar => self.floating_toolbar = enabled,
@@ -1891,6 +1897,7 @@ impl AnimationKind {
             Self::ListItemLoad => "listItemLoad",
             Self::ListItemReorder => "listItemReorder",
             Self::SmoothScroll => "smoothScroll",
+            Self::TagPanel => "tagPanel",
             Self::TagItemReorder => "tagItemReorder",
             Self::TagIndicatorHover => "tagIndicatorHover",
             Self::FloatingToolbar => "floatingToolbar",
@@ -1913,6 +1920,7 @@ impl AnimationKind {
             Self::ListItemLoad => "settings.personalization.animation.list_item_load",
             Self::ListItemReorder => "settings.personalization.animation.list_item_reorder",
             Self::SmoothScroll => "settings.personalization.animation.smooth_scroll",
+            Self::TagPanel => "settings.personalization.animation.tag_panel",
             Self::TagItemReorder => "settings.personalization.animation.tag_item_reorder",
             Self::TagIndicatorHover => "settings.personalization.animation.tag_indicator_hover",
             Self::FloatingToolbar => "settings.personalization.animation.floating_toolbar",
@@ -1945,6 +1953,7 @@ impl AnimationKind {
                 "settings.personalization.animation.list_item_reorder_description"
             }
             Self::SmoothScroll => "settings.personalization.animation.smooth_scroll_description",
+            Self::TagPanel => "settings.personalization.animation.tag_panel_description",
             Self::TagItemReorder => {
                 "settings.personalization.animation.tag_item_reorder_description"
             }

@@ -341,7 +341,7 @@ where
         display_id,
         false,
         false,
-        false,
+        true, // 外置标签面板不抢焦点，展开时仍需按显示帧率更新。
         build_root_view,
     )
 }
