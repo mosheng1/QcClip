@@ -6,9 +6,14 @@ use crate::services::{
 use rusqlite::Connection;
 use std::{fs, path::Path, time::Duration};
 
-pub(super) fn copy_current(service: &DataManagementService, target: &Path) -> Result<()> {
+pub(super) fn copy_current(
+    job: &super::PackageJob,
+    service: &DataManagementService,
+    target: &Path,
+) -> Result<()> {
     copy_database(service, target)?;
     for path in super::super::managed_files(&service.data_root)? {
+        job.check()?;
         let relative = path
             .strip_prefix(&service.data_root)
             .map_err(|_| super::Error::Message("数据目录无效".into()))?;
@@ -39,6 +44,7 @@ fn copy_database(service: &DataManagementService, target: &Path) -> Result<()> {
 }
 
 pub(super) fn export(
+    job: &super::PackageJob,
     service: &DataManagementService,
     root: &Path,
     options: &ExportOptions,
@@ -109,7 +115,9 @@ pub(super) fn export(
     }
     resources.sort_unstable();
     resources.dedup();
-    for relative in resources {
+    let total = resources.len() as u64;
+    for (n, relative) in resources.into_iter().enumerate() {
+        job.report("package.snapshot", n as u64, total)?;
         copy_file(&service.data_root, root, &relative)?;
     }
     copy_options(service, root, options)?;
@@ -153,10 +161,11 @@ pub(super) fn manifest(root: &Path, scope: Scope, filtered: bool) -> Result<Mani
     })
 }
 
-pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
+pub(super) fn validate(job: &super::PackageJob, root: &Path, manifest: &Manifest) -> Result<()> {
     if !root.join("qcclip.sqlite3").is_file() {
         return invalid("数据包缺少数据库");
     }
+    job.report("package.checking", 0, 0)?;
     let db = Database::open(root.join("qcclip.sqlite3"))?;
     let writable = db.connect()?;
     if !Database::maintenance_supported(&writable)? {
@@ -184,6 +193,7 @@ pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
             r.get::<_, String>(2)?,
         ))
     })? {
+        job.check()?;
         let (hash, length, path) = row?;
         let hash = hash
             .try_into()
@@ -198,6 +208,7 @@ pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
     )?;
     let mut inline_rows = inline_statement.query([])?;
     while let Some(row) = inline_rows.next()? {
+        job.check()?;
         let bytes: Vec<u8> = row.get(0)?;
         let hash: Vec<u8> = row.get(1)?;
         if hash != Sha256::digest(&bytes).as_slice() {
@@ -212,6 +223,7 @@ pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
     let mut shared=connection.prepare("SELECT b.sha256,b.byte_length,b.relative_path,f.dib_recipe,f.byte_length,f.data_hash FROM clipboard_formats f JOIN binary_blobs b ON b.id=f.blob_id WHERE f.dib_recipe IS NOT NULL")?;
     let mut shared_rows = shared.query([])?;
     while let Some(row) = shared_rows.next()? {
+        job.check()?;
         let blob = RawBlob::from_record(
             row.get(0)?,
             row.get::<_, i64>(1)? as u64,
@@ -358,11 +370,13 @@ fn managed_ids(db: &Connection) -> rusqlite::Result<Vec<i64>> {
 }
 
 pub(super) fn merge(
+    job: &super::PackageJob,
     service: &DataManagementService,
     source: &Path,
     scope: &Scope,
     mode: ImportMode,
 ) -> Result<()> {
+    job.report("package.merging", 0, 0)?;
     let target = service.data_root();
     let mut db = service.database.connect_rewrite()?;
     db.execute_batch("PRAGMA trusted_schema=OFF;")?;
@@ -375,8 +389,11 @@ pub(super) fn merge(
         let tx = db.transaction()?;
         if scope.history || scope.favorites {
             merge_rows(&tx, source, scope, mode)?;
-            install_resources(&tx, source, target, &mut added)?;
+            install_resources(job, &tx, source, target, &mut added)?;
+            let (new,reused)=tx.query_row("SELECT count(*) FILTER (WHERE NOT existing),count(*) FILTER(WHERE existing) FROM selected_items",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
+            job.counts(new as u64, reused as u64, added.len() as u64);
         }
+        job.commit()?;
         if switching {
             super::switch::publish(&tx, target)?;
         }
@@ -406,6 +423,7 @@ pub(super) fn merge(
 }
 
 fn install_resources(
+    job: &super::PackageJob,
     tx: &Connection,
     source: &Path,
     target: &Path,
@@ -442,7 +460,9 @@ fn install_resources(
             }
         }
     }
-    for path in files {
+    let total = files.len() as u64;
+    for (index, path) in files.into_iter().enumerate() {
+        job.report("package.writing", index as u64, total)?;
         let destination = super::super::safe_join(target, &path)?;
         if destination.try_exists()? {
             if super::super::hash_file(&destination)?

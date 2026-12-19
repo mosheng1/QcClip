@@ -38,22 +38,32 @@ pub(crate) fn run(root: &Path, mut progress: impl FnMut(&'static str, u64, u64))
     if super::apply_pending_import(root)? && status(root)? == Status::Ready {
         return Ok("已应用暂存的导入数据。".into());
     }
-    optimize(root, progress)
+    optimize(root, |phase, done, total| {
+        progress(phase, done, total);
+        true
+    })
 }
 
 // 导入副本只做存储升级，不能进入启动时的本机暂存导入流程。
 pub(crate) fn optimize(
     root: &Path,
-    mut progress: impl FnMut(&'static str, u64, u64),
+    mut report: impl FnMut(&'static str, u64, u64) -> bool,
 ) -> Result<String> {
+    let mut progress = |phase, done, total| -> Result<()> {
+        if report(phase, done, total) {
+            Ok(())
+        } else {
+            Err("操作已取消".into())
+        }
+    };
     let db = Database::open(root.join("qcclip.sqlite3"))?;
     let store = RawBlobStore::new(root)?;
     let capture = CaptureService::new(db.clone(), store);
     let conn = db.connect_rewrite()?;
     if capture.preview_rebuild_pending()? {
-        progress("正在修复历史文本预览", 0, 0);
+        progress("正在修复历史文本预览", 0, 0)?;
         while let Some((done, total, _)) = capture.rebuild_preview_batch()? {
-            progress("正在修复历史文本预览", done as u64, total as u64);
+            progress("正在修复历史文本预览", done as u64, total as u64)?;
         }
     }
     let (mut cursor, end): (i64, i64) = conn.query_row(
@@ -66,15 +76,15 @@ pub(crate) fn optimize(
         [cursor, end],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    progress("正在优化剪贴板存储", done as u64, total as u64);
+    progress("正在优化剪贴板存储", done as u64, total as u64)?;
     let mut count =
         conn.prepare("SELECT count(*) FROM clipboard_formats WHERE id>?1 AND id<=?2")?;
     while let Some((next, _)) = capture.compact_storage_batch()? {
         done += count.query_row([cursor, next], |r| r.get::<_, i64>(0))?;
         cursor = next;
-        progress("正在优化剪贴板存储", done as u64, total as u64);
+        progress("正在优化剪贴板存储", done as u64, total as u64)?;
     }
-    progress("正在检查数据完整性", 0, 0);
+    progress("正在检查数据完整性", 0, 0)?;
     if cursor < end
         || conn.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))? != "ok"
         || conn.prepare("PRAGMA foreign_key_check")?.exists([])?

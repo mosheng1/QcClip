@@ -40,6 +40,8 @@ fn key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
 }
 
 pub(super) fn write(
+    job: &super::PackageJob,
+    backup: bool,
     root: &Path,
     manifest: &Manifest,
     path: &Path,
@@ -67,18 +69,29 @@ pub(super) fn write(
             index: 0,
             buffer: Zeroizing::new(Vec::with_capacity(CHUNK)),
         };
-        pack(root, manifest, &mut encrypted)?;
+        pack(job, backup, root, manifest, &mut encrypted)?;
         encrypted.flush()?;
         encrypted.block()?;
     } else {
-        pack(root, manifest, &mut output)?;
+        pack(job, backup, root, manifest, &mut output)?;
+    }
+    if backup {
+        job.check()?;
+    } else {
+        job.commit()?;
     }
     output.as_file().sync_all()?;
     output.commit()?;
     Ok(())
 }
 
-fn pack(root: &Path, manifest: &Manifest, writer: &mut dyn Write) -> Result<()> {
+fn pack(
+    job: &super::PackageJob,
+    backup: bool,
+    root: &Path,
+    manifest: &Manifest,
+    writer: &mut dyn Write,
+) -> Result<()> {
     let mut output = zstd::stream::write::Encoder::new(writer, 3)?;
     let json = serde_json::to_vec(manifest)?;
     output.write_all(&(json.len() as u32).to_le_bytes())?;
@@ -98,7 +111,17 @@ fn pack(root: &Path, manifest: &Manifest, writer: &mut dyn Write) -> Result<()> 
     }
     output.write_all(&(files.len() as u32).to_le_bytes())?;
     let mut total = 0u64;
-    for file in files {
+    let count = files.len() as u64;
+    for (index, file) in files.into_iter().enumerate() {
+        job.report(
+            if backup {
+                "package.backing_up"
+            } else {
+                "package.packing"
+            },
+            index as u64,
+            count,
+        )?;
         let name = file
             .strip_prefix(root)
             .map_err(|_| super::Error::Message("数据包文件路径无效".into()))?
@@ -325,7 +348,12 @@ pub(super) fn preview(path: &Path, password: Option<&str>) -> Result<Option<Mani
     decoder(path, password)?.map(manifest).transpose()
 }
 
-pub(super) fn read(path: &Path, root: &Path, password: Option<&str>) -> Result<Manifest> {
+pub(super) fn read(
+    job: &super::PackageJob,
+    path: &Path,
+    root: &Path,
+    password: Option<&str>,
+) -> Result<Manifest> {
     let Some(mut input) = decoder(path, password)? else {
         super::super::extract_archive(path, root)?;
         crate::services::database::Database::open(root.join("qcclip.sqlite3"))?;
@@ -347,7 +375,8 @@ pub(super) fn read(path: &Path, root: &Path, password: Option<&str>) -> Result<M
     }
     let mut paths = std::collections::HashSet::new();
     let mut total = 0u64;
-    for _ in 0..count {
+    for index in 0..count {
+        job.report("package.unpacking", index as u64, count as u64)?;
         let name_length = super::super::read_u32(&mut input)? as usize;
         let length = super::super::read_u64(&mut input)?;
         total = total

@@ -1,3 +1,5 @@
+mod progress;
+pub(crate) use progress::PackageJob;
 mod archive;
 mod cloud;
 mod snapshot;
@@ -18,6 +20,8 @@ pub(crate) use cloud::CloudPackage;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
+    #[error("操作已取消")]
+    Cancelled,
     #[error("{0}")]
     Message(String),
     #[error("数据包文件操作失败：{0}")]
@@ -118,10 +122,12 @@ impl DataManagementService {
 
     pub(crate) fn export_package(
         &self,
+        job: &PackageJob,
         destination: &Path,
         options: &ExportOptions,
         password: Option<&str>,
     ) -> Result<()> {
+        job.report("package.snapshot", 0, 0)?;
         if !options.scope.any() {
             return invalid("请选择要导出的数据");
         }
@@ -136,9 +142,16 @@ impl DataManagementService {
         }
         let directory = tempfile::tempdir_in(&self.data_root)?;
         let manifest = crate::services::data_runtime::with_exclusive_operation(|| {
-            snapshot::export(self, directory.path(), options)
+            snapshot::export(job, self, directory.path(), options)
         })?;
-        archive::write(directory.path(), &manifest, destination, password)
+        archive::write(
+            job,
+            false,
+            directory.path(),
+            &manifest,
+            destination,
+            password,
+        )
     }
 
     pub(crate) fn preview_package(
@@ -150,7 +163,7 @@ impl DataManagementService {
         let (manifest, legacy) = match archive::preview(path, password)? {
             Some(manifest) => (manifest, None),
             None => {
-                let package = self.inspect_package(path, password)?;
+                let package = self.inspect_package(&PackageJob::default(), path, password)?;
                 (package.manifest.clone(), Some(std::sync::Arc::new(package)))
             }
         };
@@ -173,17 +186,22 @@ impl DataManagementService {
 
     pub(crate) fn prepare_package(
         &self,
+        job: &PackageJob,
         preview: &PackagePreview,
         scope: &Scope,
     ) -> Result<std::sync::Arc<PreparedPackage>> {
+        job.report("package.unpacking", 0, 0)?;
         let package = if let Some(legacy) = &preview.legacy {
             legacy.clone()
         } else {
             if stamp(&preview.path)? != preview.stamp {
                 return invalid("数据包已变更，请重新选择");
             }
-            let package =
-                self.inspect_package(&preview.path, preview.password.as_ref().map(|p| p.as_str()))?;
+            let package = self.inspect_package(
+                job,
+                &preview.path,
+                preview.password.as_ref().map(|p| p.as_str()),
+            )?;
             if package.manifest != preview.manifest || stamp(&preview.path)? != preview.stamp {
                 return invalid("数据包已变更，请重新选择");
             }
@@ -193,20 +211,23 @@ impl DataManagementService {
             && super::upgrade::status(package.root()).map_err(|e| Error::Message(e.to_string()))?
                 == super::upgrade::Status::Resume
         {
-            super::upgrade::optimize(package.root(), |_, _, _| {})
-                .map_err(|e| Error::Message(format!("升级旧版数据包失败：{e}")))?;
+            super::upgrade::optimize(package.root(), |_, done, total| {
+                job.report("package.optimizing", done, total).is_ok()
+            })
+            .map_err(|e| Error::Message(format!("升级旧版数据包失败：{e}")))?;
         }
         Ok(package)
     }
 
     pub(crate) fn inspect_package(
         &self,
+        job: &PackageJob,
         path: &Path,
         password: Option<&str>,
     ) -> Result<PreparedPackage> {
         let directory = tempfile::tempdir()?;
-        let manifest = archive::read(path, directory.path(), password)?;
-        snapshot::validate(directory.path(), &manifest)?;
+        let manifest = archive::read(job, path, directory.path(), password)?;
+        snapshot::validate(job, directory.path(), &manifest)?;
         Ok(PreparedPackage {
             directory,
             manifest,
@@ -219,6 +240,7 @@ impl DataManagementService {
 
     pub(crate) fn import_package(
         &self,
+        job: &PackageJob,
         package: &PreparedPackage,
         scope: &Scope,
         mode: ImportMode,
@@ -230,6 +252,7 @@ impl DataManagementService {
         if !scope.any() || !package.manifest.scope.contains(scope) {
             return invalid("请选择数据包中包含的数据范围");
         }
+        job.check()?;
         // 从备份到应用期间保持独占，避免覆盖用户在预览之后的新操作。
         let (result, guard) =
             crate::services::data_runtime::with_exclusive_operation_and_guard(|| {
@@ -243,7 +266,8 @@ impl DataManagementService {
                 recover_switch(&self.data_root)?;
                 let backup = if keep_backup {
                     let current = tempfile::tempdir_in(&self.data_root)?;
-                    snapshot::copy_current(self, current.path())?;
+                    job.report("package.backing_up", 0, 0)?;
+                    snapshot::copy_current(job, self, current.path())?;
                     let backup = self.data_root.join(".package-backups").join(format!(
                         "before-import-{}.qcclip-data",
                         uuid::Uuid::new_v4()
@@ -259,12 +283,12 @@ impl DataManagementService {
                         },
                         false,
                     )?;
-                    archive::write(current.path(), &manifest, &backup, None)?;
+                    archive::write(job, true, current.path(), &manifest, &backup, None)?;
                     Some(backup)
                 } else {
                     None
                 };
-                snapshot::merge(self, package.root(), scope, mode)?;
+                snapshot::merge(job, self, package.root(), scope, mode)?;
                 Ok::<_, Error>(backup)
             });
         Ok((result?, guard))

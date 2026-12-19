@@ -5,7 +5,7 @@ use crate::{
     services::{
         data_management::{
             self, DataManagementService,
-            package::{CloudPackage, ExportOptions, ImportMode, PackagePreview, Scope},
+            package::{CloudPackage, ExportOptions, ImportMode, PackageJob, PackagePreview, Scope},
         },
         sync::SyncService,
     },
@@ -67,6 +67,8 @@ struct PackagePanel {
     replace: bool,
     replace_confirmed: bool,
     keep_backup: Option<bool>,
+    job: Option<PackageJob>,
+    summary: Option<String>,
     busy: bool,
     error: Option<String>,
     backup: Option<PathBuf>,
@@ -191,6 +193,8 @@ fn create_panel(
         replace: false,
         replace_confirmed: false,
         keep_backup: None,
+        job: None,
+        summary: None,
         busy: false,
         error: None,
         backup: None,
@@ -215,6 +219,7 @@ impl PackagePanel {
         if self.mode == mode || self.busy {
             return;
         }
+        self.summary = None;
         self.return_to_cloud = self.mode == PanelMode::Cloud;
         self.mode = mode;
         self.encrypted_source = false;
@@ -977,12 +982,45 @@ impl Render for PackagePanel {
                     .child(error.clone()),
             );
         }
+        let job = self.job.clone();
+        let status = job.as_ref().map(PackageJob::progress).unwrap_or_default();
+        if let Some(summary) = &self.summary {
+            footer = footer.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(summary.clone()),
+            );
+        }
+        if self.busy && status.total > 0 {
+            footer = footer.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().flex_1().child(
+                            gpui_component::progress::Progress::new("package-progress")
+                                .value(100. * status.done as f32 / status.total as f32),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(format!("{} / {}", status.done, status.total)),
+                    ),
+            );
+        }
         let mut actions = sheet_ui::sheet_actions().child(
             Button::new("package-cancel")
                 .secondary()
-                .disabled(self.busy)
+                .disabled(self.busy && (job.is_none() || status.committing || status.cancelled))
                 .label(tr(cx, "package.cancel"))
-                .on_click(|_, window, cx| window.close_sheet(cx)),
+                .on_click(move |_, window, cx| {
+                    if let Some(job) = &job {
+                        job.cancel();
+                    } else {
+                        window.close_sheet(cx);
+                    }
+                }),
         );
         if self.busy {
             actions = actions.child(
@@ -990,7 +1028,16 @@ impl Render for PackagePanel {
                     .primary()
                     .loading(true)
                     .disabled(true)
-                    .label(tr(cx, self.work_label)),
+                    .label(tr(
+                        cx,
+                        if status.cancelled {
+                            "package.cancelling"
+                        } else if status.label.is_empty() {
+                            self.work_label
+                        } else {
+                            status.label
+                        },
+                    )),
             );
         } else if !self.cloud_available
             && (self.mode == PanelMode::Cloud
@@ -1158,6 +1205,37 @@ fn format_time(timestamp: i64) -> String {
 fn service(cx: &App) -> DataManagementService {
     cx.global::<DataManagementService>().clone()
 }
+fn track(panel: &Entity<PackagePanel>, cx: &mut App) -> PackageJob {
+    let job = PackageJob::default();
+    panel.update(cx, |p, cx| {
+        p.job = Some(job.clone());
+        p.summary = None;
+        cx.notify();
+    });
+    let weak = panel.downgrade();
+    let tracked = job.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+            let active = weak
+                .update(cx, |panel, cx| {
+                    if panel.job.as_ref().is_none_or(|j| !j.same(&tracked)) {
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !active {
+                break;
+            }
+        }
+    })
+    .detach();
+    job
+}
 fn begin(panel: &Entity<PackagePanel>, blocking: bool, label: &'static str, cx: &mut App) -> bool {
     if panel.read(cx).busy {
         return false;
@@ -1171,6 +1249,7 @@ fn begin(panel: &Entity<PackagePanel>, blocking: bool, label: &'static str, cx: 
         cx.notify();
     });
     panel.update(cx, |panel, cx| {
+        panel.summary = None;
         panel.work_label = label;
         panel.busy = true;
         panel.error = None;
@@ -1185,22 +1264,45 @@ fn finish(
     success: Option<&str>,
     cx: &mut App,
 ) {
+    let cancelled = panel
+        .read(cx)
+        .job
+        .as_ref()
+        .is_some_and(|job| job.progress().cancelled);
     let host = panel.read(cx).host.clone();
     host.update(cx, |view, cx| {
         view.data_busy = false;
         cx.notify();
     });
     panel.update(cx, |panel, cx| {
+        if let Some(job) = panel.job.take() {
+            let status = job.progress();
+            if status.cancelled {
+                panel.summary = Some(tr(cx, "package.cancelled"));
+            } else if result.is_ok() && status.added + status.reused > 0 {
+                panel.summary = Some(i18n::translator(cx).translate_with_args(
+                    "package.import_counts",
+                    &[
+                        ("added", status.added.to_string()),
+                        ("reused", status.reused.to_string()),
+                        ("files", status.resources.to_string()),
+                    ],
+                ));
+            }
+        }
         panel.busy = false;
         panel.downloading = None;
         if result.is_ok() && success.is_some() {
             panel.clear_secret = true;
         }
-        panel.error = result.err();
+        panel.error = result.err().filter(|_| !cancelled);
         cx.notify();
     });
     if blocking {
         MainWindowService::finish_blocking_operation(cx);
+    }
+    if cancelled {
+        return;
     }
     if let Some(error) = &panel.read(cx).error {
         tracing::warn!("数据包操作失败：{error}");
@@ -1395,14 +1497,17 @@ fn export(panel: Entity<PackagePanel>, cx: &mut App) {
                         .map(|f| f.path().to_path_buf())
                 };
                 if let Some(path) = path {
+                    let job = cx.update(|cx| track(&panel, cx));
                     cx.background_executor()
                         .spawn(async move {
                             service.export_package(
+                                &job,
                                 &path,
                                 &options,
                                 password.as_ref().map(|p| p.as_str()),
                             )?;
                             if let Some(client) = client {
+                                job.report("package.uploading", 0, 0)?;
                                 CloudPackage::upload(&client, &path)?;
                             }
                             Ok::<_, data_management::package::Error>(())
@@ -1455,12 +1560,14 @@ fn apply(panel: Entity<PackagePanel>, cx: &mut App) {
     if !begin(&panel, false, "package.checking", cx) {
         return;
     }
+    let job = track(&panel, cx);
     cx.spawn(async move |cx| {
+        let inspecting = job.clone();
         let inspector = service.clone();
         let selected = scope.clone();
         let result = cx
             .background_executor()
-            .spawn(async move { inspector.prepare_package(&prepared, &selected) })
+            .spawn(async move { inspector.prepare_package(&inspecting, &prepared, &selected) })
             .await;
         let package = match result {
             Ok(package) => package,
@@ -1486,7 +1593,7 @@ fn apply(panel: Entity<PackagePanel>, cx: &mut App) {
         }
         let result = cx
             .background_executor()
-            .spawn(async move { service.import_package(&package, &scope, mode, keep_backup) })
+            .spawn(async move { service.import_package(&job, &package, &scope, mode, keep_backup) })
             .await;
         cx.update(|cx| {
             let result = match result {
