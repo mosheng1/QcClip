@@ -63,7 +63,7 @@ pub(crate) struct ExportOptions {
     pub favorite_tags: Vec<i64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     pub version: u32,
@@ -78,6 +78,20 @@ pub(crate) struct Manifest {
 pub(crate) enum ImportMode {
     Merge,
     Replace,
+}
+
+pub(crate) struct PackagePreview {
+    pub manifest: Manifest,
+    pub local_data: bool,
+    path: PathBuf,
+    password: Option<zeroize::Zeroizing<String>>,
+    stamp: (u64, std::time::SystemTime),
+    legacy: Option<std::sync::Arc<PreparedPackage>>,
+}
+
+fn stamp(path: &Path) -> Result<(u64, std::time::SystemTime)> {
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.len(), metadata.modified()?))
 }
 
 pub(crate) struct PreparedPackage {
@@ -125,6 +139,54 @@ impl DataManagementService {
         archive::write(directory.path(), &manifest, destination, password)
     }
 
+    pub(crate) fn preview_package(
+        &self,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<PackagePreview> {
+        let stamp = stamp(path)?;
+        let (manifest, legacy) = match archive::preview(path, password)? {
+            Some(manifest) => (manifest, None),
+            None => {
+                let package = self.inspect_package(path, password)?;
+                (package.manifest.clone(), Some(std::sync::Arc::new(package)))
+            }
+        };
+        let local_data = self.database.connect_read()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clipboard_history) OR EXISTS(SELECT 1 FROM favorites)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? || self.data_root.join("config.json").try_exists()?
+            || self.data_root.join("image_library").try_exists()?
+            || self.data_root.join("sound").try_exists()?;
+        Ok(PackagePreview {
+            manifest,
+            local_data,
+            legacy,
+            path: path.to_owned(),
+            password: password.map(|p| zeroize::Zeroizing::new(p.to_owned())),
+            stamp,
+        })
+    }
+
+    pub(crate) fn prepare_package(
+        &self,
+        preview: &PackagePreview,
+    ) -> Result<std::sync::Arc<PreparedPackage>> {
+        if let Some(legacy) = &preview.legacy {
+            return Ok(legacy.clone());
+        }
+        if stamp(&preview.path)? != preview.stamp {
+            return invalid("数据包已变更，请重新选择");
+        }
+        let package =
+            self.inspect_package(&preview.path, preview.password.as_ref().map(|p| p.as_str()))?;
+        if package.manifest != preview.manifest || stamp(&preview.path)? != preview.stamp {
+            return invalid("数据包已变更，请重新选择");
+        }
+        Ok(std::sync::Arc::new(package))
+    }
+
     pub(crate) fn inspect_package(
         &self,
         path: &Path,
@@ -148,7 +210,11 @@ impl DataManagementService {
         package: &PreparedPackage,
         scope: &Scope,
         mode: ImportMode,
-    ) -> Result<(PathBuf, crate::services::data_runtime::DataSwitchGuard)> {
+        keep_backup: bool,
+    ) -> Result<(
+        Option<PathBuf>,
+        crate::services::data_runtime::DataSwitchGuard,
+    )> {
         if !scope.any() || !package.manifest.scope.contains(scope) {
             return invalid("请选择数据包中包含的数据范围");
         }
@@ -164,24 +230,29 @@ impl DataManagementService {
                 }
                 let current = tempfile::tempdir()?;
                 snapshot::copy_current(self, current.path())?;
-                let backup = self.data_root.join(".package-backups").join(format!(
-                    "before-import-{}.qcclip-data",
-                    uuid::Uuid::new_v4()
-                ));
-                fs::create_dir_all(backup.parent().unwrap())?;
-                let manifest = snapshot::manifest(
-                    current.path(),
-                    Scope {
-                        history: true,
-                        favorites: true,
-                        settings: true,
-                        gallery: true,
-                    },
-                    false,
-                )?;
-                archive::write(current.path(), &manifest, &backup, None)?;
+                let backup = if keep_backup {
+                    let backup = self.data_root.join(".package-backups").join(format!(
+                        "before-import-{}.qcclip-data",
+                        uuid::Uuid::new_v4()
+                    ));
+                    fs::create_dir_all(backup.parent().unwrap())?;
+                    let manifest = snapshot::manifest(
+                        current.path(),
+                        Scope {
+                            history: true,
+                            favorites: true,
+                            settings: true,
+                            gallery: true,
+                        },
+                        false,
+                    )?;
+                    archive::write(current.path(), &manifest, &backup, None)?;
+                    Some(backup)
+                } else {
+                    None
+                };
                 snapshot::merge(current.path(), package.root(), scope, mode)?;
-                let merged = snapshot::manifest(current.path(), manifest.scope, false)?;
+                let merged = snapshot::manifest(current.path(), scope.clone(), false)?;
                 snapshot::validate(current.path(), &merged)?;
                 self.stage_package_directory(current.path())?;
                 let applied = super::apply_pending_import_while_paused(&self.data_root)?;

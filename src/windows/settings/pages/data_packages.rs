@@ -5,7 +5,7 @@ use crate::{
     services::{
         data_management::{
             self, DataManagementService,
-            package::{CloudPackage, ExportOptions, ImportMode, PreparedPackage, Scope},
+            package::{CloudPackage, ExportOptions, ImportMode, PackagePreview, Scope},
         },
         sync::SyncService,
     },
@@ -62,10 +62,11 @@ struct PackagePanel {
     delete_pending: Option<String>,
     source: Option<PathBuf>,
     download: Option<tempfile::TempDir>,
-    prepared: Option<Arc<PreparedPackage>>,
+    prepared: Option<Arc<PackagePreview>>,
     scope: Scope,
     replace: bool,
     replace_confirmed: bool,
+    keep_backup: Option<bool>,
     busy: bool,
     error: Option<String>,
     backup: Option<PathBuf>,
@@ -189,6 +190,7 @@ fn create_panel(
         scope: Scope::default(),
         replace: false,
         replace_confirmed: false,
+        keep_backup: None,
         busy: false,
         error: None,
         backup: None,
@@ -197,6 +199,12 @@ fn create_panel(
 }
 
 impl PackagePanel {
+    fn backup_requested(&self) -> bool {
+        self.prepared.as_ref().is_some_and(|p| p.local_data)
+            && self
+                .keep_backup
+                .unwrap_or(self.replace || self.scope.settings)
+    }
     fn clear_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.password
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -217,6 +225,7 @@ impl PackagePanel {
         self.download = None;
         self.replace = false;
         self.replace_confirmed = false;
+        self.keep_backup = None;
         self.clear_password(window, cx);
         cx.notify();
     }
@@ -277,6 +286,7 @@ impl PackagePanel {
                                         all.clone()
                                     };
                                     p.replace_confirmed = false;
+                                    p.keep_backup = None;
                                     cx.notify();
                                 })
                             }),
@@ -327,6 +337,7 @@ impl PackagePanel {
                                 _ => scope.settings = *checked,
                             }
                             panel.replace_confirmed = false;
+                            panel.keep_backup = None;
                             cx.notify();
                         });
                     }),
@@ -710,12 +721,28 @@ impl PackagePanel {
                                         if p.replace != replace {
                                             p.replace = replace;
                                             p.replace_confirmed = false;
+                                            p.keep_backup = None;
                                             cx.notify();
                                         }
                                     })
                                 }),
                         )
                         .child(self.help(detail, cx)),
+                );
+            }
+            if prepared.local_data {
+                let backup = cx.entity();
+                content = content.child(
+                    Checkbox::new("package-keep-backup")
+                        .label(t.translate("package.backup_option"))
+                        .checked(self.backup_requested())
+                        .disabled(self.busy)
+                        .on_click(move |checked, _, cx| {
+                            backup.update(cx, |p, cx| {
+                                p.keep_backup = Some(*checked);
+                                cx.notify();
+                            });
+                        }),
                 );
             }
             if self.replace {
@@ -1016,10 +1043,10 @@ impl Render for PackagePanel {
                     "package.save"
                 }
             } else if self.prepared.is_some() {
-                if self.replace {
-                    "package.apply_replace"
+                if self.backup_requested() {
+                    "package.apply_backup"
                 } else {
-                    "package.apply_merge"
+                    "package.apply_direct"
                 }
             } else {
                 "package.unlock"
@@ -1064,7 +1091,14 @@ impl Render for PackagePanel {
                         .child(summary),
                 );
             } else if self.prepared.is_some() {
-                footer = footer.child(self.help("package.backup_help", cx));
+                footer = footer.child(self.help(
+                    if self.backup_requested() {
+                        "package.backup_help"
+                    } else {
+                        "package.direct_help"
+                    },
+                    cx,
+                ));
             }
             actions = actions.child(
                 Button::new("package-primary")
@@ -1209,6 +1243,7 @@ fn choose_local(panel: Entity<PackagePanel>, cx: &mut App) {
                     panel.encrypted_source = false;
                     panel.replace = false;
                     panel.replace_confirmed = false;
+                    panel.keep_backup = None;
                     panel.clear_secret = true;
                     panel.source = Some(file.path().to_path_buf());
                     panel.prepared = None;
@@ -1249,7 +1284,7 @@ fn inspect(panel: Entity<PackagePanel>, cx: &mut App) {
                     return Ok(None);
                 }
                 service
-                    .inspect_package(&path, (!password.is_empty()).then_some(password.as_str()))
+                    .preview_package(&path, (!password.is_empty()).then_some(password.as_str()))
                     .map(|p| Some(Arc::new(p)))
             })
             .await;
@@ -1264,6 +1299,7 @@ fn inspect(panel: Entity<PackagePanel>, cx: &mut App) {
                             panel.clear_secret = true;
                             panel.replace = false;
                             panel.replace_confirmed = false;
+                            panel.keep_backup = None;
                         } else {
                             panel.encrypted_source = true;
                             panel.focus_password = true;
@@ -1408,6 +1444,7 @@ fn apply(panel: Entity<PackagePanel>, cx: &mut App) {
         return;
     }
     let scope = state.scope.clone();
+    let keep_backup = state.backup_requested();
     let mode = if state.replace {
         ImportMode::Replace
     } else {
@@ -1415,15 +1452,40 @@ fn apply(panel: Entity<PackagePanel>, cx: &mut App) {
     };
     let service = service(cx);
     let root = service.data_root().to_path_buf();
-    if !begin(&panel, true, "package.importing", cx) {
+    if !begin(&panel, false, "package.checking", cx) {
         return;
     }
-    crate::services::quick_favorite::QuickFavoriteService::suspend(cx);
-    MainWindowService::stop_clipboard_listener(cx);
     cx.spawn(async move |cx| {
+        let inspector = service.clone();
         let result = cx
             .background_executor()
-            .spawn(async move { service.import_package(&prepared, &scope, mode) })
+            .spawn(async move { inspector.prepare_package(&prepared) })
+            .await;
+        let package = match result {
+            Ok(package) => package,
+            Err(e) => {
+                cx.update(|cx| finish(&panel, false, Err(e.to_string()), None, cx));
+                return;
+            }
+        };
+        if !cx.update(|cx| {
+            if !MainWindowService::begin_blocking_operation("package.title", cx) {
+                finish(&panel, false, Ok(()), None, cx);
+                return false;
+            }
+            panel.update(cx, |p, cx| {
+                p.work_label = "package.importing";
+                cx.notify();
+            });
+            crate::services::quick_favorite::QuickFavoriteService::suspend(cx);
+            MainWindowService::stop_clipboard_listener(cx);
+            true
+        }) {
+            return;
+        }
+        let result = cx
+            .background_executor()
+            .spawn(async move { service.import_package(&package, &scope, mode, keep_backup) })
             .await;
         cx.update(|cx| {
             let result = match result {
@@ -1432,7 +1494,7 @@ fn apply(panel: Entity<PackagePanel>, cx: &mut App) {
                     drop(guard);
                     data_management::refresh_after_import(reload, cx);
                     panel.update(cx, |panel, cx| {
-                        panel.backup = Some(backup);
+                        panel.backup = backup;
                         panel.prepared = None;
                         panel.source = None;
                         panel.download = None;
@@ -1455,7 +1517,17 @@ fn apply(panel: Entity<PackagePanel>, cx: &mut App) {
                 }
             };
             crate::services::quick_favorite::QuickFavoriteService::resume(cx);
-            finish(&panel, true, result, Some("package.import_success"), cx);
+            finish(
+                &panel,
+                true,
+                result,
+                Some(if keep_backup {
+                    "package.import_success"
+                } else {
+                    "package.direct_success"
+                }),
+                cx,
+            );
         });
     })
     .detach();

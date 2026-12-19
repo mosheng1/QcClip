@@ -78,7 +78,7 @@ fn favorite_replace_keeps_local_history_and_creates_recoverable_backup() {
     assert_eq!(package.manifest.favorite_count, 1);
     assert_eq!(package.manifest.history_count, 0);
     let (backup, guard) = target
-        .import_package(&package, &favorites(), ImportMode::Replace)
+        .import_package(&package, &favorites(), ImportMode::Replace, true)
         .unwrap();
     drop(guard);
     assert_eq!(count(&target, "clipboard_history"), 1);
@@ -89,9 +89,9 @@ fn favorite_replace_keeps_local_history_and_creates_recoverable_backup() {
         fs::read(target.data_root.join("config.json")).unwrap(),
         b"{}"
     );
-    let before = target.inspect_package(&backup, None).unwrap();
+    let before = target.inspect_package(&backup.unwrap(), None).unwrap();
     let (_, guard) = target
-        .import_package(&before, &favorites(), ImportMode::Replace)
+        .import_package(&before, &favorites(), ImportMode::Replace, true)
         .unwrap();
     drop(guard);
     let db = target.database.connect_read().unwrap();
@@ -132,8 +132,8 @@ fn merge_deduplicates_and_subset_does_not_import_other_collections() {
     target.database.connect().unwrap().execute("INSERT INTO clipboard_item_notes(uuid,item_id,note_text,created_at,updated_at) VALUES('local-note',?1,'本机备注',0,0)", [local_item]).unwrap();
     add(&target, "本机历史", false);
     let package = target.inspect_package(&path, None).unwrap();
-    let (_, guard) = target
-        .import_package(&package, &favorites(), ImportMode::Merge)
+    let (backup, guard) = target
+        .import_package(&package, &favorites(), ImportMode::Merge, false)
         .unwrap();
     drop(guard);
     assert_eq!(count(&target, "clipboard_items"), 2);
@@ -149,6 +149,8 @@ fn merge_deduplicates_and_subset_does_not_import_other_collections() {
             |r| r.get(0),
         )
         .unwrap();
+    assert!(backup.is_none());
+    assert!(!target.data_root.join(".package-backups").exists());
     assert_eq!(note, "本机备注");
 }
 
@@ -184,7 +186,7 @@ fn failed_merge_keeps_original_data_and_does_not_schedule_a_future_import() {
     let package = target.inspect_package(&path, None).unwrap();
     assert!(
         target
-            .import_package(&package, &favorites(), ImportMode::Replace)
+            .import_package(&package, &favorites(), ImportMode::Replace, true)
             .is_err()
     );
     assert_eq!(count(&target, "clipboard_history"), 1);
@@ -284,7 +286,7 @@ fn failed_application_rolls_back_and_can_be_retried_without_restart() {
         .unwrap();
     let package = target.inspect_package(&path, None).unwrap();
     let error = target
-        .import_package(&package, &favorites(), ImportMode::Replace)
+        .import_package(&package, &favorites(), ImportMode::Replace, true)
         .err()
         .expect("文件被持续占用时应报告导入失败");
     assert!(error.to_string().contains("占用"), "{error}");
@@ -316,7 +318,7 @@ fn failed_application_rolls_back_and_can_be_retried_without_restart() {
     target.stage_package_directory(package.root()).unwrap();
     add(&target, "失败之后新增的本机历史", false);
     let (_, guard) = target
-        .import_package(&package, &favorites(), ImportMode::Replace)
+        .import_package(&package, &favorites(), ImportMode::Replace, true)
         .unwrap();
     drop(guard);
     assert_eq!(count(&target, "clipboard_history"), 2);
@@ -382,7 +384,10 @@ fn independent_password_rejects_wrong_password_tampering_and_truncation() {
         .export_package(&path, &options, Some("独立的密码"))
         .unwrap();
     assert!(DataManagementService::package_is_encrypted(&path).unwrap());
-    assert!(source.inspect_package(&path, Some("错误密码")).is_err());
+    assert!(source.preview_package(&path, Some("错误密码")).is_err());
+    let preview = source.preview_package(&path, Some("独立的密码")).unwrap();
+    assert_eq!(preview.manifest.favorite_count, 1);
+    assert!(source.prepare_package(&preview).is_ok());
     let package = source.inspect_package(&path, Some("独立的密码")).unwrap();
     assert_eq!(package.manifest.favorite_count, 1);
     let original = fs::read(&path).unwrap();
@@ -396,6 +401,9 @@ fn independent_password_rejects_wrong_password_tampering_and_truncation() {
     fs::write(&path, damaged).unwrap();
     assert!(source.inspect_package(&path, Some("独立的密码")).is_err());
     fs::write(&path, &original[..original.len() - 20]).unwrap();
+    assert!(source.prepare_package(&preview).is_err());
+    let truncated = source.preview_package(&path, Some("独立的密码")).unwrap();
+    assert!(source.prepare_package(&truncated).is_err());
     assert!(source.inspect_package(&path, Some("独立的密码")).is_err());
     assert_eq!(count(&source, "favorites"), 1);
     assert!(
@@ -528,7 +536,7 @@ fn gallery_merge_preserves_conflicting_images_and_replace_keeps_history() {
     .unwrap();
     let package = target.inspect_package(&path, None).unwrap();
     let (_, guard) = target
-        .import_package(&package, &scope, ImportMode::Merge)
+        .import_package(&package, &scope, ImportMode::Merge, false)
         .unwrap();
     drop(guard);
     assert_eq!(local_gallery.load_groups().unwrap().len(), 3);
@@ -539,7 +547,7 @@ fn gallery_merge_preserves_conflicting_images_and_replace_keeps_history() {
     assert_eq!(files.len(), 2);
     assert!(files.contains(&b"local-image".to_vec()) && files.contains(&b"source-image".to_vec()));
     let (_, guard) = target
-        .import_package(&package, &scope, ImportMode::Merge)
+        .import_package(&package, &scope, ImportMode::Merge, false)
         .unwrap();
     drop(guard);
     assert_eq!(
@@ -549,7 +557,7 @@ fn gallery_merge_preserves_conflicting_images_and_replace_keeps_history() {
         2
     );
     let (_, guard) = target
-        .import_package(&package, &scope, ImportMode::Replace)
+        .import_package(&package, &scope, ImportMode::Replace, true)
         .unwrap();
     drop(guard);
     assert_eq!(local_gallery.load_groups().unwrap().len(), 2);
@@ -759,10 +767,11 @@ fn package_round_trip_latency() {
     );
     for label in ["首次", "重复"] {
         let start = Instant::now();
-        let package = target.inspect_package(&path, None).unwrap();
+        let info = target.preview_package(&path, None).unwrap();
         let preview = start.elapsed();
+        let package = target.prepare_package(&info).unwrap();
         let (_, guard) = target
-            .import_package(&package, &scope, ImportMode::Merge)
+            .import_package(&package, &scope, ImportMode::Merge, false)
             .unwrap();
         drop(guard);
         println!(

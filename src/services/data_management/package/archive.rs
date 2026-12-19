@@ -136,11 +136,145 @@ pub(super) fn write(
     Ok(())
 }
 
-pub(super) fn read(path: &Path, root: &Path, password: Option<&str>) -> Result<Manifest> {
+// 只在解码器需要更多输入时读取下一块；完整导入必须消费到已认证的结束块。
+struct DecryptReader {
+    file: File,
+    cipher: XChaCha20Poly1305,
+    header: Vec<u8>,
+    prefix: [u8; 16],
+    index: u64,
+    bytes: Zeroizing<Vec<u8>>,
+    pos: usize,
+    done: bool,
+}
+impl Read for DecryptReader {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if self.done || dst.is_empty() {
+            return Ok(0);
+        }
+        if self.pos == self.bytes.len() {
+            let mut size = [0; 4];
+            self.file.read_exact(&mut size)?;
+            let length = u32::from_le_bytes(size) as usize;
+            if !(16..=CHUNK + 16).contains(&length) {
+                return Err(io::Error::other("数据包加密分块无效"));
+            }
+            let mut encrypted = vec![0; length];
+            self.file.read_exact(&mut encrypted)?;
+            let last = length == 16;
+            let mut nonce = [0; 24];
+            nonce[..16].copy_from_slice(&self.prefix);
+            nonce[16..].copy_from_slice(&self.index.to_le_bytes());
+            let aad = [
+                self.header.as_slice(),
+                &self.index.to_le_bytes(),
+                &[u8::from(last)],
+            ]
+            .concat();
+            self.bytes = Zeroizing::new(
+                self.cipher
+                    .decrypt(
+                        XNonce::from_slice(&nonce),
+                        Payload {
+                            msg: &encrypted,
+                            aad: &aad,
+                        },
+                    )
+                    .map_err(|_| io::Error::other("密码错误或数据包已损坏"))?,
+            );
+            self.index += 1;
+            self.pos = 0;
+            if last {
+                if self.file.read(&mut [0])? != 0 {
+                    return Err(io::Error::other("加密数据包包含多余内容"));
+                }
+                self.done = true;
+                return Ok(0);
+            }
+        }
+        let count = (&self.bytes[self.pos..]).read(dst)?;
+        self.pos += count;
+        Ok(count)
+    }
+}
+
+struct Bounded {
+    inner: Box<dyn Read>,
+    remaining: u64,
+}
+impl Read for Bounded {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(n as u64)
+            .ok_or_else(|| io::Error::other("数据包超过支持的大小"))?;
+        Ok(n)
+    }
+}
+fn decoder(path: &Path, password: Option<&str>) -> Result<Option<impl Read>> {
     let mut file = File::open(path)?;
-    let mut magic = vec![0; MAGIC.len() + 1];
+    let mut magic = [0; 12];
     file.read_exact(&mut magic)?;
     if magic == super::super::MAGIC {
+        return Ok(None);
+    }
+    if !magic.starts_with(MAGIC) {
+        return invalid("无法识别数据包格式");
+    }
+    let stream: Box<dyn Read> = match magic[MAGIC.len()] {
+        0 => Box::new(file),
+        1 => {
+            let password = password
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| super::Error::Message("请输入此数据包的密码".into()))?;
+            let mut salt = [0; 16];
+            let mut prefix = [0; 16];
+            file.read_exact(&mut salt)?;
+            file.read_exact(&mut prefix)?;
+            let derived = key(password, &salt)?;
+            let cipher = XChaCha20Poly1305::new_from_slice(derived.as_ref())
+                .map_err(|_| super::Error::Message("数据包密钥无效".into()))?;
+            Box::new(DecryptReader {
+                file,
+                cipher,
+                header: [MAGIC, &[1], &salt, &prefix].concat(),
+                prefix,
+                index: 0,
+                bytes: Zeroizing::new(Vec::new()),
+                pos: 0,
+                done: false,
+            })
+        }
+        _ => return invalid("不支持的数据包加密方式"),
+    };
+    let limited = Bounded {
+        inner: stream,
+        remaining: MAX_TOTAL,
+    };
+    Ok(Some(zstd::stream::read::Decoder::new(limited)?))
+}
+
+fn manifest(mut input: impl Read) -> Result<Manifest> {
+    let json_length = super::super::read_u32(&mut input)? as usize;
+    if json_length > 1024 * 1024 {
+        return invalid("数据包清单过大");
+    }
+    let mut json = vec![0; json_length];
+    input.read_exact(&mut json)?;
+    let manifest: Manifest = serde_json::from_slice(&json)?;
+    if manifest.version != 2 || !manifest.scope.any() {
+        return invalid("不支持的数据包版本或数据范围");
+    }
+    Ok(manifest)
+}
+
+pub(super) fn preview(path: &Path, password: Option<&str>) -> Result<Option<Manifest>> {
+    decoder(path, password)?.map(manifest).transpose()
+}
+
+pub(super) fn read(path: &Path, root: &Path, password: Option<&str>) -> Result<Manifest> {
+    let Some(mut input) = decoder(path, password)? else {
         super::super::extract_archive(path, root)?;
         crate::services::database::Database::open(root.join("qcclip.sqlite3"))?;
         return super::snapshot::manifest(
@@ -153,86 +287,8 @@ pub(super) fn read(path: &Path, root: &Path, password: Option<&str>) -> Result<M
             },
             false,
         );
-    }
-    if !magic.starts_with(MAGIC) {
-        return invalid("无法识别数据包格式");
-    }
-    let mode = [magic[MAGIC.len()]];
-    let mut compressed = tempfile::tempfile()?;
-    match mode[0] {
-        0 => {
-            io::copy(&mut file.take(MAX_TOTAL + 1), &mut compressed)?;
-        }
-        1 => {
-            let password = password
-                .filter(|p| !p.is_empty())
-                .ok_or_else(|| super::Error::Message("请输入此数据包的密码".into()))?;
-            let mut salt = [0; 16];
-            let mut prefix = [0; 16];
-            file.read_exact(&mut salt)?;
-            file.read_exact(&mut prefix)?;
-            let derived = key(password, &salt)?;
-            let cipher = XChaCha20Poly1305::new_from_slice(derived.as_ref())
-                .map_err(|_| super::Error::Message("数据包密钥无效".into()))?;
-            let header = [MAGIC, &[1], &salt, &prefix].concat();
-            let mut index = 0u64;
-            let mut total = 0u64;
-            loop {
-                let length = super::super::read_u32(&mut file)? as usize;
-                if !(16..=CHUNK + 16).contains(&length) {
-                    return invalid("数据包加密分块无效");
-                }
-                let final_chunk = length == 16;
-                let mut encrypted = vec![0; length];
-                file.read_exact(&mut encrypted)?;
-                let mut nonce = [0; 24];
-                nonce[..16].copy_from_slice(&prefix);
-                nonce[16..].copy_from_slice(&index.to_le_bytes());
-                let aad = [&header[..], &index.to_le_bytes(), &[u8::from(final_chunk)]].concat();
-                let plain = Zeroizing::new(
-                    cipher
-                        .decrypt(
-                            XNonce::from_slice(&nonce),
-                            Payload {
-                                msg: &encrypted,
-                                aad: &aad,
-                            },
-                        )
-                        .map_err(|_| super::Error::Message("密码错误或数据包已损坏".into()))?,
-                );
-                total += plain.len() as u64;
-                if total > MAX_TOTAL {
-                    return invalid("数据包超过支持的大小");
-                }
-                compressed.write_all(&plain)?;
-                if final_chunk {
-                    break;
-                }
-                index += 1;
-            }
-            let mut extra = [0];
-            if file.read(&mut extra)? != 0 {
-                return invalid("加密数据包包含多余内容");
-            }
-        }
-        _ => return invalid("不支持的数据包加密方式"),
-    }
-    if compressed.metadata()?.len() > MAX_TOTAL {
-        return invalid("数据包超过支持的大小");
-    }
-    use std::io::{Seek, SeekFrom};
-    compressed.seek(SeekFrom::Start(0))?;
-    let mut input = zstd::stream::read::Decoder::new(compressed)?;
-    let json_length = super::super::read_u32(&mut input)? as usize;
-    if json_length > 1024 * 1024 {
-        return invalid("数据包清单过大");
-    }
-    let mut json = vec![0; json_length];
-    input.read_exact(&mut json)?;
-    let manifest: Manifest = serde_json::from_slice(&json)?;
-    if manifest.version != 2 || !manifest.scope.any() {
-        return invalid("不支持的数据包版本或数据范围");
-    }
+    };
+    let manifest = manifest(&mut input)?;
     let count = super::super::read_u32(&mut input)?;
     if count > 1_000_000 {
         return invalid("数据包文件数量过多");
