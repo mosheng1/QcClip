@@ -245,7 +245,7 @@ pub(super) fn copy_file(source: &Path, target: &Path, relative: &str) -> Result<
     fs::copy(path, target)?;
     Ok(())
 }
-fn copy_directory(source: &Path, target: &Path, relative: &str) -> Result<()> {
+pub(super) fn copy_directory(source: &Path, target: &Path, relative: &str) -> Result<()> {
     let path = super::super::safe_join(source, relative)?;
     if !path.exists() {
         return Ok(());
@@ -329,15 +329,64 @@ fn managed_ids(db: &Connection) -> rusqlite::Result<Vec<i64>> {
     .collect()
 }
 
-pub(super) fn merge(target: &Path, source: &Path, scope: &Scope, mode: ImportMode) -> Result<()> {
+pub(super) fn merge(
+    service: &DataManagementService,
+    source: &Path,
+    scope: &Scope,
+    mode: ImportMode,
+) -> Result<()> {
+    let target = service.data_root();
+    let mut db = service.database.connect_rewrite()?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    let switching = scope.settings || scope.gallery;
+    let mut added = Vec::new();
+    let result = (|| -> Result<()> {
+        if switching {
+            super::switch::prepare(target, source, scope, mode)?;
+        }
+        let tx = db.transaction()?;
+        if scope.history || scope.favorites {
+            merge_rows(&tx, source, scope, mode)?;
+            install_resources(&tx, source, target, &mut added)?;
+        }
+        if switching {
+            super::switch::publish(&tx, target)?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        for path in added {
+            if let Err(error) = fs::remove_file(path) {
+                tracing::warn!(%error,"清理未提交的导入资源失败");
+            }
+        }
+    }
+    if switching {
+        if let Err(e) = super::switch::recover(target) {
+            if let Err(error) = result {
+                return Err(super::Error::Message(format!(
+                    "导入失败：{error}；回滚失败：{e}，请重启后重试"
+                )));
+            }
+            tracing::warn!("已提交导入，清理临时文件失败：{e}");
+        } else if let Err(e) = db.execute_batch("DROP TABLE IF EXISTS main.package_commit;") {
+            tracing::warn!("清除导入标记失败：{e}");
+        }
+    }
+    result
+}
+
+fn install_resources(
+    tx: &Connection,
+    source: &Path,
+    target: &Path,
+    added: &mut Vec<std::path::PathBuf>,
+) -> Result<()> {
     let source_db = Connection::open_with_flags(
         source.join("qcclip.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    let mut target_db = Connection::open(target.join("qcclip.sqlite3"))?;
-    target_db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
-    let tx = target_db.transaction()?;
-    merge_rows(&tx, source, scope, mode)?;
     let mut files = tx
         .prepare("SELECT path FROM new_files")?
         .query_map([], |r| r.get::<_, String>(0))?
@@ -375,23 +424,29 @@ pub(super) fn merge(target: &Path, source: &Path, scope: &Scope, mode: ImportMod
             }
             continue;
         }
-        copy_file(source, target, &path)?;
-    }
-    tx.commit()?;
-    if scope.settings {
-        if source.join("config.json").is_file() {
-            copy_file(source, target, "config.json")?;
+        let relative = std::path::Path::new(&path);
+        if !relative.starts_with("data")
+            || relative
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return invalid("数据包资源路径无效");
         }
-        copy_directory(source, target, "sound")?;
+        let parent = destination.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        if !dunce::canonicalize(parent)?.starts_with(dunce::canonicalize(target.join("data"))?) {
+            return invalid("导入资源路径超出数据目录");
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::copy(&mut fs::File::open(source.join(&path))?, &mut temp)?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&destination).map_err(|e| e.error)?;
+        added.push(destination);
     }
-    if scope.gallery {
-        merge_gallery(source, target, mode)?;
-    }
-    target_db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     Ok(())
 }
 
-fn merge_gallery(source: &Path, target: &Path, mode: ImportMode) -> Result<()> {
+pub(super) fn merge_gallery(source: &Path, target: &Path, mode: ImportMode) -> Result<()> {
     let source_service =
         crate::services::image_library::ImageLibraryService::new(source.join("image_library"));
     let target_service =

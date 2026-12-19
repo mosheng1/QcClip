@@ -65,6 +65,13 @@ pub fn run() {
         "QcClip 数据目录已确定"
     );
     crate::platform::system_info::log_in_background();
+    // 中断的配置或图库交接须先按数据库提交结果恢复，避免读取混合状态。
+    if let Err(error) =
+        crate::services::data_management::package::recover_switch(app_paths.data_root())
+    {
+        tracing::error!("无法恢复上次导入，已停止启动：{error}");
+        return;
+    }
     // 旧库要先征得同意，备份前不能用暂存导入覆盖原数据。
     let import_error = if matches!(
         crate::services::data_management::upgrade::status(app_paths.data_root()),

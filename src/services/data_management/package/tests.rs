@@ -263,13 +263,22 @@ fn failed_application_rolls_back_and_can_be_retried_without_restart() {
 
     let (_source_root, source) = service();
     add(&source, "远程收藏", true);
+    fs::write(
+        source.data_root.join("config.json"),
+        br#"{"schemaVersion":1}"#,
+    )
+    .unwrap();
+    let scope = Scope {
+        settings: true,
+        ..favorites()
+    };
     let output = tempfile::tempdir().unwrap();
     let path = output.path().join("favorites.qcclip-data");
     source
         .export_package(
             &path,
             &ExportOptions {
-                scope: favorites(),
+                scope: scope.clone(),
                 ..Default::default()
             },
             None,
@@ -277,16 +286,16 @@ fn failed_application_rolls_back_and_can_be_retried_without_restart() {
         .unwrap();
     let (_target_root, target) = service();
     add(&target, "保留本机历史", true);
-    let state_path = target.data_root.join("state.json");
-    fs::write(&state_path, b"{}").unwrap();
+    let config_path = target.data_root.join("config.json");
+    fs::write(&config_path, b"{}").unwrap();
     let handle = fs::OpenOptions::new()
         .read(true)
         .share_mode(3)
-        .open(&state_path)
+        .open(&config_path)
         .unwrap();
     let package = target.inspect_package(&path, None).unwrap();
     let error = target
-        .import_package(&package, &favorites(), ImportMode::Replace, true)
+        .import_package(&package, &scope, ImportMode::Replace, false)
         .err()
         .expect("文件被持续占用时应报告导入失败");
     assert!(error.to_string().contains("占用"), "{error}");
@@ -302,23 +311,14 @@ fn failed_application_rolls_back_and_can_be_retried_without_restart() {
         )
         .unwrap();
     assert_eq!(local_text, "保留本机历史");
-    assert_eq!(fs::read(&state_path).unwrap(), b"{}");
+    assert_eq!(fs::read(&config_path).unwrap(), b"{}");
     assert!(!super::super::apply_pending_import(&target.data_root).unwrap());
-    assert!(
-        fs::read_dir(target.data_root.join(".package-backups"))
-            .unwrap()
-            .any(|entry| entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("failed-import-"))
-    );
-
+    assert!(!target.data_root.join(".package-switch").exists());
+    assert_eq!(count(&target, "binary_blobs"), 1);
     drop(handle);
-    target.stage_package_directory(package.root()).unwrap();
     add(&target, "失败之后新增的本机历史", false);
     let (_, guard) = target
-        .import_package(&package, &favorites(), ImportMode::Replace, true)
+        .import_package(&package, &scope, ImportMode::Replace, false)
         .unwrap();
     drop(guard);
     assert_eq!(count(&target, "clipboard_history"), 2);
@@ -779,5 +779,35 @@ fn package_round_trip_latency() {
             start.elapsed()
         );
         assert_eq!(count(&target, "clipboard_history"), 5128);
+    }
+}
+
+#[test]
+fn interrupted_settings_switch_follows_database_commit() {
+    let (_from, source) = service();
+    let (_to, target) = service();
+    let root = target.data_root();
+    let scope = Scope {
+        settings: true,
+        ..Default::default()
+    };
+    fs::write(source.data_root.join("config.json"), b"new").unwrap();
+    for committed in [false, true] {
+        fs::write(root.join("config.json"), b"old").unwrap();
+        let mut db = target.database.connect_rewrite().unwrap();
+        let tx = db.transaction().unwrap();
+        switch::prepare(root, source.data_root(), &scope, ImportMode::Merge).unwrap();
+        switch::publish(&tx, root).unwrap();
+        if committed {
+            tx.commit().unwrap();
+        } else {
+            drop(tx);
+        }
+        drop(db);
+        recover_switch(root).unwrap();
+        assert_eq!(
+            fs::read(root.join("config.json")).unwrap(),
+            if committed { b"new" } else { b"old" }
+        );
     }
 }

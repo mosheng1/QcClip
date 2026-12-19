@@ -1,6 +1,8 @@
 mod archive;
 mod cloud;
 mod snapshot;
+mod switch;
+pub(crate) use switch::recover as recover_switch;
 
 #[cfg(test)]
 mod tests;
@@ -228,9 +230,10 @@ impl DataManagementService {
                 if fs::symlink_metadata(&marker).is_ok() {
                     super::preserve_failed_import(&self.data_root)?;
                 }
-                let current = tempfile::tempdir()?;
-                snapshot::copy_current(self, current.path())?;
+                recover_switch(&self.data_root)?;
                 let backup = if keep_backup {
+                    let current = tempfile::tempdir()?;
+                    snapshot::copy_current(self, current.path())?;
                     let backup = self.data_root.join(".package-backups").join(format!(
                         "before-import-{}.qcclip-data",
                         uuid::Uuid::new_v4()
@@ -251,44 +254,9 @@ impl DataManagementService {
                 } else {
                     None
                 };
-                snapshot::merge(current.path(), package.root(), scope, mode)?;
-                let merged = snapshot::manifest(current.path(), scope.clone(), false)?;
-                snapshot::validate(current.path(), &merged)?;
-                self.stage_package_directory(current.path())?;
-                let applied = super::apply_pending_import_while_paused(&self.data_root)?;
-                if !applied {
-                    return invalid("数据包未能应用，请重试");
-                }
+                snapshot::merge(self, package.root(), scope, mode)?;
                 Ok::<_, Error>(backup)
             });
         Ok((result?, guard))
-    }
-
-    fn stage_package_directory(&self, source: &Path) -> Result<()> {
-        let pending = self.data_root.join(super::IMPORT_DIRECTORY);
-        fs::create_dir_all(&pending)?;
-        if pending.join(super::IMPORT_MARKER).exists() {
-            return invalid("导入暂存状态发生变化，请重新尝试导入");
-        }
-        let name = uuid::Uuid::new_v4().to_string();
-        let directory = pending.join(&name);
-        fs::create_dir(&directory)?;
-        let result = (|| {
-            for entry in fs::read_dir(source)? {
-                let entry = entry?;
-                if super::is_importable_root_entry(&entry.file_name()) {
-                    super::copy_import_entry(&entry.path(), &directory.join(entry.file_name()))?;
-                }
-            }
-            let mut marker =
-                atomic_write_file::AtomicWriteFile::open(pending.join(super::IMPORT_MARKER))?;
-            std::io::Write::write_all(&mut marker, name.as_bytes())?;
-            marker.commit()?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_dir_all(&directory);
-        }
-        result
     }
 }
