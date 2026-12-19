@@ -566,6 +566,8 @@
   "migration.backup_confirm": "备份后迁移",
   "migration.backup_option": "迁移前备份本机数据",
   "migration.merging": "正在合并旧版记录…",
+  "migration.extracting": "正在解压旧版数据…",
+  "migration.snapshot": "正在创建旧库快照…",
   "migration.backup": "迁移前备份",
   "migration.open_backup": "打开备份目录",
   "migration.found": "发现本地旧版 QuickClipboard 数据，是否查看迁移预览？",

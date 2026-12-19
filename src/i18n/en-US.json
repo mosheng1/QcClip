@@ -566,6 +566,8 @@
   "migration.backup_confirm": "Back up and migrate",
   "migration.backup_option": "Back up local data before migration",
   "migration.merging": "Merging legacy records…",
+  "migration.extracting": "Extracting legacy data…",
+  "migration.snapshot": "Copying the legacy database…",
   "migration.backup": "Backup",
   "migration.open_backup": "Open Backup Folder",
   "migration.found": "Local QuickClipboard data was found. Review the migration preview?",

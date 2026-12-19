@@ -65,6 +65,18 @@ pub(crate) enum MigrationError {
     RolledBack { cause: String, backup: String },
 }
 
+impl MigrationError {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        match self {
+            Self::Package(package::Error::Cancelled) => true,
+            Self::Sql(e) => {
+                e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MigrationOptions {
     pub(crate) history: bool,
@@ -223,7 +235,9 @@ pub(crate) fn prepare(
     source: &Path,
     destination: &Path,
     options: MigrationOptions,
+    job: &PackageJob,
 ) -> Result<PreparedMigration, MigrationError> {
+    job.check()?;
     if !options.history && !options.favorites {
         return Err(MigrationError::Invalid(
             "请选择需要迁移的数据范围".to_owned(),
@@ -234,11 +248,13 @@ pub(crate) fn prepare(
     let scratch = tempfile::Builder::new()
         .prefix(".legacy-migration-")
         .tempdir_in(destination)?;
+    // 分析返回前在工作线程释放解压目录和旧库快照，预览阶段只需转换后的暂存库。
+    let inputs = tempfile::tempdir_in(scratch.path())?;
     let mut preview = MigrationPreview::default();
     let root = if source.is_file() {
-        let extracted = scratch.path().join("source");
+        let extracted = inputs.path().join("source");
         fs::create_dir(&extracted)?;
-        extract_zip(source, &extracted, options, &mut preview)?;
+        extract_zip(source, &extracted, options, &mut preview, job)?;
         if !extracted.join("quickclipboard.db").is_file() {
             return Err(MigrationError::Invalid(
                 "ZIP 根目录中没有 quickclipboard.db".to_owned(),
@@ -256,11 +272,14 @@ pub(crate) fn prepare(
     }
     let old = Connection::open_with_flags(&old_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     old.busy_timeout(Duration::from_secs(5))?;
-    let mut snapshot = Connection::open(scratch.path().join("snapshot.sqlite3"))?;
+    let mut snapshot = Connection::open(inputs.path().join("snapshot.sqlite3"))?;
     snapshot.execute_batch("PRAGMA cache_size = -4096; PRAGMA temp_store = FILE;")?;
     // SQLite 在线备份同时读取主库和 WAL，不修改旧版的结构、数据或版本号。
-    package::copy_pages(&PackageJob::default(), &old, &mut snapshot)?;
+    job.report("migration.snapshot", 0, 0)?;
+    package::copy_pages(job, &old, &mut snapshot)?;
     drop(old);
+    job.report("migration.analyzing", 0, 0)?;
+    job.observe_sql(&snapshot)?;
     if snapshot.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))? != "ok" {
         return Err(MigrationError::Invalid(
             "旧版数据库完整性检查未通过".to_owned(),
@@ -303,7 +322,21 @@ pub(crate) fn prepare(
     let staged = StagedMigration::create(&staged_path)?;
     let mut icons = HashMap::new();
     let root = dunce::canonicalize(root)?;
+    let mut total = 0u64;
+    for (table, selected) in [
+        ("clipboard", options.history),
+        ("favorites", options.favorites),
+    ] {
+        if selected {
+            total += snapshot.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })? as u64;
+        }
+    }
+    let mut done = 0;
     read_records(&snapshot, options, |mut legacy| {
+        job.report("migration.analyzing", done, total)?;
+        done += 1;
         let label = format!(
             "{} {}",
             if legacy.kind == "clipboard" {
@@ -404,6 +437,7 @@ pub(crate) fn prepare(
         }
         Ok(())
     })?;
+    job.report("migration.analyzing", done, total)?;
     staged.finish()?;
     preview.groups = groups.len();
     Ok(PreparedMigration {
@@ -471,6 +505,7 @@ fn extract_zip(
     root: &Path,
     options: MigrationOptions,
     preview: &mut MigrationPreview,
+    job: &PackageJob,
 ) -> Result<(), MigrationError> {
     let mut archive = zip::ZipArchive::new(File::open(source)?)?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
@@ -482,7 +517,9 @@ fn extract_zip(
     let mut total = 0_u64;
     let mut has_gallery = false;
     let mut has_settings = false;
+    let mut buffer = vec![0u8; 256 * 1024];
     for index in 0..archive.len() {
+        job.report("migration.extracting", index as u64, archive.len() as u64)?;
         let mut entry = archive.by_index(index)?;
         let name = entry.name().replace('\\', "/");
         let path = Path::new(&name);
@@ -525,10 +562,18 @@ fn extract_zip(
             fs::create_dir_all(parent)?;
         }
         let expected = entry.size();
-        let copied = std::io::copy(
-            &mut entry.by_ref().take(expected.saturating_add(1)),
-            &mut File::create(target)?,
-        )?;
+        let mut output = File::create(target)?;
+        let mut input = entry.by_ref().take(expected.saturating_add(1));
+        let mut copied = 0;
+        loop {
+            job.check()?;
+            let n = input.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            std::io::Write::write_all(&mut output, &buffer[..n])?;
+            copied += n as u64;
+        }
         if copied != expected {
             return Err(MigrationError::Invalid(format!(
                 "ZIP 文件长度不一致：{name}"
@@ -1066,7 +1111,9 @@ pub(crate) fn migrate(
             "迁移范围已改变，请重新分析旧版数据".to_owned(),
         ));
     }
+    job.check()?;
     super::data_runtime::with_exclusive_operation(|| {
+        job.check()?;
         let root = service.data_root();
         let database = Database::open(root.join("qcclip.sqlite3"))?;
         let mut connection = database.connect_rewrite()?;
@@ -1103,6 +1150,7 @@ pub(crate) fn migrate(
             let mut tags = HashMap::new();
             if options.favorites {
                 for group in prepared.groups.iter().rev() {
+                    job.check()?;
                     let source_key = format!("group:{}", group.name.to_lowercase());
                     if transaction.query_row(
                         "SELECT EXISTS(SELECT 1 FROM legacy_import_records WHERE source_key = ?1)",
@@ -1122,6 +1170,7 @@ pub(crate) fn migrate(
             let mut lookup = transaction
                 .prepare("SELECT item_id FROM legacy_import_records WHERE source_key = ?1")?;
             staged.for_each_record(options, |id, source_key, has_icon| {
+                job.check()?;
                 completed += 1;
                 let imported: Option<Option<i64>> = lookup.query_row([&source_key], |row| row.get(0)).optional()?;
                 if let Some(item_id) = imported {
@@ -1170,6 +1219,9 @@ pub(crate) fn migrate(
                 if let Err(error) = fs::remove_file(&path) {
                     tracing::warn!("清理迁移未提交的资产文件失败：{}：{error}", path.display());
                 }
+            }
+            if error.is_cancelled() {
+                return Err(error);
             }
             return Err(MigrationError::RolledBack {
                 cause: error.to_string(),

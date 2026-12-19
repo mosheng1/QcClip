@@ -29,7 +29,7 @@ impl PackageJob {
             state.cancelled = true;
         }
     }
-    pub(super) fn observe_sql(&self, db: &rusqlite::Connection) -> Result<()> {
+    pub(crate) fn observe_sql(&self, db: &rusqlite::Connection) -> Result<()> {
         let job = self.clone();
         db.progress_handler(20000, Some(move || job.progress().cancelled))?;
         Ok(())

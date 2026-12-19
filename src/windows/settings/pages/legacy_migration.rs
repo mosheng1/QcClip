@@ -183,21 +183,7 @@ impl SettingsWindowView {
                 }
                 section = section.child(warnings);
             }
-            if let Some(job) = &self.legacy_progress {
-                let status = job.progress();
-                if !status.label.is_empty() {
-                    section = section.child(translator.translate(status.label));
-                }
-                if status.total > 0 {
-                    section = section.child(div().text_sm().child(translator.translate_with_args(
-                        "migration.progress",
-                        &[
-                            ("done", status.done.to_string()),
-                            ("total", status.total.to_string()),
-                        ],
-                    )));
-                }
-            } else {
+            if self.legacy_progress.is_none() {
                 if prepared.local_data {
                     let backup_view = view.clone();
                     section = section.child(
@@ -295,7 +281,62 @@ impl SettingsWindowView {
             );
         }
         let mut root = sheet_ui::sheet_form().child(section);
-        if self.legacy_migration.is_some() {
+        if let Some(job) = self.legacy_progress.clone() {
+            let status = job.progress();
+            let label = if status.cancelled {
+                "package.cancelling"
+            } else if status.label.is_empty() {
+                if self.legacy_migration.is_some() {
+                    "migration.merging"
+                } else {
+                    "migration.analyzing"
+                }
+            } else {
+                status.label
+            };
+            let mut footer = v_flex().gap_2().flex_none();
+            if status.total > 0 {
+                footer = footer.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div().flex_1().child(
+                                gpui_component::progress::Progress::new("legacy-progress")
+                                    .value(100. * status.done as f32 / status.total as f32),
+                            ),
+                        )
+                        .child(div().text_xs().child(translator.translate_with_args(
+                            "migration.progress",
+                            &[
+                                ("done", status.done.to_string()),
+                                ("total", status.total.to_string()),
+                            ],
+                        ))),
+                );
+            }
+            root = root.child(
+                footer.child(
+                    sheet_ui::sheet_actions()
+                        .child(
+                            Button::new("legacy-stop")
+                                .secondary()
+                                .disabled(status.committing || status.cancelled)
+                                .label(translator.translate("package.cancel"))
+                                .on_click(move |_, _, cx| {
+                                    job.cancel();
+                                    view.update(cx, |_, cx| cx.notify());
+                                }),
+                        )
+                        .child(
+                            Button::new("legacy-working")
+                                .primary()
+                                .loading(true)
+                                .disabled(true)
+                                .label(translator.translate(label)),
+                        ),
+                ),
+            );
+        } else if self.legacy_migration.is_some() {
             let import_view = view.clone();
             let cancel_view = view.clone();
             root = root.child(
@@ -330,8 +371,6 @@ impl SettingsWindowView {
                             .on_click(move |_, _, cx| start_migration(import_view.clone(), cx)),
                     ),
             );
-        } else if self.data_busy {
-            root = root.child(translator.translate("migration.analyzing"));
         }
         root.into_any_element()
     }
@@ -433,6 +472,58 @@ fn choose_source(view: Entity<SettingsWindowView>, choice: SourceChoice, cx: &mu
     .detach();
 }
 
+fn notify_cancelled(cx: &mut App) {
+    let t = crate::i18n::translator(cx);
+    NotificationService::show_message(
+        t.translate("migration.title"),
+        t.translate("package.cancelled"),
+        NotificationLevel::Info,
+        cx,
+    );
+}
+
+fn track(view: &Entity<SettingsWindowView>, cx: &mut App) -> PackageJob {
+    let job = PackageJob::default();
+    view.update(cx, |view, cx| {
+        view.legacy_progress = Some(job.clone());
+        view.data_busy = true;
+        view.legacy_error = None;
+        cx.notify();
+    });
+    let weak = view.downgrade();
+    let tracked = job.clone();
+    cx.spawn(async move |cx| {
+        let mut last = tracked.progress();
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let active = weak
+                .update(cx, |view, cx| {
+                    if view
+                        .legacy_progress
+                        .as_ref()
+                        .is_none_or(|p| !p.same(&tracked))
+                    {
+                        return false;
+                    }
+                    let next = tracked.progress();
+                    if next != last {
+                        last = next;
+                        cx.notify();
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !active {
+                break;
+            }
+        }
+    })
+    .detach();
+    job
+}
+
 pub(in crate::windows::settings) fn start_source_analysis(
     view: Entity<SettingsWindowView>,
     source: PathBuf,
@@ -447,22 +538,25 @@ pub(in crate::windows::settings) fn start_source_analysis(
     }
     let root =
         cx.read_global::<DataManagementService, _>(|service, _| service.data_root().to_path_buf());
-    view.update(cx, |view, cx| {
-        view.data_busy = true;
+    let job = track(&view, cx);
+    view.update(cx, |view, _| {
         view.legacy_source = Some(source.clone());
         view.legacy_migration = None;
         view.legacy_report = None;
-        view.legacy_error = None;
-        cx.notify();
     });
     cx.spawn(async move |cx| {
         let result = cx
             .background_executor()
-            .spawn(async move { legacy_migration::prepare(&source, &root, options) })
+            .spawn(async move { legacy_migration::prepare(&source, &root, options, &job) })
             .await;
         view.update(cx, |view, cx| {
             view.data_busy = false;
+            let cancelled = view
+                .legacy_progress
+                .take()
+                .is_some_and(|job| job.progress().cancelled);
             match result {
+                Ok(_) if cancelled => notify_cancelled(cx),
                 Ok(prepared) => {
                     let translator = crate::i18n::translator(cx);
                     let preview = &prepared.preview;
@@ -494,6 +588,7 @@ pub(in crate::windows::settings) fn start_source_analysis(
                     view.legacy_keep_backup = prepared.local_data;
                     view.legacy_migration = Some(Arc::new(prepared));
                 }
+                Err(error) if error.is_cancelled() => notify_cancelled(cx),
                 Err(error) => {
                     tracing::error!("分析旧版数据失败：{error}");
                     view.legacy_error = notify_settings_error(
@@ -523,38 +618,10 @@ fn start_migration(view: Entity<SettingsWindowView>, cx: &mut App) {
     }
     let translator = crate::i18n::translator(cx);
     let keep_backup = view.read(cx).legacy_keep_backup;
-    view.update(cx, |view, cx| {
-        view.data_busy = true;
-        view.legacy_error = None;
-        cx.notify();
-    });
+    let progress = track(&view, cx);
+    crate::services::quick_favorite::QuickFavoriteService::suspend(cx);
+    crate::windows::main::MainWindowService::stop_clipboard_listener(cx);
     cx.spawn(async move |cx| {
-        let progress = PackageJob::default();
-        view.update(cx, |view, cx| {
-            view.legacy_progress = Some(progress.clone());
-            cx.notify();
-        });
-        cx.update(|cx| {
-            crate::windows::main::MainWindowService::stop_clipboard_listener(cx);
-            let tick_view = view.downgrade();
-            cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(150))
-                        .await;
-                    let active = tick_view
-                        .update(cx, |view, cx| {
-                            cx.notify();
-                            view.legacy_progress.is_some()
-                        })
-                        .unwrap_or(false);
-                    if !active {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        });
         let result = cx
             .background_executor()
             .spawn(async move {
@@ -567,6 +634,7 @@ fn start_migration(view: Entity<SettingsWindowView>, cx: &mut App) {
             } else {
                 crate::windows::main::MainWindowService::restart_clipboard_listener(cx);
             }
+            crate::services::quick_favorite::QuickFavoriteService::resume(cx);
         });
         view.update(cx, |view, cx| {
             view.data_busy = false;
@@ -592,6 +660,7 @@ fn start_migration(view: Entity<SettingsWindowView>, cx: &mut App) {
                     view.data_stats = None;
                     view.refresh_data_stats(cx);
                 }
+                Err(error) if error.is_cancelled() => notify_cancelled(cx),
                 Err(error) => {
                     tracing::error!("迁移旧版数据失败：{error}");
                     view.legacy_error = notify_settings_error(

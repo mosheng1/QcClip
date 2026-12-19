@@ -2,6 +2,14 @@ use std::io::Write;
 
 use super::*;
 
+fn prepare(
+    source: &Path,
+    destination: &Path,
+    options: MigrationOptions,
+) -> Result<PreparedMigration, MigrationError> {
+    super::prepare(source, destination, options, &PackageJob::default())
+}
+
 const LEGACY_SCHEMA: &str = "
     CREATE TABLE clipboard (id INTEGER PRIMARY KEY, content TEXT NOT NULL, html_content TEXT,
         content_type TEXT NOT NULL, image_id TEXT, item_order INTEGER NOT NULL DEFAULT 0,
@@ -1092,28 +1100,25 @@ fn zip_skips_unrelated_gallery_settings_and_unselected_icons() {
         zip.write_all(&bytes).unwrap();
     }
     zip.finish().unwrap();
+    let extracted = tempfile::tempdir().unwrap();
+    extract_zip(
+        &archive,
+        extracted.path(),
+        MigrationOptions::default(),
+        &mut MigrationPreview::default(),
+        &PackageJob::default(),
+    )
+    .unwrap();
+    assert!(extracted.path().join("quickclipboard.db").is_file());
+    for path in [
+        "image_library/unused.png",
+        "settings.json",
+        "app_icons/unused.png",
+    ] {
+        assert!(!extracted.path().join(path).exists());
+    }
     let prepared = prepare(&archive, &fixture.new_root, MigrationOptions::default()).unwrap();
-    assert!(
-        !prepared
-            ._scratch
-            .path()
-            .join("source/image_library/unused.png")
-            .exists()
-    );
-    assert!(
-        !prepared
-            ._scratch
-            .path()
-            .join("source/settings.json")
-            .exists()
-    );
-    assert!(
-        !prepared
-            ._scratch
-            .path()
-            .join("source/app_icons/unused.png")
-            .exists()
-    );
+    assert_eq!(fs::read_dir(prepared._scratch.path()).unwrap().count(), 1);
     assert!(
         prepared
             .preview
@@ -1161,6 +1166,44 @@ fn missing_staged_format_rolls_back_without_leaving_imported_data() {
 }
 
 #[test]
+fn cancelled_merge_rolls_back_and_can_retry_the_same_preview() {
+    let fixture = Fixture::new();
+    let options = MigrationOptions::default();
+    fixture.old.execute_batch("BEGIN").unwrap();
+    fixture.favorite("000", &"长文本".repeat(16000), "工作", "标题");
+    for id in 1..=500 {
+        fixture.favorite(&format!("{id:03}"), &format!("内容{id}"), "工作", "");
+    }
+    fixture.old.execute_batch("COMMIT").unwrap();
+    let prepared = prepare(&fixture.old_root, &fixture.new_root, options).unwrap();
+    assert!(!prepared.local_data);
+    let job = PackageJob::default();
+    let service = &fixture.service;
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| migrate(&prepared, options, service, &job, false));
+        while !worker.is_finished() && job.progress().done == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        job.cancel();
+        assert!(worker.join().unwrap().unwrap_err().is_cancelled());
+    });
+    assert_eq!(fixture.count("legacy_import_records"), 0);
+    assert_eq!(fixture.count("clipboard_items"), 0);
+    assert_eq!(fixture.count("tags"), 0);
+    assert!(
+        !fs::read_dir(fixture.new_root.join("data"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().is_file())
+    );
+    let retry = PackageJob::default();
+    let report = migrate(&prepared, options, service, &retry, false).unwrap();
+    retry.cancel();
+    assert!(!retry.progress().cancelled);
+    assert_eq!(report.added_favorites, 501);
+}
+
+#[test]
 #[ignore = "手动测量旧版迁移，仅使用临时目录"]
 fn legacy_migration_latency() {
     use std::time::Instant;
@@ -1178,7 +1221,7 @@ fn legacy_migration_latency() {
         history: true,
         favorites: true,
     };
-    for label in ["首次", "重复"] {
+    for (label, backup) in [("首次", false), ("重复", false), ("重复并备份", true)] {
         let start = Instant::now();
         let prepared = prepare(&fixture.old_root, &fixture.new_root, options).unwrap();
         let analysis = start.elapsed();
@@ -1189,10 +1232,11 @@ fn legacy_migration_latency() {
             options,
             &fixture.service,
             &PackageJob::default(),
-            false,
+            backup,
         )
         .unwrap();
         let elapsed = apply.elapsed();
+        assert_eq!(report.backup.is_some(), backup);
         let shared: i64 = fixture
             .connection()
             .query_row(
