@@ -224,9 +224,34 @@ fn failed_merge_keeps_original_data_and_does_not_schedule_a_future_import() {
     assert_eq!(count(&target, "clipboard_history"), 1);
     assert_eq!(count(&target, "favorites"), 1);
     assert_eq!(
-        fs::read(conflict).unwrap(),
+        fs::read(&conflict).unwrap(),
         "同路径的不同本机资源".as_bytes()
     );
+    // 同一资源已有数据库记录，但文件损坏时也不能给新条目复用。
+    fs::remove_file(&conflict).unwrap();
+    let item = add(&target, "将要导入的收藏", false);
+    target
+        .database
+        .connect()
+        .unwrap()
+        .execute(
+            "UPDATE clipboard_items SET hash_version=hash_version+1 WHERE id=?1",
+            [item],
+        )
+        .unwrap();
+    fs::write(&conflict, b"damaged").unwrap();
+    assert!(matches!(
+        target.import_package(
+            &PackageJob::default(),
+            &package,
+            &favorites(),
+            ImportMode::Merge,
+            false
+        ),
+        Err(Error::Data(DataManagementError::Storage(_)))
+    ));
+    assert_eq!(count(&target, "favorites"), 1);
+    assert_eq!(count(&target, "clipboard_items"), 2);
     assert!(
         !target
             .data_root
@@ -881,29 +906,68 @@ fn package_round_trip_latency() {
         start.elapsed(),
         fs::metadata(&path).unwrap().len()
     );
-    for label in ["首次", "重复"] {
+    for (label, backup) in [("首次", false), ("重复", false), ("重复并备份", true)] {
         let start = Instant::now();
+        let job = PackageJob::default();
         let info = target.preview_package(&path, None).unwrap();
         let preview = start.elapsed();
-        let package = target
-            .prepare_package(&PackageJob::default(), &info, &scope)
-            .unwrap();
-        let (_, guard) = target
-            .import_package(
-                &PackageJob::default(),
-                &package,
-                &scope,
-                ImportMode::Merge,
-                false,
-            )
+        let package = target.prepare_package(&job, &info, &scope).unwrap();
+        let check = start.elapsed() - preview;
+        let applied = Instant::now();
+        let (saved, guard) = target
+            .import_package(&job, &package, &scope, ImportMode::Merge, backup)
             .unwrap();
         drop(guard);
+        let stats = job.progress();
         println!(
-            "{label}预览 {preview:?}，含预览总耗时 {:?}",
-            start.elapsed()
+            "{label}预览 {preview:?}，解包校验 {check:?}，应用 {:?}，含预览总耗时 {:?}，新增 {} 复用 {} 写入资源 {}",
+            applied.elapsed(),
+            start.elapsed(),
+            stats.added,
+            stats.reused,
+            stats.resources
         );
+        assert_eq!(saved.is_some(), backup);
         assert_eq!(count(&target, "clipboard_history"), 5128);
+        if label != "首次" {
+            assert_eq!((stats.added, stats.reused, stats.resources), (0, 5128, 0));
+        }
     }
+    let scope = Scope {
+        settings: true,
+        ..Default::default()
+    };
+    fs::write(source.data_root.join("config.json"), b"{}").unwrap();
+    let start = Instant::now();
+    source
+        .export_package(
+            &PackageJob::default(),
+            &path,
+            &ExportOptions {
+                scope: scope.clone(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let export = start.elapsed();
+    let job = PackageJob::default();
+    let info = target.preview_package(&path, None).unwrap();
+    let package = target.prepare_package(&job, &info, &scope).unwrap();
+    drop(
+        target
+            .import_package(&job, &package, &scope, ImportMode::Merge, false)
+            .unwrap(),
+    );
+    println!(
+        "仅设置导出 {export:?}，直接导入 {:?}",
+        start.elapsed() - export
+    );
+    assert_eq!(count(&target, "clipboard_history"), 5128);
+    assert_eq!(
+        fs::read(target.data_root.join("config.json")).unwrap(),
+        b"{}"
+    );
 }
 
 #[test]
@@ -1026,7 +1090,9 @@ fn beta9_package_upgrades_text_and_bitmaps_before_merge() {
         .unwrap(),
         (1, 1)
     );
-    snapshot::validate(&PackageJob::default(), target.data_root(), &manifest).unwrap();
+    let job = PackageJob::default();
+    snapshot::validate(&job, target.data_root(), &manifest).unwrap();
+    assert_eq!((job.progress().done, job.progress().total), (2, 2));
 }
 
 #[test]

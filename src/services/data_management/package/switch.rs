@@ -39,7 +39,10 @@ pub(crate) fn recover(root: &Path) -> Result<()> {
         }
         fs::remove_file(marker)?;
     }
-    fs::remove_dir_all(switch)?;
+    // 已完成提交或回滚，残留的暂存文件可在下次导入前重试清理。
+    if let Err(error) = fs::remove_dir_all(switch) {
+        tracing::warn!(%error, "清理导入暂存目录失败");
+    }
     Ok(())
 }
 

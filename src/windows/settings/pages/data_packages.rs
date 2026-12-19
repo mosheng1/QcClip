@@ -1215,6 +1215,7 @@ fn track(panel: &Entity<PackagePanel>, cx: &mut App) -> PackageJob {
     let weak = panel.downgrade();
     let tracked = job.clone();
     cx.spawn(async move |cx| {
+        let mut last = tracked.progress();
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(120))
@@ -1224,7 +1225,11 @@ fn track(panel: &Entity<PackagePanel>, cx: &mut App) -> PackageJob {
                     if panel.job.as_ref().is_none_or(|j| !j.same(&tracked)) {
                         return false;
                     }
-                    cx.notify();
+                    let next = tracked.progress();
+                    if next != last {
+                        last = next;
+                        cx.notify();
+                    }
                     true
                 })
                 .unwrap_or(false);
