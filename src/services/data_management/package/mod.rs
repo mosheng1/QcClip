@@ -3,6 +3,7 @@ pub(crate) use progress::PackageJob;
 mod archive;
 mod cloud;
 mod snapshot;
+pub(crate) use snapshot::copy_pages;
 mod switch;
 pub(crate) use switch::recover as recover_switch;
 

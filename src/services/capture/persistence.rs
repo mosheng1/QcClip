@@ -317,18 +317,9 @@ impl CaptureService {
                 preview.format_namespace == format.format_namespace
                     && preview.format_key == format.format_key
             });
-            let preview_text = format_preview.map(|preview| preview.text.as_str());
-            // 保留已有合并索引需要的前缀，默认预览本身无需再做全文比较。
-            let preview_shared = format_preview.is_some_and(|p| {
-                p.text.len() > 512
-                    && (std::ptr::eq(p, default_preview) || p.text == default_preview.text)
-            });
-            let preview_text = preview_text.map(|s| {
-                if preview_shared {
-                    &s[..s.char_indices().nth(128).map_or(s.len(), |(i, _)| i)]
-                } else {
-                    s
-                }
+            let (preview_text, preview_shared) = format_preview.map_or((None, false), |p| {
+                let (text, shared) = super::stored_preview(p, default_preview);
+                (Some(text), shared)
             });
             let preview_char_count = format_preview.map(|preview| preview.char_count as i64);
             let preview_content_kind = format_preview.map(|preview| preview.content_kind.as_str());

@@ -38,31 +38,38 @@ fn copy_database(
         return invalid("较新结构的数据库请使用新版程序导出");
     }
     let mut destination = Connection::open(target.join("qcclip.sqlite3"))?;
-    {
-        use rusqlite::backup::{Backup, StepResult};
-        let backup = Backup::new(&source, &mut destination)?;
-        let label = job.progress().label;
-        let mut retries = 0;
-        loop {
-            let step = backup.step(512)?;
-            let pages = backup.progress();
-            job.report(
-                label,
-                (pages.pagecount - pages.remaining) as u64,
-                pages.pagecount as u64,
-            )?;
-            match step {
-                StepResult::Done => break,
-                StepResult::More => retries = 0,
-                _ if retries < 100 => {
-                    retries += 1;
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                _ => return invalid("数据库正在使用，请稍后重试"),
+    copy_pages(job, &source, &mut destination)?;
+    destination.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")?;
+    Ok(())
+}
+
+pub(crate) fn copy_pages(
+    job: &super::PackageJob,
+    source: &Connection,
+    destination: &mut Connection,
+) -> Result<()> {
+    use rusqlite::backup::{Backup, StepResult};
+    let backup = Backup::new(source, destination)?;
+    let label = job.progress().label;
+    let mut retries = 0;
+    loop {
+        let step = backup.step(512)?;
+        let pages = backup.progress();
+        job.report(
+            label,
+            (pages.pagecount - pages.remaining) as u64,
+            pages.pagecount as u64,
+        )?;
+        match step {
+            StepResult::Done => break,
+            StepResult::More => retries = 0,
+            _ if retries < 100 => {
+                retries += 1;
+                std::thread::sleep(Duration::from_millis(10));
             }
+            _ => return invalid("数据库正在使用，请稍后重试"),
         }
     }
-    destination.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")?;
     Ok(())
 }
 

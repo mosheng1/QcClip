@@ -230,6 +230,42 @@ fn favorites_only_and_repeated_import_preserve_user_changes() {
 }
 
 #[test]
+fn migration_shares_only_identical_long_previews() {
+    let fixture = Fixture::new();
+    let text = "迁移😀".repeat(200);
+    fixture.favorite("a", &text, "全部", "");
+    fixture
+        .old
+        .execute(
+            "UPDATE favorites SET html_content=?1",
+            [format!("<b>{text}差异</b>")],
+        )
+        .unwrap();
+    fixture.migrate(MigrationOptions::default());
+    let db = fixture.connection();
+    let rows = db
+        .prepare("SELECT preview_shared,preview_text FROM clipboard_formats ORDER BY format_order")
+        .unwrap()
+        .query_map([], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (true, text.chars().take(128).collect()),
+            (false, format!("{text}差异"))
+        ]
+    );
+    assert_eq!(
+        db.query_row("SELECT preview_text FROM clipboard_items", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        text
+    );
+}
+
+#[test]
 fn raw_format_sets_do_not_merge_by_display_text() {
     let fixture = Fixture::new();
     fixture.favorite("a", "相同显示文本", "Work", "");
@@ -968,7 +1004,7 @@ fn record_reader_accepts_more_than_one_hundred_thousand_records() {
 }
 
 #[test]
-fn prepared_data_can_exceed_previous_memory_limit_and_is_cleaned_on_drop() {
+fn repeated_large_formats_share_staged_bytes_and_are_cleaned_on_drop() {
     let fixture = Fixture::new();
     let raw = vec![b'a'; 4 * 1024 * 1024];
     fixture.old.execute_batch("BEGIN;").unwrap();
@@ -987,7 +1023,7 @@ fn prepared_data_can_exceed_previous_memory_limit_and_is_cleaned_on_drop() {
     .unwrap();
     assert_eq!(prepared.preview.favorites, 129);
     let scratch_path = prepared._scratch.path().to_path_buf();
-    assert!(fs::metadata(&prepared.staged_path).unwrap().len() > 512 * 1024 * 1024);
+    assert!(fs::metadata(&prepared.staged_path).unwrap().len() < 8 * 1024 * 1024);
     let report = migrate(
         &prepared,
         MigrationOptions::default(),

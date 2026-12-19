@@ -17,6 +17,20 @@ pub struct ClipboardPreview {
     pub content_kind: ContentKind,
 }
 
+// 主预览保留全文，格式行只保存合并查询需要的前缀。
+pub(crate) fn stored_preview<'a>(
+    preview: &'a FormatPreview,
+    primary: &FormatPreview,
+) -> (&'a str, bool) {
+    let text = preview.text.as_str();
+    if text.len() > 512 && (std::ptr::eq(preview, primary) || text == primary.text) {
+        let end = text.char_indices().nth(128).map_or(text.len(), |(i, _)| i);
+        (&text[..end], true)
+    } else {
+        (text, false)
+    }
+}
+
 pub fn generate_preview(captured: &CapturedClipboard) -> Result<ClipboardPreview, CaptureError> {
     let formats = captured
         .formats
