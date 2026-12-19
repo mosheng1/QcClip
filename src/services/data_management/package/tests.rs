@@ -896,3 +896,42 @@ fn beta9_package_upgrades_text_and_bitmaps_before_merge() {
     );
     snapshot::validate(target.data_root(), &manifest).unwrap();
 }
+
+#[test]
+fn encrypted_stream_round_trip_across_chunks() {
+    let (_root, source) = service();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("multi.qcclip-data");
+    let mut bytes = vec![0; 2 * 1024 * 1024 + 135];
+    use crypto_box::aead::{OsRng, rand_core::RngCore};
+    OsRng.fill_bytes(&mut bytes);
+    let gallery = source.data_root.join("image_library");
+    fs::create_dir_all(&gallery).unwrap();
+    fs::write(gallery.join("test.png"), &bytes).unwrap();
+    source
+        .export_package(
+            &path,
+            &ExportOptions {
+                scope: Scope {
+                    gallery: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Some("测试密码"),
+        )
+        .unwrap();
+    let preview = source.preview_package(&path, Some("测试密码")).unwrap();
+    let package = source
+        .prepare_package(&preview, &preview.manifest.scope)
+        .unwrap();
+    assert_eq!(
+        fs::read(package.root().join("image_library/test.png")).unwrap(),
+        bytes
+    );
+    let mut damaged = fs::read(&path).unwrap();
+    let n = damaged.len();
+    damaged[n - 1] ^= 1;
+    fs::write(&path, damaged).unwrap();
+    assert!(source.inspect_package(&path, Some("测试密码")).is_err());
+}

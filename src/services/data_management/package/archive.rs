@@ -45,50 +45,6 @@ pub(super) fn write(
     path: &Path,
     password: Option<&str>,
 ) -> Result<()> {
-    let mut plain = tempfile::tempfile()?;
-    {
-        let mut output = zstd::stream::write::Encoder::new(&mut plain, 3)?;
-        let json = serde_json::to_vec(manifest)?;
-        output.write_all(&(json.len() as u32).to_le_bytes())?;
-        output.write_all(&json)?;
-        let files = super::super::managed_files(root)?;
-        let files: Vec<_> = files
-            .into_iter()
-            .filter(|p| {
-                !matches!(
-                    p.file_name().and_then(|n| n.to_str()),
-                    Some("qcclip.sqlite3-wal" | "qcclip.sqlite3-shm")
-                )
-            })
-            .collect();
-        if files.len() > 1_000_000 {
-            return invalid("数据包文件数量过多");
-        }
-        output.write_all(&(files.len() as u32).to_le_bytes())?;
-        let mut total = 0u64;
-        for file in files {
-            let name = file
-                .strip_prefix(root)
-                .map_err(|_| super::Error::Message("数据包文件路径无效".into()))?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let length = fs::metadata(&file)?.len();
-            total = total
-                .checked_add(length)
-                .ok_or_else(|| super::Error::Message("数据包大小溢出".into()))?;
-            if length > super::super::MAX_ENTRY_BYTES || total > MAX_TOTAL {
-                return invalid("数据包超过支持的大小");
-            }
-            output.write_all(&(name.len() as u32).to_le_bytes())?;
-            output.write_all(&length.to_le_bytes())?;
-            output.write_all(&super::super::hash_file(&file)?)?;
-            output.write_all(name.as_bytes())?;
-            io::copy(&mut File::open(file)?, &mut output)?;
-        }
-        output.finish()?;
-    }
-    use std::io::{Seek, SeekFrom};
-    plain.seek(SeekFrom::Start(0))?;
     let mut output = atomic_write_file::AtomicWriteFile::open(path)?;
     output.write_all(MAGIC)?;
     output.write_all(&[u8::from(password.is_some())])?;
@@ -103,37 +59,133 @@ pub(super) fn write(
         let cipher = XChaCha20Poly1305::new_from_slice(derived.as_ref())
             .map_err(|_| super::Error::Message("数据包密钥无效".into()))?;
         let header = [MAGIC, &[1], &salt, &prefix].concat();
-        let mut index = 0u64;
-        let mut buffer = Zeroizing::new(vec![0; CHUNK]);
-        loop {
-            let length = plain.read(&mut buffer)?;
-            let final_chunk = length == 0;
-            let mut nonce = [0; 24];
-            nonce[..16].copy_from_slice(&prefix);
-            nonce[16..].copy_from_slice(&index.to_le_bytes());
-            let aad = [&header[..], &index.to_le_bytes(), &[u8::from(final_chunk)]].concat();
-            let encrypted = cipher
-                .encrypt(
-                    XNonce::from_slice(&nonce),
-                    Payload {
-                        msg: &buffer[..length],
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| super::Error::Message("数据包加密失败".into()))?;
-            output.write_all(&(encrypted.len() as u32).to_le_bytes())?;
-            output.write_all(&encrypted)?;
-            if final_chunk {
-                break;
-            }
-            index += 1;
-        }
+        let mut encrypted = EncryptWriter {
+            output: &mut output,
+            cipher,
+            prefix,
+            header,
+            index: 0,
+            buffer: Zeroizing::new(Vec::with_capacity(CHUNK)),
+        };
+        pack(root, manifest, &mut encrypted)?;
+        encrypted.flush()?;
+        encrypted.block()?;
     } else {
-        io::copy(&mut plain, &mut output)?;
+        pack(root, manifest, &mut output)?;
     }
     output.as_file().sync_all()?;
     output.commit()?;
     Ok(())
+}
+
+fn pack(root: &Path, manifest: &Manifest, writer: &mut dyn Write) -> Result<()> {
+    let mut output = zstd::stream::write::Encoder::new(writer, 3)?;
+    let json = serde_json::to_vec(manifest)?;
+    output.write_all(&(json.len() as u32).to_le_bytes())?;
+    output.write_all(&json)?;
+    let files = super::super::managed_files(root)?;
+    let files: Vec<_> = files
+        .into_iter()
+        .filter(|p| {
+            !matches!(
+                p.file_name().and_then(|n| n.to_str()),
+                Some("qcclip.sqlite3-wal" | "qcclip.sqlite3-shm")
+            )
+        })
+        .collect();
+    if files.len() > 1_000_000 {
+        return invalid("数据包文件数量过多");
+    }
+    output.write_all(&(files.len() as u32).to_le_bytes())?;
+    let mut total = 0u64;
+    for file in files {
+        let name = file
+            .strip_prefix(root)
+            .map_err(|_| super::Error::Message("数据包文件路径无效".into()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let length = fs::metadata(&file)?.len();
+        total = total
+            .checked_add(length)
+            .ok_or_else(|| super::Error::Message("数据包大小溢出".into()))?;
+        if length > super::super::MAX_ENTRY_BYTES || total > MAX_TOTAL {
+            return invalid("数据包超过支持的大小");
+        }
+        output.write_all(&(name.len() as u32).to_le_bytes())?;
+        output.write_all(&length.to_le_bytes())?;
+        // PKG2 在正文前保存物理文件哈希；小文件一次读取，大文件保持有界内存。
+        if length <= CHUNK as u64 {
+            use sha2::{Digest, Sha256};
+            let mut bytes = vec![0; length as usize];
+            File::open(&file)?.read_exact(&mut bytes)?;
+            output.write_all(&Sha256::digest(&bytes))?;
+            output.write_all(name.as_bytes())?;
+            output.write_all(&bytes)?;
+        } else {
+            output.write_all(&super::super::hash_file(&file)?)?;
+            output.write_all(name.as_bytes())?;
+            if io::copy(&mut File::open(file)?, &mut output)? != length {
+                return invalid("打包时资源大小发生变化");
+            }
+        }
+    }
+    output.finish()?;
+    Ok(())
+}
+
+// 保持 PKG2 的分块边界；空块认证流结束，写入失败时不发布目标文件。
+struct EncryptWriter<'a> {
+    output: &'a mut dyn Write,
+    cipher: XChaCha20Poly1305,
+    prefix: [u8; 16],
+    header: Vec<u8>,
+    index: u64,
+    buffer: Zeroizing<Vec<u8>>,
+}
+impl EncryptWriter<'_> {
+    fn block(&mut self) -> io::Result<()> {
+        let mut nonce = [0; 24];
+        nonce[..16].copy_from_slice(&self.prefix);
+        nonce[16..].copy_from_slice(&self.index.to_le_bytes());
+        let aad = [
+            self.header.as_slice(),
+            &self.index.to_le_bytes(),
+            &[u8::from(self.buffer.is_empty())],
+        ]
+        .concat();
+        let encrypted = self
+            .cipher
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &self.buffer,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| io::Error::other("数据包加密失败"))?;
+        self.output
+            .write_all(&(encrypted.len() as u32).to_le_bytes())?;
+        self.output.write_all(&encrypted)?;
+        self.index += 1;
+        self.buffer.clear();
+        Ok(())
+    }
+}
+impl Write for EncryptWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = bytes.len().min(CHUNK - self.buffer.len());
+        self.buffer.extend_from_slice(&bytes[..n]);
+        if self.buffer.len() == CHUNK {
+            self.block()?;
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.buffer.is_empty() {
+            self.block()?;
+        }
+        self.output.flush()
+    }
 }
 
 // 只在解码器需要更多输入时读取下一块；完整导入必须消费到已认证的结束块。

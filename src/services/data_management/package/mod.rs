@@ -134,7 +134,7 @@ impl DataManagementService {
         if super::path_is_within_root(destination, &self.data_root)? {
             return invalid("导出文件不能保存在应用数据目录内");
         }
-        let directory = tempfile::tempdir()?;
+        let directory = tempfile::tempdir_in(&self.data_root)?;
         let manifest = crate::services::data_runtime::with_exclusive_operation(|| {
             snapshot::export(self, directory.path(), options)
         })?;
@@ -242,7 +242,7 @@ impl DataManagementService {
                 }
                 recover_switch(&self.data_root)?;
                 let backup = if keep_backup {
-                    let current = tempfile::tempdir()?;
+                    let current = tempfile::tempdir_in(&self.data_root)?;
                     snapshot::copy_current(self, current.path())?;
                     let backup = self.data_root.join(".package-backups").join(format!(
                         "before-import-{}.qcclip-data",

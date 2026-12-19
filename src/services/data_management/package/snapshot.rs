@@ -43,6 +43,12 @@ pub(super) fn export(
     root: &Path,
     options: &ExportOptions,
 ) -> Result<Manifest> {
+    if !options.scope.history && !options.scope.favorites {
+        // 仅设置或图库时，包仍需携带一个有效的空数据库。
+        Database::open(root.join("qcclip.sqlite3"))?;
+        copy_options(service, root, options)?;
+        return manifest(root, options.scope.clone(), false);
+    }
     copy_database(service, root)?;
     let mut db = Connection::open(root.join("qcclip.sqlite3"))?;
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
@@ -101,16 +107,12 @@ pub(super) fn export(
             }
         }
     }
+    resources.sort_unstable();
+    resources.dedup();
     for relative in resources {
         copy_file(&service.data_root, root, &relative)?;
     }
-    if options.scope.settings && service.data_root.join("config.json").is_file() {
-        copy_file(&service.data_root, root, "config.json")?;
-        copy_directory(&service.data_root, root, "sound")?;
-    }
-    if options.scope.gallery {
-        copy_directory(&service.data_root, root, "image_library")?;
-    }
+    copy_options(service, root, options)?;
     db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
     drop(db);
     manifest(
@@ -118,6 +120,21 @@ pub(super) fn export(
         options.scope.clone(),
         options.history_days.is_some() || !options.favorite_tags.is_empty(),
     )
+}
+
+fn copy_options(
+    service: &DataManagementService,
+    root: &Path,
+    options: &ExportOptions,
+) -> Result<()> {
+    if options.scope.settings && service.data_root.join("config.json").is_file() {
+        copy_file(&service.data_root, root, "config.json")?;
+        copy_directory(&service.data_root, root, "sound")?;
+    }
+    if options.scope.gallery {
+        copy_directory(&service.data_root, root, "image_library")?;
+    }
+    Ok(())
 }
 
 pub(super) fn manifest(root: &Path, scope: Scope, filtered: bool) -> Result<Manifest> {
@@ -159,7 +176,7 @@ pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
     }
     let store = RawBlobStore::new(root).map_err(super::DataManagementError::Storage)?;
     let mut statement =
-        connection.prepare("SELECT sha256, byte_length, relative_path FROM binary_blobs")?;
+        connection.prepare("SELECT sha256, byte_length, relative_path FROM binary_blobs b WHERE NOT EXISTS(SELECT 1 FROM clipboard_formats f WHERE f.blob_id=b.id AND f.dib_recipe IS NOT NULL)")?;
     for row in statement.query_map([], |r| {
         Ok((
             r.get::<_, Vec<u8>>(0)?,
@@ -191,6 +208,7 @@ pub(super) fn validate(root: &Path, manifest: &Manifest) -> Result<()> {
     if mismatch {
         return invalid("数据包资源与剪贴板格式不一致");
     }
+    // 共享位图的 read 已校验基础资源的长度及哈希，再逐条校验还原结果。
     let mut shared=connection.prepare("SELECT b.sha256,b.byte_length,b.relative_path,f.dib_recipe,f.byte_length,f.data_hash FROM clipboard_formats f JOIN binary_blobs b ON b.id=f.blob_id WHERE f.dib_recipe IS NOT NULL")?;
     let mut shared_rows = shared.query([])?;
     while let Some(row) = shared_rows.next()? {
@@ -241,6 +259,16 @@ pub(super) fn copy_file(source: &Path, target: &Path, relative: &str) -> Result<
     let target = super::super::safe_join(target, relative)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
+    }
+    // 原始资源按内容寻址且不可变，同盘时用链接固定快照，普通配置和图库始终复制。
+    if Path::new(relative).parent() == Some(Path::new("data"))
+        && matches!(
+            path.extension().and_then(|x| x.to_str()),
+            Some("zst" | "bin")
+        )
+        && fs::hard_link(&path, &target).is_ok()
+    {
+        return Ok(());
     }
     fs::copy(path, target)?;
     Ok(())
