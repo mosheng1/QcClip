@@ -357,7 +357,7 @@ pub(super) fn read(
     let Some(mut input) = decoder(path, password)? else {
         super::super::extract_archive(path, root)?;
         crate::services::database::Database::open(root.join("qcclip.sqlite3"))?;
-        return super::snapshot::manifest(
+        let mut manifest = super::snapshot::manifest(
             root,
             Scope {
                 history: true,
@@ -366,7 +366,10 @@ pub(super) fn read(
                 gallery: root.join("image_library").is_dir(),
             },
             false,
-        );
+        )?;
+        // 已发布的 DATA1 是包含迁移指纹的整库快照。
+        manifest.full_backup = true;
+        return Ok(manifest);
     };
     let manifest = manifest(&mut input)?;
     let count = super::super::read_u32(&mut input)?;

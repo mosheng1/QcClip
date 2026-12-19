@@ -79,6 +79,8 @@ pub(crate) struct Manifest {
     pub history_count: u64,
     pub favorite_count: u64,
     pub filtered: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_backup: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +241,28 @@ impl DataManagementService {
         archive::is_encrypted(path)
     }
 
+    // 调用方已持有独占数据锁，快照和后续写入之间不得有其他写入。
+    pub(crate) fn backup_current(&self, job: &PackageJob, backup: &Path) -> Result<()> {
+        let current = tempfile::tempdir_in(&self.data_root)?;
+        job.report("package.backing_up", 0, 0)?;
+        snapshot::copy_current(job, self, current.path())?;
+        if let Some(parent) = backup.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut manifest = snapshot::manifest(
+            current.path(),
+            Scope {
+                history: true,
+                favorites: true,
+                settings: true,
+                gallery: true,
+            },
+            false,
+        )?;
+        manifest.full_backup = true;
+        archive::write(job, true, current.path(), &manifest, backup, None)
+    }
+
     pub(crate) fn import_package(
         &self,
         job: &PackageJob,
@@ -266,30 +290,23 @@ impl DataManagementService {
                 }
                 recover_switch(&self.data_root)?;
                 let backup = if keep_backup {
-                    let current = tempfile::tempdir_in(&self.data_root)?;
-                    job.report("package.backing_up", 0, 0)?;
-                    snapshot::copy_current(job, self, current.path())?;
                     let backup = self.data_root.join(".package-backups").join(format!(
                         "before-import-{}.qcclip-data",
                         uuid::Uuid::new_v4()
                     ));
-                    fs::create_dir_all(backup.parent().unwrap())?;
-                    let manifest = snapshot::manifest(
-                        current.path(),
-                        Scope {
-                            history: true,
-                            favorites: true,
-                            settings: true,
-                            gallery: true,
-                        },
-                        false,
-                    )?;
-                    archive::write(job, true, current.path(), &manifest, &backup, None)?;
+                    self.backup_current(job, &backup)?;
                     Some(backup)
                 } else {
                     None
                 };
-                snapshot::merge(job, self, package.root(), scope, mode)?;
+                snapshot::merge(
+                    job,
+                    self,
+                    package.root(),
+                    scope,
+                    mode,
+                    package.manifest.full_backup,
+                )?;
                 Ok::<_, Error>(backup)
             });
         Ok((result?, guard))

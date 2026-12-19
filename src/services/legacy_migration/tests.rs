@@ -96,7 +96,14 @@ impl Fixture {
 
     fn migrate(&self, options: MigrationOptions) -> MigrationReport {
         let prepared = prepare(&self.old_root, &self.new_root, options).expect("分析失败");
-        migrate(&prepared, options, &self.service, &AtomicUsize::new(0)).expect("迁移失败")
+        migrate(
+            &prepared,
+            options,
+            &self.service,
+            &PackageJob::default(),
+            false,
+        )
+        .expect("迁移失败")
     }
 
     fn count(&self, table: &str) -> i64 {
@@ -174,7 +181,14 @@ fn favorites_only_and_repeated_import_preserve_user_changes() {
     let report = fixture.migrate(MigrationOptions::default());
     assert_eq!(fixture.count("clipboard_history"), 0);
     assert_eq!(fixture.count("tags"), 0);
-    assert!(report.backup.is_file());
+    assert!(report.backup.is_none());
+    assert!(
+        !fixture
+            ._directory
+            .path()
+            .join("new-migration-backups")
+            .exists()
+    );
     assert_eq!(
         fixture
             .connection()
@@ -318,7 +332,8 @@ fn image_cache_is_converted_and_missing_images_are_skipped() {
         &prepared,
         MigrationOptions::default(),
         &fixture.service,
-        &AtomicUsize::new(0),
+        &PackageJob::default(),
+        false,
     )
     .unwrap();
     assert_eq!(fixture.count("favorites"), 1);
@@ -353,7 +368,8 @@ fn transaction_failure_rolls_back_records_and_new_blob_files() {
             &prepared,
             MigrationOptions::default(),
             &fixture.service,
-            &AtomicUsize::new(0)
+            &PackageJob::default(),
+            false
         )
         .is_err()
     );
@@ -383,12 +399,14 @@ fn transaction_failure_rolls_back_records_and_new_blob_files() {
 }
 
 #[test]
-fn backup_can_restore_the_pre_migration_database() {
+fn published_backup_can_restore_the_pre_migration_database() {
     let fixture = Fixture::new();
+    let path = fixture._directory.path().join("data1.qcclip-data");
+    fixture.service.export_data(&path).unwrap();
     fixture.favorite("a", "待迁移", "全部", "");
-    let report = fixture.migrate(MigrationOptions::default());
+    fixture.migrate(MigrationOptions::default());
     assert_eq!(fixture.count("favorites"), 1);
-    fixture.service.stage_import(&report.backup).unwrap();
+    fixture.service.stage_import(&path).unwrap();
     assert!(super::super::data_management::apply_pending_import(&fixture.new_root).unwrap());
     assert_eq!(fixture.count("favorites"), 0);
 }
@@ -415,7 +433,8 @@ fn zip_input_and_directory_input_share_import_identity() {
             &prepared,
             MigrationOptions::default(),
             &fixture.service,
-            &AtomicUsize::new(0)
+            &PackageJob::default(),
+            false
         )
         .unwrap()
         .skipped,
@@ -487,7 +506,8 @@ fn snapshot_includes_wal_without_changing_source_database() {
         &prepared,
         MigrationOptions::default(),
         &fixture.service,
-        &AtomicUsize::new(0),
+        &PackageJob::default(),
+        false,
     )
     .unwrap();
     assert_eq!(fixture.count("favorites"), 1);
@@ -524,7 +544,8 @@ fn existing_tag_color_and_notes_are_preserved_when_merging() {
         &prepared,
         MigrationOptions::default(),
         &fixture.service,
-        &AtomicUsize::new(0),
+        &PackageJob::default(),
+        false,
     )
     .unwrap();
     assert_eq!(report.added_tags, 0);
@@ -604,7 +625,8 @@ fn source_icons_are_migrated_and_deduplicated_from_directory_and_zip() {
                 favorites: false,
             },
             &fixture.service,
-            &AtomicUsize::new(0),
+            &PackageJob::default(),
+            false,
         )
         .unwrap();
         assert_eq!(report.imported_icons, 2);
@@ -861,7 +883,8 @@ fn transaction_failure_removes_new_icons_but_preserves_existing_files() {
                     favorites: true
                 },
                 &fixture.service,
-                &AtomicUsize::new(0)
+                &PackageJob::default(),
+                false
             )
             .is_err()
         );
@@ -917,11 +940,19 @@ fn favorites_analysis_does_not_read_unselected_history_or_groups_for_history_onl
                 favorites: true
             },
             &fixture.service,
-            &AtomicUsize::new(0)
+            &PackageJob::default(),
+            false
         )
         .is_err()
     );
-    migrate(&prepared, options, &fixture.service, &AtomicUsize::new(0)).unwrap();
+    migrate(
+        &prepared,
+        options,
+        &fixture.service,
+        &PackageJob::default(),
+        false,
+    )
+    .unwrap();
     assert_eq!(fixture.count("favorites"), 1);
 
     let history_fixture = Fixture::new();
@@ -982,7 +1013,8 @@ fn oversized_raw_formats_and_excess_format_counts_skip_only_affected_records() {
         &prepared,
         MigrationOptions::default(),
         &fixture.service,
-        &AtomicUsize::new(0),
+        &PackageJob::default(),
+        false,
     )
     .unwrap();
     assert_eq!((report.added_favorites, report.skipped), (1, 3));
@@ -1028,7 +1060,8 @@ fn repeated_large_formats_share_staged_bytes_and_are_cleaned_on_drop() {
         &prepared,
         MigrationOptions::default(),
         &fixture.service,
-        &AtomicUsize::new(0),
+        &PackageJob::default(),
+        false,
     )
     .unwrap();
     assert_eq!((report.added_contents, report.merged_contents), (1, 128));
@@ -1118,7 +1151,8 @@ fn missing_staged_format_rolls_back_without_leaving_imported_data() {
             &prepared,
             MigrationOptions::default(),
             &fixture.service,
-            &AtomicUsize::new(0)
+            &PackageJob::default(),
+            false
         ),
         Err(MigrationError::RolledBack { .. })
     ));
@@ -1150,7 +1184,14 @@ fn legacy_migration_latency() {
         let analysis = start.elapsed();
         let size = fs::metadata(&prepared.staged_path).unwrap().len();
         let apply = Instant::now();
-        let report = migrate(&prepared, options, &fixture.service, &AtomicUsize::new(0)).unwrap();
+        let report = migrate(
+            &prepared,
+            options,
+            &fixture.service,
+            &PackageJob::default(),
+            false,
+        )
+        .unwrap();
         let elapsed = apply.elapsed();
         let shared: i64 = fixture
             .connection()
@@ -1170,38 +1211,62 @@ fn legacy_migration_latency() {
 }
 
 #[test]
-#[ignore = "排查替换迁移前备份后再次迁移的行为"]
 fn restore_migration_backup_through_package() {
-    use crate::services::data_management::package::{ImportMode, PackageJob, Scope};
-    let fixture = Fixture::new();
-    fixture.favorite("a", "待迁移", "全部", "");
-    let report = fixture.migrate(MigrationOptions::default());
-    let scope = Scope {
-        history: true,
-        favorites: true,
-        ..Default::default()
-    };
-    let job = PackageJob::default();
-    let preview = fixture
-        .service
-        .preview_package(&report.backup, None)
+    use crate::services::data_management::package::{ImportMode, Scope};
+    for old_format in [false, true] {
+        let fixture = Fixture::new();
+        let options = MigrationOptions::default();
+        fixture.favorite("a", "已有收藏", "全部", "");
+        fixture.migrate(options);
+        let old_path = fixture._directory.path().join("old.qcclip-data");
+        if old_format {
+            fixture.service.export_data(&old_path).unwrap();
+        }
+        fixture.favorite("b", "待迁移", "全部", "");
+        let prepared = prepare(&fixture.old_root, &fixture.new_root, options).unwrap();
+        assert!(prepared.local_data);
+        let report = migrate(
+            &prepared,
+            options,
+            &fixture.service,
+            &PackageJob::default(),
+            !old_format,
+        )
         .unwrap();
-    let package = fixture
-        .service
-        .prepare_package(&job, &preview, &scope)
-        .unwrap();
-    drop(
-        fixture
+        let path = report.backup.unwrap_or(old_path);
+        let preview = fixture.service.preview_package(&path, None).unwrap();
+        let scope = Scope {
+            history: true,
+            favorites: true,
+            ..Default::default()
+        };
+        let package = fixture
             .service
-            .import_package(&job, &package, &scope, ImportMode::Replace, false)
-            .unwrap(),
-    );
-    assert_eq!(fixture.count("favorites"), 0);
-    println!("恢复后迁移指纹 {}", fixture.count("legacy_import_records"));
-    let repeated = fixture.migrate(MigrationOptions::default());
-    println!(
-        "再迁移新增收藏 {}，跳过 {}",
-        repeated.added_favorites, repeated.skipped
-    );
-    assert_eq!(fixture.count("favorites"), 1);
+            .prepare_package(&PackageJob::default(), &preview, &scope)
+            .unwrap();
+        let restore = |mode, scope: &Scope| {
+            drop(
+                fixture
+                    .service
+                    .import_package(&PackageJob::default(), &package, scope, mode, false)
+                    .unwrap(),
+            );
+        };
+        restore(ImportMode::Merge, &scope);
+        assert_eq!(fixture.count("legacy_import_records"), 2);
+        restore(
+            ImportMode::Replace,
+            &Scope {
+                history: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(fixture.count("legacy_import_records"), 2);
+        restore(ImportMode::Replace, &scope);
+        assert_eq!(fixture.count("favorites"), 1);
+        assert_eq!(fixture.count("legacy_import_records"), 1);
+        let repeated = fixture.migrate(options);
+        assert_eq!((repeated.added_favorites, repeated.skipped), (1, 1));
+        assert_eq!(fixture.count("favorites"), 2);
+    }
 }

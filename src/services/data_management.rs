@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(test)]
 use atomic_write_file::AtomicWriteFile;
 use gpui::{App, Global};
 use rusqlite::Connection;
@@ -590,6 +591,7 @@ impl DataManagementService {
         })
     }
 
+    #[cfg(test)]
     pub fn export_data(&self, destination: &Path) -> Result<(), DataManagementError> {
         let _operation = super::data_runtime::begin_operation()
             .map_err(|_| DataManagementError::DataSwitching)?;

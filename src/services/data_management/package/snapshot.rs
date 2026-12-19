@@ -180,6 +180,7 @@ pub(super) fn manifest(root: &Path, scope: Scope, filtered: bool) -> Result<Mani
     let connection = Connection::open(root.join("qcclip.sqlite3"))?;
     Ok(Manifest {
         version: 2,
+        full_backup: false,
         created_at: chrono::Utc::now().timestamp_millis(),
         scope,
         history_count: connection.query_row("SELECT COUNT(*) FROM clipboard_history", [], |r| {
@@ -448,6 +449,7 @@ pub(super) fn merge(
     source: &Path,
     scope: &Scope,
     mode: ImportMode,
+    full_backup: bool,
 ) -> Result<()> {
     job.report("package.merging", 0, 0)?;
     let target = service.data_root();
@@ -463,6 +465,15 @@ pub(super) fn merge(
         let tx = db.transaction()?;
         if scope.history || scope.favorites {
             merge_rows(&tx, source, scope, mode)?;
+            // 旧指纹不含可分辨的范围，只有同时恢复两个列表才能替换整个迁移记录表。
+            if full_backup && mode == ImportMode::Replace && scope.history && scope.favorites {
+                tx.execute_batch(
+                    "DELETE FROM main.legacy_import_records;
+                     INSERT INTO main.legacy_import_records(source_key,item_id,imported_at)
+                     SELECT r.source_key, m.local_id, r.imported_at FROM incoming.legacy_import_records r
+                     LEFT JOIN selected_items m ON m.source_id=r.item_id;",
+                )?;
+            }
             install_resources(job, &tx, source, target, &mut added)?;
             let (new,reused)=tx.query_row("SELECT count(*) FILTER (WHERE NOT existing),count(*) FILTER(WHERE existing) FROM selected_items",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
             job.counts(new as u64, reused as u64, added.len() as u64);

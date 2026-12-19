@@ -1162,7 +1162,8 @@ fn cancelled_package_keeps_existing_output_and_collections() {
             &target,
             source.data_root(),
             &favorites(),
-            ImportMode::Replace
+            ImportMode::Replace,
+            false,
         ),
         Err(Error::Cancelled)
     ));

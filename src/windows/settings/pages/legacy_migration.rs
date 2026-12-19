@@ -4,14 +4,7 @@ use super::super::{
 };
 use crate::windows::notification::{NotificationLevel, NotificationService};
 use gpui_component::tooltip::ManagedTooltipExt as _;
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, div};
@@ -23,7 +16,10 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use super::super::SettingsWindowView;
-use crate::services::{data_management::DataManagementService, legacy_migration};
+use crate::services::{
+    data_management::{DataManagementService, package::PackageJob},
+    legacy_migration,
+};
 
 impl SettingsWindowView {
     pub(in crate::windows::settings) fn open_legacy_migration(
@@ -187,33 +183,61 @@ impl SettingsWindowView {
                 }
                 section = section.child(warnings);
             }
-            if let Some(progress) = &self.legacy_progress {
-                section = section.child(div().text_sm().child(translator.translate_with_args(
-                    "migration.progress",
-                    &[
-                        ("done", progress.load(Ordering::Relaxed).to_string()),
-                        (
-                            "total",
+            if let Some(job) = &self.legacy_progress {
+                let status = job.progress();
+                if !status.label.is_empty() {
+                    section = section.child(translator.translate(status.label));
+                }
+                if status.total > 0 {
+                    section = section.child(div().text_sm().child(translator.translate_with_args(
+                        "migration.progress",
+                        &[
+                            ("done", status.done.to_string()),
+                            ("total", status.total.to_string()),
+                        ],
+                    )));
+                }
+            } else {
+                if prepared.local_data {
+                    let backup_view = view.clone();
+                    section = section.child(
+                        Checkbox::new("legacy-backup")
+                            .label(translator.translate("migration.backup_option"))
+                            .checked(self.legacy_keep_backup)
+                            .disabled(self.data_busy)
+                            .on_click(move |checked, _, cx| {
+                                backup_view.update(cx, |v, cx| {
+                                    v.legacy_keep_backup = *checked;
+                                    cx.notify();
+                                })
+                            }),
+                    );
+                }
+                section = section.child(div().text_xs().text_color(theme.muted_foreground).child(
+                    translator.translate_with_args(
+                        "migration.confirmation",
+                        &[(
+                            "count",
                             prepared.selected_count(self.legacy_options).to_string(),
-                        ),
-                    ],
-                )));
+                        )],
+                    ),
+                ));
             }
         }
         if let Some(report) = &self.legacy_report {
-            let backup = report.backup.display().to_string();
-            let tooltip = backup.clone();
-            let folder = report.backup.parent().map(std::path::Path::to_path_buf);
-            let open_label = translator.translate("migration.open_backup");
-            section = section
-                .child(
-                    div()
-                        .w_full()
-                        .text_sm()
-                        .text_color(theme.success)
-                        .child(migration_result_message(report, &translator)),
-                )
-                .child(
+            section = section.child(
+                div()
+                    .w_full()
+                    .text_sm()
+                    .text_color(theme.success)
+                    .child(migration_result_message(report, &translator)),
+            );
+            if let Some(path) = &report.backup {
+                let backup = path.display().to_string();
+                let tooltip = backup.clone();
+                let folder = path.parent().map(std::path::Path::to_path_buf);
+                let open_label = translator.translate("migration.open_backup");
+                section = section.child(
                     h_flex()
                         .w_full()
                         .min_w_0()
@@ -259,6 +283,7 @@ impl SettingsWindowView {
                                 }),
                         ),
                 );
+            }
         }
         if let Some(error) = &self.legacy_error {
             section = section.child(
@@ -297,7 +322,11 @@ impl SettingsWindowView {
                                     || !self.legacy_options.history
                                         && !self.legacy_options.favorites,
                             )
-                            .label(translator.translate("migration.confirm"))
+                            .label(translator.translate(if self.legacy_keep_backup {
+                                "migration.backup_confirm"
+                            } else {
+                                "migration.confirm"
+                            }))
                             .on_click(move |_, _, cx| start_migration(import_view.clone(), cx)),
                     ),
             );
@@ -462,6 +491,7 @@ pub(in crate::windows::settings) fn start_source_analysis(
                         level,
                         cx,
                     );
+                    view.legacy_keep_backup = prepared.local_data;
                     view.legacy_migration = Some(Arc::new(prepared));
                 }
                 Err(error) => {
@@ -492,29 +522,14 @@ fn start_migration(view: Entity<SettingsWindowView>, cx: &mut App) {
         return;
     }
     let translator = crate::i18n::translator(cx);
-    let dialog = rfd::AsyncMessageDialog::new()
-        .set_title(translator.translate("migration.scope"))
-        .set_description(translator.translate_with_args(
-            "migration.confirmation",
-            &[("count", prepared.selected_count(options).to_string())],
-        ))
-        .set_level(rfd::MessageLevel::Warning)
-        .set_buttons(rfd::MessageButtons::OkCancel);
+    let keep_backup = view.read(cx).legacy_keep_backup;
     view.update(cx, |view, cx| {
         view.data_busy = true;
         view.legacy_error = None;
         cx.notify();
     });
     cx.spawn(async move |cx| {
-        if dialog.show().await != rfd::MessageDialogResult::Ok {
-            view.update(cx, |view, cx| {
-                view.data_busy = false;
-                cx.notify();
-            });
-            cx.update(crate::windows::main::MainWindowService::finish_blocking_operation);
-            return;
-        }
-        let progress = Arc::new(AtomicUsize::new(0));
+        let progress = PackageJob::default();
         view.update(cx, |view, cx| {
             view.legacy_progress = Some(progress.clone());
             cx.notify();
@@ -542,9 +557,9 @@ fn start_migration(view: Entity<SettingsWindowView>, cx: &mut App) {
         });
         let result = cx
             .background_executor()
-            .spawn(
-                async move { legacy_migration::migrate(&prepared, options, &service, &progress) },
-            )
+            .spawn(async move {
+                legacy_migration::migrate(&prepared, options, &service, &progress, keep_backup)
+            })
             .await;
         cx.update(|cx| {
             if result.is_ok() {

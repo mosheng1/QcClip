@@ -3,7 +3,6 @@ use std::{
     fs::{self, File},
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -62,9 +61,7 @@ pub(crate) enum MigrationError {
     Storage(#[from] super::storage::RawBlobError),
     #[error("{0}")]
     Package(#[from] package::Error),
-    #[error("迁移前备份失败：{0}")]
-    Backup(#[from] super::data_management::DataManagementError),
-    #[error("迁移未提交，数据库事务已回滚：{cause}。迁移前备份：{backup}")]
+    #[error("迁移未提交，数据库事务已回滚：{cause}{backup}")]
     RolledBack { cause: String, backup: String },
 }
 
@@ -107,6 +104,7 @@ impl MigrationPreview {
 pub(crate) struct PreparedMigration {
     pub(crate) source: PathBuf,
     pub(crate) preview: MigrationPreview,
+    pub(crate) local_data: bool,
     groups: Vec<LegacyGroup>,
     staged_path: PathBuf,
     options: MigrationOptions,
@@ -169,7 +167,7 @@ pub(crate) struct MigrationReport {
     pub(crate) added_tags: usize,
     pub(crate) imported_icons: usize,
     pub(crate) skipped: usize,
-    pub(crate) backup: PathBuf,
+    pub(crate) backup: Option<PathBuf>,
 }
 
 pub(crate) fn detect_source() -> Option<PathBuf> {
@@ -409,6 +407,10 @@ pub(crate) fn prepare(
     staged.finish()?;
     preview.groups = groups.len();
     Ok(PreparedMigration {
+        local_data: destination_connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clipboard_history) OR EXISTS(SELECT 1 FROM favorites) OR EXISTS(SELECT 1 FROM tags)",
+            [], |r| r.get(0),
+        )?,
         source: source.to_path_buf(),
         preview,
         groups,
@@ -1049,7 +1051,8 @@ pub(crate) fn migrate(
     prepared: &PreparedMigration,
     options: MigrationOptions,
     service: &DataManagementService,
-    progress: &AtomicUsize,
+    job: &PackageJob,
+    keep_backup: bool,
 ) -> Result<MigrationReport, MigrationError> {
     if !options.history && !options.favorites {
         return Err(MigrationError::Invalid(
@@ -1068,14 +1071,19 @@ pub(crate) fn migrate(
         let database = Database::open(root.join("qcclip.sqlite3"))?;
         let mut connection = database.connect_rewrite()?;
         let store = RawBlobStore::new(root)?;
-        let parent = root
-            .parent()
-            .ok_or_else(|| MigrationError::Invalid("无法确定备份目录".to_owned()))?;
-        let folder = root.file_name().unwrap_or_default().to_string_lossy();
-        let backup = parent
-            .join(format!("{folder}-migration-backups"))
-            .join(format!("before-legacy-{}.qcclip-data", Uuid::new_v4()));
-        service.export_data(&backup)?;
+        let backup = if keep_backup {
+            let parent = root
+                .parent()
+                .ok_or_else(|| MigrationError::Invalid("无法确定备份目录".to_owned()))?;
+            let folder = root.file_name().unwrap_or_default().to_string_lossy();
+            let path = parent
+                .join(format!("{folder}-migration-backups"))
+                .join(format!("before-legacy-{}.qcclip-data", Uuid::new_v4()));
+            service.backup_current(job, &path)?;
+            Some(path)
+        } else {
+            None
+        };
         let mut report = MigrationReport {
             backup,
             skipped: prepared.preview.skipped,
@@ -1083,6 +1091,8 @@ pub(crate) fn migrate(
         };
         let mut new_blobs = Vec::new();
         let result = (|| {
+            let total = prepared.selected_count(options) as u64;
+            job.report("migration.merging", 0, total)?;
             let transaction =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             transaction.execute_batch(LEDGER_SCHEMA)?;
@@ -1120,7 +1130,7 @@ pub(crate) fn migrate(
                         _ => false,
                     };
                     if !filled { report.skipped += 1; }
-                    progress.store(completed, Ordering::Relaxed); return Ok(());
+                    job.report("migration.merging", completed as u64, total)?; return Ok(());
                 }
                 let record = staged.load_record(id)?;
                 let item_id = import_content(&transaction, &record, &store, root, now, &mut new_blobs, &mut report)?;
@@ -1142,7 +1152,7 @@ pub(crate) fn migrate(
                     import_title(&transaction, item_id, &record.legacy.title, now)?;
                 }
                 transaction.execute("INSERT INTO legacy_import_records (source_key, item_id, imported_at) VALUES (?1, ?2, ?3)", params![record.source_key, item_id, now])?;
-                progress.store(completed, Ordering::Relaxed);
+                job.report("migration.merging", completed as u64, total)?;
                 Ok(())
             })?;
             drop(lookup);
@@ -1151,6 +1161,7 @@ pub(crate) fn migrate(
                     "暂存记录数量与迁移预览不一致".to_owned(),
                 ));
             }
+            job.commit()?;
             transaction.commit()?;
             Ok::<_, MigrationError>(())
         })();
@@ -1162,7 +1173,11 @@ pub(crate) fn migrate(
             }
             return Err(MigrationError::RolledBack {
                 cause: error.to_string(),
-                backup: report.backup.display().to_string(),
+                backup: report
+                    .backup
+                    .as_ref()
+                    .map(|p| format!("。迁移前备份：{}", p.display()))
+                    .unwrap_or_default(),
             });
         }
         Ok(report)
