@@ -1089,3 +1089,83 @@ fn missing_staged_format_rolls_back_without_leaving_imported_data() {
     assert_eq!(fixture.count("favorites"), 0);
     assert_eq!(fixture.count("clipboard_items"), 0);
 }
+
+#[test]
+#[ignore = "手动测量旧版迁移，仅使用临时目录"]
+fn legacy_migration_latency() {
+    use std::time::Instant;
+    let fixture = Fixture::new();
+    fixture.old.execute_batch("BEGIN").unwrap();
+    for id in 1..=5000 {
+        let text = format!("记录{id} {}", "剪贴板样本".repeat(64));
+        fixture.history(id, &text);
+        if id % 10 == 0 {
+            fixture.favorite(&id.to_string(), &text, "工作", "标题");
+        }
+    }
+    fixture.old.execute_batch("COMMIT").unwrap();
+    let options = MigrationOptions {
+        history: true,
+        favorites: true,
+    };
+    for label in ["首次", "重复"] {
+        let start = Instant::now();
+        let prepared = prepare(&fixture.old_root, &fixture.new_root, options).unwrap();
+        let analysis = start.elapsed();
+        let size = fs::metadata(&prepared.staged_path).unwrap().len();
+        let apply = Instant::now();
+        let report = migrate(&prepared, options, &fixture.service, &AtomicUsize::new(0)).unwrap();
+        let elapsed = apply.elapsed();
+        let shared: i64 = fixture
+            .connection()
+            .query_row(
+                "SELECT sum(preview_shared) FROM clipboard_formats",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        println!(
+            "{label}分析 {analysis:?}，应用 {elapsed:?}，暂存 {size} 字节，共享预览 {shared}，新增 {}，跳过 {}",
+            report.added_contents, report.skipped
+        );
+        assert_eq!(fixture.count("clipboard_history"), 5000);
+        assert_eq!(fixture.count("favorites"), 500);
+    }
+}
+
+#[test]
+#[ignore = "排查替换迁移前备份后再次迁移的行为"]
+fn restore_migration_backup_through_package() {
+    use crate::services::data_management::package::{ImportMode, PackageJob, Scope};
+    let fixture = Fixture::new();
+    fixture.favorite("a", "待迁移", "全部", "");
+    let report = fixture.migrate(MigrationOptions::default());
+    let scope = Scope {
+        history: true,
+        favorites: true,
+        ..Default::default()
+    };
+    let job = PackageJob::default();
+    let preview = fixture
+        .service
+        .preview_package(&report.backup, None)
+        .unwrap();
+    let package = fixture
+        .service
+        .prepare_package(&job, &preview, &scope)
+        .unwrap();
+    drop(
+        fixture
+            .service
+            .import_package(&job, &package, &scope, ImportMode::Replace, false)
+            .unwrap(),
+    );
+    assert_eq!(fixture.count("favorites"), 0);
+    println!("恢复后迁移指纹 {}", fixture.count("legacy_import_records"));
+    let repeated = fixture.migrate(MigrationOptions::default());
+    println!(
+        "再迁移新增收藏 {}，跳过 {}",
+        repeated.added_favorites, repeated.skipped
+    );
+    assert_eq!(fixture.count("favorites"), 1);
+}
