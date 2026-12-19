@@ -174,19 +174,29 @@ impl DataManagementService {
     pub(crate) fn prepare_package(
         &self,
         preview: &PackagePreview,
+        scope: &Scope,
     ) -> Result<std::sync::Arc<PreparedPackage>> {
-        if let Some(legacy) = &preview.legacy {
-            return Ok(legacy.clone());
+        let package = if let Some(legacy) = &preview.legacy {
+            legacy.clone()
+        } else {
+            if stamp(&preview.path)? != preview.stamp {
+                return invalid("数据包已变更，请重新选择");
+            }
+            let package =
+                self.inspect_package(&preview.path, preview.password.as_ref().map(|p| p.as_str()))?;
+            if package.manifest != preview.manifest || stamp(&preview.path)? != preview.stamp {
+                return invalid("数据包已变更，请重新选择");
+            }
+            std::sync::Arc::new(package)
+        };
+        if (scope.history || scope.favorites)
+            && super::upgrade::status(package.root()).map_err(|e| Error::Message(e.to_string()))?
+                == super::upgrade::Status::Resume
+        {
+            super::upgrade::optimize(package.root(), |_, _, _| {})
+                .map_err(|e| Error::Message(format!("升级旧版数据包失败：{e}")))?;
         }
-        if stamp(&preview.path)? != preview.stamp {
-            return invalid("数据包已变更，请重新选择");
-        }
-        let package =
-            self.inspect_package(&preview.path, preview.password.as_ref().map(|p| p.as_str()))?;
-        if package.manifest != preview.manifest || stamp(&preview.path)? != preview.stamp {
-            return invalid("数据包已变更，请重新选择");
-        }
-        Ok(std::sync::Arc::new(package))
+        Ok(package)
     }
 
     pub(crate) fn inspect_package(

@@ -1457,9 +1457,10 @@ fn apply(panel: Entity<PackagePanel>, cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         let inspector = service.clone();
+        let selected = scope.clone();
         let result = cx
             .background_executor()
-            .spawn(async move { inspector.prepare_package(&prepared) })
+            .spawn(async move { inspector.prepare_package(&prepared, &selected) })
             .await;
         let package = match result {
             Ok(package) => package,

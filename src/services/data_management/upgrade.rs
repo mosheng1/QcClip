@@ -38,6 +38,14 @@ pub(crate) fn run(root: &Path, mut progress: impl FnMut(&'static str, u64, u64))
     if super::apply_pending_import(root)? && status(root)? == Status::Ready {
         return Ok("已应用暂存的导入数据。".into());
     }
+    optimize(root, progress)
+}
+
+// 导入副本只做存储升级，不能进入启动时的本机暂存导入流程。
+pub(crate) fn optimize(
+    root: &Path,
+    mut progress: impl FnMut(&'static str, u64, u64),
+) -> Result<String> {
     let db = Database::open(root.join("qcclip.sqlite3"))?;
     let store = RawBlobStore::new(root)?;
     let capture = CaptureService::new(db.clone(), store);

@@ -387,7 +387,7 @@ fn independent_password_rejects_wrong_password_tampering_and_truncation() {
     assert!(source.preview_package(&path, Some("错误密码")).is_err());
     let preview = source.preview_package(&path, Some("独立的密码")).unwrap();
     assert_eq!(preview.manifest.favorite_count, 1);
-    assert!(source.prepare_package(&preview).is_ok());
+    assert!(source.prepare_package(&preview, &favorites()).is_ok());
     let package = source.inspect_package(&path, Some("独立的密码")).unwrap();
     assert_eq!(package.manifest.favorite_count, 1);
     let original = fs::read(&path).unwrap();
@@ -401,9 +401,9 @@ fn independent_password_rejects_wrong_password_tampering_and_truncation() {
     fs::write(&path, damaged).unwrap();
     assert!(source.inspect_package(&path, Some("独立的密码")).is_err());
     fs::write(&path, &original[..original.len() - 20]).unwrap();
-    assert!(source.prepare_package(&preview).is_err());
+    assert!(source.prepare_package(&preview, &favorites()).is_err());
     let truncated = source.preview_package(&path, Some("独立的密码")).unwrap();
-    assert!(source.prepare_package(&truncated).is_err());
+    assert!(source.prepare_package(&truncated, &favorites()).is_err());
     assert!(source.inspect_package(&path, Some("独立的密码")).is_err());
     assert_eq!(count(&source, "favorites"), 1);
     assert!(
@@ -769,7 +769,7 @@ fn package_round_trip_latency() {
         let start = Instant::now();
         let info = target.preview_package(&path, None).unwrap();
         let preview = start.elapsed();
-        let package = target.prepare_package(&info).unwrap();
+        let package = target.prepare_package(&info, &scope).unwrap();
         let (_, guard) = target
             .import_package(&package, &scope, ImportMode::Merge, false)
             .unwrap();
@@ -810,4 +810,89 @@ fn interrupted_settings_switch_follows_database_commit() {
             if committed { b"new" } else { b"old" }
         );
     }
+}
+
+#[test]
+fn beta9_package_upgrades_text_and_bitmaps_before_merge() {
+    use sha2::{Digest, Sha256};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::create_dir(root.join("data")).unwrap();
+    let db = rusqlite::Connection::open(root.join("qcclip.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../../database/schema.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../../database/sync.sql"))
+        .unwrap();
+    db.execute_batch("PRAGMA user_version=2; PRAGMA journal_mode=WAL;
+        INSERT INTO clipboard_items(uuid,hash_version,content_hash,content_kind,created_at,updated_at) VALUES('item',2,randomblob(32),'text',1,1);").unwrap();
+    let text = "旧版文本".repeat(240);
+    let plain = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let bitmap = |head: usize| {
+        let mut bytes = vec![0; head + 1024];
+        bytes[..4].copy_from_slice(&(head as u32).to_le_bytes());
+        bytes[4] = 16;
+        bytes[8] = 16;
+        bytes[12] = 1;
+        bytes[14] = 32;
+        bytes[head..].fill(42);
+        bytes
+    };
+    let mut total = 0;
+    for (index, (key, bytes)) in [
+        ("CF_UNICODETEXT", plain),
+        ("CF_DIB", bitmap(40)),
+        ("CF_DIBV5", bitmap(124)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        total += bytes.len() as i64;
+        let hash = Sha256::digest(&bytes);
+        let path = format!(
+            "data/{}.bin",
+            hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+        fs::write(root.join(&path), &bytes).unwrap();
+        db.execute("INSERT INTO binary_blobs(uuid,sha256,byte_length,relative_path,storage_state,created_at) VALUES(?1,?2,?3,?4,'ready',1)",rusqlite::params![key,hash.as_slice(),bytes.len() as i64,path]).unwrap();
+        db.execute("INSERT INTO clipboard_formats(uuid,item_id,format_order,format_namespace,format_key,format_name,format_kind,is_primary,storage_kind,blob_id,byte_length,data_hash,restore_state,capture_state,preview_text,preview_char_count,preview_content_kind,created_at)
+            VALUES(?1,1,?2,'windows',?1,?1,iif(?2=0,'text','image'),?2=0,'external',?2+1,?3,?4,'restorable','captured',iif(?2=0,?5,NULL),iif(?2=0,length(?5),NULL),iif(?2=0,'text',NULL),1)",rusqlite::params![key,index as i64,bytes.len() as i64,hash.as_slice(),text]).unwrap();
+    }
+    db.execute("UPDATE clipboard_items SET capture_state='ready',format_count=3,total_bytes=?1,preview_text=?2,preview_char_count=length(?2)",rusqlite::params![total,text]).unwrap();
+    db.execute_batch("INSERT INTO clipboard_history(uuid,item_id,first_seen_at,last_seen_at,sort_order,updated_at) VALUES('history',1,1,1,1,1);").unwrap();
+    drop(db);
+    let scope = Scope {
+        history: true,
+        ..Default::default()
+    };
+    let manifest = snapshot::manifest(root, scope.clone(), false).unwrap();
+    let path = root.join("beta9.qcclip-data");
+    archive::write(root, &manifest, &path, None).unwrap();
+    let (_target, target) = service();
+    let preview = target.preview_package(&path, None).unwrap();
+    let package = target.prepare_package(&preview, &scope).unwrap();
+    assert_eq!(
+        super::super::upgrade::status(package.root()).unwrap(),
+        super::super::upgrade::Status::Ready
+    );
+    drop(
+        target
+            .import_package(&package, &scope, ImportMode::Merge, false)
+            .unwrap(),
+    );
+    assert_eq!(count(&target, "binary_blobs"), 2);
+    let db = target.database.connect_read().unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT sum(preview_shared),count(dib_recipe) FROM clipboard_formats",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        (1, 1)
+    );
+    snapshot::validate(target.data_root(), &manifest).unwrap();
 }
