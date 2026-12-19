@@ -124,6 +124,7 @@ struct DirectXResources {
 struct DirectXRenderPipelines {
     shadow_pipeline: PipelineState<Shadow>,
     quad_pipeline: PipelineState<Quad>,
+    window_mask: Option<PipelineState<Quad>>,
     opaque_quad_pipeline: OpaqueQuadPipeline,
     path_tile_pipeline: PipelineState<PathTile>,
     path_curves: StructuredBuffer<PathCurve>,
@@ -159,7 +160,6 @@ struct DirectComposition {
     comp_device: IDCompositionDevice,
     comp_target: IDCompositionTarget,
     comp_visual: IDCompositionVisual,
-    rounded_clip: Option<(u32, u32, usize)>,
 }
 
 impl DirectXRendererDevices {
@@ -316,9 +316,6 @@ impl D3D11Renderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
-        if let Some(composition) = &mut self.direct_composition {
-            composition.update_clip(self.hwnd, self.width, self.height)?;
-        }
         let result = unsafe {
             self.resources
                 .as_ref()
@@ -524,7 +521,65 @@ impl D3D11Renderer {
             })?;
         }
         self.discard_depth_buffer();
-        Ok(())
+        self.apply_window_corner_mask()
+    }
+
+    // 在整帧绘制完成后，用圆角矩形覆盖率同时缩放预乘颜色和透明度。
+    fn apply_window_corner_mask(&mut self) -> Result<()> {
+        use gpui::{Bounds, ContentMask, Corners, ScaledPixels, size, white};
+        use windows::Win32::UI::WindowsAndMessaging::GetPropW;
+
+        if self.direct_composition.is_none() {
+            return Ok(());
+        }
+        // SAFETY: 窗口属性仅保存物理像素半径，不解引用返回的句柄。
+        let radius =
+            unsafe { GetPropW(self.hwnd, windows::core::w!("GpuiWindowCornerRadius")) }.0 as usize;
+        if radius == 0 {
+            return Ok(());
+        }
+        let devices = self.devices.as_ref().context("缺少绘图设备")?;
+        let resources = self.resources.as_ref().context("缺少绘图资源")?;
+        let ctx = &devices.device_context;
+        let mask = match &mut self.pipelines.window_mask {
+            Some(mask) => mask,
+            slot @ None => slot.insert(PipelineState::new(
+                &devices.device,
+                "window_mask",
+                ShaderModule::Quad,
+                1,
+                create_window_mask_blend_state(&devices.device)?,
+            )?),
+        };
+        let bounds = Bounds::new(
+            Default::default(),
+            size(
+                ScaledPixels(self.width as f32),
+                ScaledPixels(self.height as f32),
+            ),
+        );
+        let radius = (radius as f32).min(self.width.min(self.height) as f32 * 0.5);
+        let quad = Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            corner_radii: Corners::all(ScaledPixels(radius)),
+            background: white().into(),
+            ..Default::default()
+        };
+        mask.update_buffer(&devices.device, ctx, &[quad])?;
+        // SAFETY: 最后一遍只绑定当前帧颜色目标，避免不透明矩形的深度挡住遮罩。
+        unsafe {
+            ctx.OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None)
+        };
+        mask.draw_range(
+            ctx,
+            self.globals
+                .batch_params_buffer
+                .as_ref()
+                .context("缺少批次参数缓冲区")?,
+            0,
+            1,
+        )
     }
 
     /// Render `scene` to an offscreen CPU image **without presenting** so
@@ -1102,6 +1157,7 @@ impl DirectXRenderPipelines {
         Ok(Self {
             shadow_pipeline,
             quad_pipeline,
+            window_mask: None,
             opaque_quad_pipeline,
             path_tile_pipeline,
             path_curves,
@@ -1124,43 +1180,7 @@ impl DirectComposition {
             comp_device,
             comp_target,
             comp_visual,
-            rounded_clip: None,
         })
-    }
-
-    // 用合成器裁剪整个窗口，保留旧版 Windows 10 上的抗锯齿圆角。
-    fn update_clip(&mut self, hwnd: HWND, width: u32, height: u32) -> Result<()> {
-        use windows::Win32::UI::WindowsAndMessaging::GetPropW;
-        // SAFETY: 窗口属性仅保存物理像素半径，不解引用返回的句柄。
-        let radius =
-            unsafe { GetPropW(hwnd, windows::core::w!("GpuiWindowCornerRadius")) }.0 as usize;
-        let next = (radius > 0).then_some((width, height, radius));
-        if next == self.rounded_clip {
-            return Ok(());
-        }
-        // SAFETY: 裁剪对象和目标视觉对象均来自当前合成设备。
-        unsafe {
-            if next.is_some() {
-                let clip = self.comp_device.CreateRectangleClip()?;
-                clip.SetRight2(width as f32)?;
-                clip.SetBottom2(height as f32)?;
-                let r = (radius as f32).min(width.min(height) as f32 * 0.5);
-                clip.SetTopLeftRadiusX2(r)?;
-                clip.SetTopLeftRadiusY2(r)?;
-                clip.SetTopRightRadiusX2(r)?;
-                clip.SetTopRightRadiusY2(r)?;
-                clip.SetBottomLeftRadiusX2(r)?;
-                clip.SetBottomLeftRadiusY2(r)?;
-                clip.SetBottomRightRadiusX2(r)?;
-                clip.SetBottomRightRadiusY2(r)?;
-                self.comp_visual.SetClip(&clip)?;
-            } else {
-                self.comp_visual.SetClip(None)?;
-            }
-            self.comp_device.Commit()?;
-        }
-        self.rounded_clip = next;
-        Ok(())
     }
 
     pub fn set_swap_chain(&self, swap_chain: &IDXGISwapChain1) -> Result<()> {
@@ -1639,6 +1659,23 @@ fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
         device.CreateBlendState(&desc, Some(&mut state))?;
         Ok(state.unwrap())
     }
+}
+
+fn create_window_mask_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    let target = &mut desc.RenderTarget[0];
+    target.BlendEnable = true.into();
+    target.BlendOp = D3D11_BLEND_OP_ADD;
+    target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    target.SrcBlend = D3D11_BLEND_ZERO;
+    target.SrcBlendAlpha = D3D11_BLEND_ZERO;
+    target.DestBlend = D3D11_BLEND_SRC_ALPHA;
+    target.DestBlendAlpha = D3D11_BLEND_SRC_ALPHA;
+    target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+    let mut state = None;
+    // SAFETY: 描述和输出参数在创建混合状态期间有效。
+    unsafe { device.CreateBlendState(&desc, Some(&mut state))? };
+    state.context("创建窗口圆角混合状态失败")
 }
 
 #[inline]

@@ -129,6 +129,8 @@ fn gpu_blur_pixels() {
                         .unwrap();
                     values.push(pair);
                 }
+                win.update(cx, |_, window, _| check_window_corner_mask(window))
+                    .unwrap();
                 ok.set((
                     values[0].0[0] > 0
                         && values[1].0[0] == 0
@@ -146,4 +148,36 @@ fn gpu_blur_pixels() {
     assert!(passed);
     eprintln!("48px 模糊在 4px 内的最大亮度跳变为 {jump}");
     assert!(jump <= 13);
+}
+
+// 直接设置旧系统使用的物理像素半径，在 Windows 11 上也能验证最终帧。
+fn check_window_corner_mask(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::{HANDLE, HWND},
+        UI::WindowsAndMessaging::{RemovePropW, SetPropW},
+    };
+
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).unwrap().as_raw()
+    else {
+        panic!("无法获取测试窗口句柄");
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut _);
+    let prop = windows::core::w!("GpuiWindowCornerRadius");
+    // SAFETY: 仅在本线程的隐藏测试窗口上存取整数半径。
+    unsafe { SetPropW(hwnd, prop, Some(HANDLE(16usize as *mut _))).unwrap() };
+    let masked = window.render_to_image().unwrap();
+    unsafe { RemovePropW(hwnd, prop).unwrap() };
+    let original = window.render_to_image().unwrap();
+    let (w, h) = masked.dimensions();
+    for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+        assert_eq!(original.get_pixel(x, y)[3], 255);
+        assert_eq!(masked.get_pixel(x, y).0, [0; 4], "圆角坐标 ({x}, {y})");
+    }
+    assert!((0..16).any(|i| (1..255).contains(&masked.get_pixel(i, i)[3])));
+    assert_eq!(masked.get_pixel(w / 2, 0), original.get_pixel(w / 2, 0));
+    assert_eq!(
+        masked.get_pixel(w / 2, h / 2),
+        original.get_pixel(w / 2, h / 2)
+    );
 }

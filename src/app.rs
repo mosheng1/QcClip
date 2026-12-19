@@ -85,6 +85,8 @@ pub fn run() {
         .with_assets(Assets::new())
         .run(move |cx: &mut App| {
             init(cx);
+            #[cfg(target_os = "windows")]
+            apply_windows_motion_preference(crate::platform::os_version::build_number(), cx);
             let root = app_paths.data_root().to_owned();
             crate::windows::upgrade::start(
                 root,
@@ -95,6 +97,16 @@ pub fn run() {
             );
         });
     tracing::info!("QcClip 正常退出");
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_motion_preference(build: Option<u32>, cx: &mut App) {
+    use gpui::base::{ReduceMotionPreference, set_reduce_motion_preference};
+
+    // Win10 沿用应用内的分项动画设置，避免 Kit 读取的系统偏好跳过菜单和标签过渡。
+    if matches!(build, Some(10240..22000)) {
+        set_reduce_motion_preference(ReduceMotionPreference::Allow, cx);
+    }
 }
 
 fn pending_import(app_paths: &AppPaths) -> Option<String> {
@@ -483,6 +495,20 @@ fn initial_window_size(state: &PersistedMainWindowState) -> (f32, f32) {
 mod tests {
     use super::{WINDOW_HEIGHT, WINDOW_MIN_SIZE, WINDOW_WIDTH, initial_window_size};
     use crate::state_runtime::{PersistedMainWindowState, PersistedWindowSize};
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn windows10_allows_app_animations_when_system_motion_is_reduced(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            super::apply_windows_motion_preference(Some(22000), cx);
+            assert!(cx.reduce_motion());
+            super::apply_windows_motion_preference(Some(19045), cx);
+            assert!(!cx.reduce_motion());
+        });
+    }
 
     #[test]
     fn main_window_is_created_hidden_before_native_styles_are_configured() {
