@@ -2741,9 +2741,35 @@ mod tests {
     }
 
     #[test]
+    fn image_size_hit_does_not_replace_a_mixed_items_text() {
+        let services = TestServices::new();
+        let mut captured = MockClipboardSource::text("表格内容").capture();
+        captured.formats.push(RawFormat::captured(
+            "windows",
+            "CF_DIB",
+            "CF_DIB",
+            FormatKind::Image,
+            vec![0; 222 * 1024],
+            1,
+            true,
+        ));
+        services.store(captured);
+        let rows = services
+            .repository
+            .query(&HistoryQuery {
+                search: Some("222".into()),
+                preview_char_limit: Some(300),
+                ..HistoryQuery::default()
+            })
+            .unwrap();
+        assert_eq!(rows[0].preview_text, "表格内容");
+        assert!(rows[0].search_excerpt.is_none());
+    }
+
+    #[test]
     fn search_matches_long_and_distinct_legacy_previews() {
         let services = TestServices::new();
-        let text = format!("{}尾部AbC%_\\", "长文本".repeat(16_384));
+        let text = format!("{}尾部AbC%_\\", "长文本".repeat(50_000));
         let id = services.store(MockClipboardSource::text(&text).capture());
         let db = services.database.connect_write().unwrap();
         assert_eq!(
@@ -2776,15 +2802,10 @@ mod tests {
             .query_by_ids_scoped(&page, &[id], &HistoryConfig::default())
             .unwrap();
         assert_eq!(first[0].search_excerpt, next[0].search_excerpt);
-        assert!(
-            first[0]
-                .search_excerpt
-                .as_ref()
-                .unwrap()
-                .text
-                .contains("尾部AbC")
-        );
-        assert!(!first[0].preview_text.contains("尾部"));
+        let excerpt = first[0].search_excerpt.as_ref().unwrap();
+        assert_eq!(excerpt.text.chars().count(), 300);
+        assert_eq!(&excerpt.text[excerpt.highlights[0].clone()], "尾部AbC");
+        assert_eq!(first[0].preview_text.chars().count(), 300);
         db.execute(
             "UPDATE clipboard_items SET preview_text = '旧版预览'
              WHERE id = (SELECT item_id FROM clipboard_history WHERE id = ?1)",

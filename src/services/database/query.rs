@@ -205,7 +205,7 @@ fn search_matcher(search: &str) -> Result<regex::bytes::Regex, HistoryQueryError
         .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)).into())
 }
 
-// 仅为当前页取摘要。匹配器使用 UTF-8 字节偏移，最多向前回溯 12 个字符。
+// 短文本保留全文，超出预览上限时才从首次命中处向前回溯。高亮使用 UTF-8 字节偏移。
 fn excerpt(
     bytes: &[u8],
     matcher: &regex::bytes::Regex,
@@ -213,32 +213,50 @@ fn excerpt(
     note: bool,
 ) -> Option<Arc<crate::domain::clipboard::SearchExcerpt>> {
     let hit = matcher.find(bytes)?;
-    let mut start = hit.start();
     let matched = std::str::from_utf8(hit.as_bytes())
         .ok()?
         .chars()
         .take(limit)
         .count();
-    for _ in 0..12.min(limit.saturating_sub(matched)) {
-        if start == 0 || matches!(bytes[start - 1], b'\n' | b'\r') {
-            break;
-        }
-        start -= 1;
-        while start > 0 && bytes[start] & 0xc0 == 0x80 {
-            start -= 1;
-        }
+    // 只检查命中两侧各一个窗口；UTF-8 每个字符最多占 4 字节。
+    let mut left = hit.start().saturating_sub(4 * limit);
+    while left < hit.start() && bytes[left] & 0xc0 == 0x80 {
+        left += 1;
     }
-    let mut end = bytes.len().min(start + 4 * limit);
-    while end > start && end < bytes.len() && bytes[end] & 0xc0 == 0x80 {
-        end -= 1;
+    let mut right = bytes.len().min(hit.start() + 4 * limit);
+    while right < bytes.len() && bytes[right] & 0xc0 == 0x80 {
+        right -= 1;
     }
-    let value = std::str::from_utf8(&bytes[start..end]).ok()?;
+    let before = std::str::from_utf8(&bytes[left..hit.start()]).ok()?;
+    let after = std::str::from_utf8(&bytes[hit.start()..right]).ok()?;
+    let remaining = limit.saturating_sub(after.chars().take(limit).count());
+    let context = before
+        .chars()
+        .rev()
+        .take(12.min(limit.saturating_sub(matched)))
+        .take_while(|&ch| ch != '\n' && ch != '\r')
+        .count();
+    // 末尾不足一窗时向前补齐，短文本连同换行一起保留。
+    let start = before
+        .char_indices()
+        .rev()
+        .nth(remaining.max(context))
+        .map_or(0, |(i, ch)| i + ch.len_utf8());
     let mut text = String::new();
-    if start > 0 && matched < limit.saturating_sub(12) {
+    let mut value = &before[start..];
+    if left + start > 0 && matched + context < limit {
         text.push('…');
+        if remaining > context {
+            value = &value[value.chars().next()?.len_utf8()..];
+        }
     }
     let prefix = text.len();
-    text.extend(value.chars().take(limit - usize::from(prefix > 0)));
+    text.extend(
+        value
+            .chars()
+            .chain(after.chars())
+            .take(limit - usize::from(prefix > 0)),
+    );
     let mut highlights = matcher
         .find_iter(&text.as_bytes()[prefix..])
         .map(|m| m.start() + prefix..m.end() + prefix)
@@ -271,8 +289,13 @@ pub(super) fn load_search_excerpts(
     let limit = limit.min(300);
     let matcher = search_matcher(term)?;
     let mut statement = db.prepare(
-        "SELECT preview_text FROM clipboard_items WHERE id=?1
-        UNION ALL SELECT preview_text FROM clipboard_formats WHERE item_id=?1 AND preview_shared=0",
+        // 图片体积可参与筛选，但主预览和独立格式中的体积占位文字都不能替代正文。
+        "SELECT i.preview_text FROM clipboard_items i WHERE i.id=?1 AND NOT EXISTS (
+            SELECT 1 FROM clipboard_formats f WHERE f.item_id=i.id
+            AND f.format_kind='image' AND f.preview_text=i.preview_text
+        )
+        UNION ALL SELECT preview_text FROM clipboard_formats
+        WHERE item_id=?1 AND preview_shared=0 AND format_kind!='image'",
     )?;
     for record in records {
         record.search_excerpt = excerpt(record.note_text.as_bytes(), &matcher, limit, true);
@@ -892,6 +915,11 @@ mod tests {
     #[test]
     fn search_excerpt_uses_character_context_and_byte_highlights() {
         let matcher = search_matcher("目标abc").unwrap();
+        let path = r"C:\Users\示例\wechat_files\wxid_目标AbC\msg\video";
+        let short = excerpt(path.as_bytes(), &matcher, 300, false).unwrap();
+        assert_eq!(short.text, path);
+        assert_eq!(&short.text[short.highlights[0].clone()], "目标AbC");
+
         let text = format!(
             "{}\n🙂目标AbC 目标ABC{}",
             "长".repeat(1024),
@@ -907,6 +935,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["目标AbC", "目标ABC"]
         );
+        let near_end = format!("{}目标ABC", "日志内容".repeat(100));
+        let hit = excerpt(near_end.as_bytes(), &matcher, 300, false).unwrap();
+        assert_eq!(hit.text.chars().count(), 300);
+        assert!(hit.text.ends_with("目标ABC"));
+        assert_eq!(&hit.text[hit.highlights.last().unwrap().clone()], "目标ABC");
         assert!(excerpt("无关文字".as_bytes(), &matcher, 300, false).is_none());
     }
 

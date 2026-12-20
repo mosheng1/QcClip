@@ -44,8 +44,8 @@ use crate::{
         capture::{FormatKind, FormatRole},
         clipboard::{
             ClipboardItemId, ClipboardListItem, ContentKind, FormatPreview, HistoryItemId,
-            ImageDimensions, ImagePreviewSource, Tag, is_empty_textual_preview,
-            select_user_visible_previews_with_priority,
+            ImageDimensions, ImagePreviewSource, SearchExcerpt, Tag, is_empty_textual_preview,
+            is_image_only_html, select_user_visible_previews_with_priority,
         },
     },
     i18n::{self, Translator},
@@ -1866,6 +1866,63 @@ fn image_meta_byte_length(
     })
 }
 
+fn fit_search_excerpt(
+    hit: &mut Arc<SearchExcerpt>,
+    lines: usize,
+    width: Pixels,
+    font_size: Pixels,
+    window: &Window,
+) {
+    let Some(first) = hit.highlights.first() else {
+        return;
+    };
+    // 关键词前文超出可见行数时，只裁掉刚好会遮住关键词的前缀。
+    if first.start == 0
+        || measure_text_lines(&hit.text[..first.end], width, font_size, lines + 1, window) <= lines
+    {
+        return;
+    }
+    let boundaries = hit
+        .text
+        .char_indices()
+        .map(|(index, _)| index)
+        .take_while(|index| *index <= first.start)
+        .collect::<Vec<_>>();
+    let mut low = 1;
+    let mut high = boundaries.len() - 1;
+    while low < high {
+        let middle = (low + high) / 2;
+        let start = boundaries[middle];
+        let text = format!("…{}", &hit.text[start..first.end]);
+        if measure_text_lines(&text, width, font_size, lines + 1, window) <= lines {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    let start = boundaries[low];
+    let hit = Arc::make_mut(hit);
+    hit.text.replace_range(..start, "…");
+    for range in &mut hit.highlights {
+        range.start = range.start - start + '…'.len_utf8();
+        range.end = range.end - start + '…'.len_utf8();
+    }
+}
+
+fn show_preview_excerpt(
+    hit: &SearchExcerpt,
+    note_only: bool,
+    display_preview: Option<&FormatPreview>,
+) -> bool {
+    if hit.note {
+        return note_only;
+    }
+    // 文件摘要可能是截断的路径或旧版文件数据，不能替代文件卡片和纯图片 HTML。
+    !display_preview.is_some_and(|preview| {
+        preview.format_kind == FormatKind::FileList || is_image_only_html(preview)
+    })
+}
+
 fn preview_color(preview: Option<&FormatPreview>) -> Option<gpui::Rgba> {
     let preview = preview.filter(|preview| preview.role() == FormatRole::PlainText)?;
     let [r, g, b, a] = crate::domain::color::parse_color_code(&preview.text)?;
@@ -2089,7 +2146,7 @@ fn render_item_surface<T>(
         .w_full()
         .overflow_hidden()
         .text_color(cx.theme().foreground);
-    let highlighted = |excerpt: &crate::domain::clipboard::SearchExcerpt| {
+    let highlighted = |excerpt: &SearchExcerpt| {
         gpui::StyledText::new(excerpt.text.clone()).with_highlights(
             excerpt.highlights.iter().cloned().map(|range| {
                 (
@@ -2103,7 +2160,7 @@ fn render_item_surface<T>(
             }),
         )
     };
-    if let Some(hit) = excerpt.filter(|e| !e.note || note_only) {
+    if let Some(hit) = excerpt.filter(|hit| show_preview_excerpt(hit, note_only, display_preview)) {
         preview = preview
             .text_size(metrics.preview_font_size)
             .line_height(metrics.preview_line_height)
@@ -2225,7 +2282,15 @@ fn render_item_surface<T>(
             })
             .child(
                 display_preview
-                    .map(|preview| preview.text.clone())
+                    .map(|preview| {
+                        if preview.format_kind == FormatKind::FileList
+                            && preview.text.starts_with("files:")
+                        {
+                            context_menu::format_label(preview, &translator)
+                        } else {
+                            preview.text.clone()
+                        }
+                    })
                     .unwrap_or_else(|| item.preview_text.clone()),
             );
     }
@@ -3016,7 +3081,7 @@ fn run_row_mouse_behavior(
 }
 
 fn render_row(
-    item: ClipboardListItem,
+    mut item: ClipboardListItem,
     can_reorder: bool,
     selected_item_id: Option<HistoryItemId>,
     selection_number: Option<usize>,
@@ -3059,6 +3124,30 @@ fn render_row(
     let main_window = cx.entity();
     let hover_actions =
         render_hover_actions(&item, active_tab, hover_allowed, multi_selection_active, cx);
+    if let Some(hit) = &mut item.search_excerpt
+        && (hit.note || show_preview_excerpt(hit, false, display_preview.as_ref()))
+    {
+        let has_header = !item.note_text.is_empty() && !metrics.shows_only_note(&item.note_text);
+        let lines = if hit.note && has_header {
+            1
+        } else {
+            metrics
+                .preview_line_count
+                .saturating_sub(usize::from(has_header))
+                .max(1)
+        };
+        let width = if metrics.horizontal {
+            available_preview_width_with_card_inset(
+                load_offset,
+                list_item_style,
+                metrics.rem_size,
+                metrics.horizontal_card_inset,
+            )
+        } else {
+            available_preview_width(load_offset, list_item_style, metrics.rem_size)
+        };
+        fit_search_excerpt(hit, lines, width, metrics.preview_font_size, window);
+    }
     let mut row = render_item_surface(
         &item,
         selected,
@@ -4291,6 +4380,80 @@ pub(in crate::windows::main) mod tests {
             "1024 x 1024"
         );
         assert_eq!(image_meta_label(&translator, None), "图片");
+    }
+
+    #[gpui::test]
+    fn search_keeps_short_paths_until_the_match_would_be_clipped(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, _| {
+            let path = r"C:\Users\Documents\wechat_files\wxid_222\msg\222";
+            let mut hit = super::Arc::new(super::SearchExcerpt {
+                text: path.into(),
+                highlights: path.match_indices("222").map(|(i, _)| i..i + 3).collect(),
+                note: false,
+            });
+            let mut tail_hit = super::Arc::new(super::SearchExcerpt {
+                text: format!("{}23423423", "日志上下文".repeat(58)),
+                highlights: vec!["日志上下文".repeat(58).len().."日志上下文".repeat(58).len() + 8],
+                note: false,
+            });
+            super::fit_search_excerpt(&mut tail_hit, 3, px(420.), px(16.), window);
+            assert!(tail_hit.text.chars().count() > 40);
+            assert!(tail_hit.text.chars().count() < 300);
+            let highlight = tail_hit.highlights[0].clone();
+            assert_eq!(&tail_hit.text[highlight.clone()], "23423423");
+            assert!(
+                super::measure_text_lines(
+                    &tail_hit.text[..highlight.end],
+                    px(420.),
+                    px(16.),
+                    4,
+                    window,
+                ) <= 3
+            );
+
+            super::fit_search_excerpt(&mut hit, 4, px(420.), px(16.), window);
+            assert_eq!(hit.text, path);
+            super::fit_search_excerpt(&mut hit, 1, px(100.), px(16.), window);
+            assert!(hit.text.starts_with("…"));
+            assert!(hit.highlights[0].start > "…".len());
+            for range in &hit.highlights {
+                assert_eq!(&hit.text[range.clone()], "222");
+            }
+        });
+    }
+
+    #[test]
+    fn search_keeps_file_and_html_image_previews_for_filename_hits() {
+        use super::{ContentKind, FormatKind, FormatPreview, SearchExcerpt, show_preview_excerpt};
+
+        let hit = SearchExcerpt {
+            text: "…Grass_edited2222.png".into(),
+            highlights: vec![15..19],
+            note: false,
+        };
+        let mut preview = FormatPreview {
+            format_namespace: "windows".into(),
+            format_key: "CF_HDROP".into(),
+            format_name: "CF_HDROP".into(),
+            format_order: 0,
+            format_kind: FormatKind::FileList,
+            text: r#"files:{"files":[{"name":"Grass_edited2222.png"}]}"#.into(),
+            char_count: 0,
+            content_kind: ContentKind::Image,
+            html_content: None,
+            image_source: None,
+            image_dimensions: None,
+            is_restorable: true,
+        };
+        assert!(!show_preview_excerpt(&hit, false, Some(&preview)));
+        preview.content_kind = ContentKind::FileList;
+        assert!(!show_preview_excerpt(&hit, false, Some(&preview)));
+        preview.format_kind = FormatKind::Html;
+        preview.format_key = "registered:HTML Format".into();
+        preview.content_kind = ContentKind::Image;
+        assert!(!show_preview_excerpt(&hit, false, Some(&preview)));
+        preview.content_kind = ContentKind::Mixed;
+        assert!(show_preview_excerpt(&hit, false, Some(&preview)));
     }
 
     #[test]

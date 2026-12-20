@@ -560,7 +560,40 @@ impl ListItemMetrics {
         if self.horizontal {
             return self;
         }
-        if self.shows_only_note(&item.note_text) {
+        let preview = item_preview(item, display_priority);
+        let note_only = self.shows_only_note(&item.note_text);
+        let has_header = !item.note_text.is_empty() && !note_only;
+        if let Some(hit) = item
+            .search_excerpt
+            .as_ref()
+            .filter(|hit| super::show_preview_excerpt(hit, note_only, preview.as_ref()))
+        {
+            // 搜索摘要和原文开头可能完全不同，用预设上限排版，不能沿用原文行数。
+            let header_lines = usize::from(has_header);
+            let available_lines = self
+                .height
+                .fixed_preview_lines()
+                .map(|lines| lines.saturating_sub(header_lines).max(1))
+                .unwrap_or(self.adaptive_max_lines);
+            let mut fitted = hit.clone();
+            super::fit_search_excerpt(
+                &mut fitted,
+                available_lines,
+                available_width,
+                self.preview_font_size,
+                window,
+            );
+            let lines = measure_text_lines(
+                &fitted.text,
+                available_width,
+                self.preview_font_size,
+                available_lines,
+                window,
+            );
+            let total = lines + header_lines;
+            return self.with_preview_height(self.preview_line_height * total as f32, total);
+        }
+        if note_only && item.search_excerpt.is_none() {
             if self.height != ListItemHeight::Adaptive {
                 return self;
             }
@@ -572,7 +605,6 @@ impl ListItemMetrics {
                 window,
             ));
         }
-        let preview = item_preview(item, display_priority);
         let metrics = self.for_preview(
             preview.as_ref(),
             html_images,
@@ -580,7 +612,7 @@ impl ListItemMetrics {
             available_width,
             window,
         );
-        if !item.note_text.is_empty() && self.height == ListItemHeight::Adaptive {
+        if has_header && self.height == ListItemHeight::Adaptive {
             metrics.with_preview_height(
                 metrics.preview_height + metrics.preview_line_height,
                 metrics.preview_line_count + 1,
@@ -822,6 +854,99 @@ mod note_tests {
                 }
             }
         }
+    }
+
+    #[gpui::test]
+    fn search_row_height_follows_the_excerpt_instead_of_the_original(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::domain::{
+            capture::FormatKind,
+            clipboard::{ClipboardListItem, ContentKind, FormatPreview, SearchExcerpt},
+        };
+
+        cx.add_empty_window().update(|window, _| {
+            let original = "日志内容\n".repeat(60);
+            let excerpt = Arc::new(SearchExcerpt {
+                text: "日志末尾 23423423".into(),
+                highlights: vec!["日志末尾 ".len().."日志末尾 23423423".len()],
+                note: false,
+            });
+            let preview = FormatPreview {
+                format_namespace: "mime".into(),
+                format_key: "text/plain".into(),
+                format_name: "纯文本".into(),
+                format_order: 0,
+                format_kind: FormatKind::Text,
+                text: original.clone(),
+                char_count: original.chars().count(),
+                content_kind: ContentKind::Text,
+                html_content: None,
+                image_source: None,
+                image_dimensions: None,
+                is_restorable: true,
+            };
+            let mut item = ClipboardListItem {
+                search_excerpt: None,
+                history_id: 1,
+                item_id: 1,
+                favorite_id: None,
+                tag_ids: Vec::new(),
+                note_text: String::new(),
+                preview_text: original.clone(),
+                preview_char_count: original.chars().count(),
+                preview_options: vec![preview.clone()],
+                all_format_options: vec![preview],
+                content_kind: ContentKind::Text,
+                paste_count: 0,
+                is_pinned: false,
+                sort_order: 0,
+                last_seen_at: 0,
+                shortcut: String::new(),
+                source_app_name: None,
+                source_device_name: None,
+                source_app_icon: None,
+                is_selected: false,
+            };
+            let base = ListItemMetrics::from_rem_size(
+                px(16.0),
+                ListItemStyle::Card,
+                CardItemGap::Eight,
+                ListItemHeight::Large,
+                8,
+            );
+            let measure = |base: ListItemMetrics, item: &ClipboardListItem| {
+                base.for_item(
+                    item,
+                    ClipboardDisplayPriority::default(),
+                    &HashMap::new(),
+                    None,
+                    px(420.0),
+                    window,
+                )
+            };
+            let normal = measure(base, &item);
+            item.search_excerpt = Some(excerpt);
+            let searched = measure(base, &item);
+            assert_eq!(searched.preview_line_count, 1);
+            assert!(searched.row_height < normal.row_height);
+
+            item.preview_options[0].text = "开头".into();
+            let text = format!("{}23423423", "日志上下文".repeat(58));
+            item.search_excerpt = Some(Arc::new(SearchExcerpt {
+                highlights: vec![text.len() - 8..text.len()],
+                text,
+                note: false,
+            }));
+            let adaptive = ListItemMetrics::from_rem_size(
+                px(16.0),
+                ListItemStyle::Card,
+                CardItemGap::Eight,
+                ListItemHeight::Adaptive,
+                4,
+            );
+            assert_eq!(measure(adaptive, &item).preview_line_count, 4);
+        });
     }
 
     #[test]
