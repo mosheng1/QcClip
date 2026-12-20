@@ -1014,13 +1014,6 @@ fn render_rows(
                 if phase != gpui::DispatchPhase::Capture || event.button != MouseButton::Left {
                     return;
                 }
-                #[cfg(target_os = "windows")]
-                if !Bounds::new(Point::default(), window.viewport_size()).contains(&event.position)
-                    && !ExternalDragService::ole_active(cx)
-                    && let Some(position) = logical_to_physical_desktop(window, event.position)
-                {
-                    DragPreviewService::track(position, cx);
-                }
                 let _ = main.update(cx, |this, cx| {
                     if this.list_drag_source_id.is_none() || this.list_reorder_commit_pending {
                         return;
@@ -1033,7 +1026,7 @@ fn render_rows(
                     }
                     // 另一窗口可能先收到 MouseUp，GPUI 此时不会再派发 Drop。
                     if !cx.has_active_drag() {
-                        reorder::release(this, cx);
+                        reorder::release(this, window, cx);
                     }
                 });
             }
@@ -1051,7 +1044,7 @@ fn render_rows(
                 if this.list_drop_target.is_some() {
                     cx.stop_active_drag(window);
                 }
-                reorder::release(this, cx);
+                reorder::release(this, window, cx);
             }),
         )
         .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
@@ -3262,7 +3255,6 @@ fn render_row(
                                 &drag_window,
                                 drag,
                                 crate::platform::window::physical_client_bounds(window).ok(),
-                                window.scale_factor(),
                             ),
                             cx,
                         ) {
@@ -4120,7 +4112,6 @@ pub(in crate::windows::main) mod tests {
     pub(in crate::windows::main) fn active_drag_callbacks(
         owner: &gpui::Entity<super::MainWindow>,
         bounds: crate::platform::window::PhysicalClientBounds,
-        scale: f32,
         cx: &gpui::App,
     ) -> crate::platform::drag_preview::DragCallbacks {
         let drag = cx
@@ -4129,7 +4120,7 @@ pub(in crate::windows::main) mod tests {
             .value
             .downcast_ref::<super::ListItemDrag>()
             .unwrap();
-        super::reorder::callbacks(owner, drag, Some(bounds), scale)
+        super::reorder::callbacks(owner, drag, Some(bounds))
     }
 
     #[test]

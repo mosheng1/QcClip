@@ -4,13 +4,13 @@ use gpui::Axis;
 #[cfg(target_os = "windows")]
 use crate::platform::{
     drag_preview::{DragCallbacks, DragEnd},
-    window::{CoordinateConverter, PhysicalClientBounds},
+    window::PhysicalClientBounds,
 };
 
 pub(super) fn drop_item(
     main: &mut MainWindow,
     drag: &ListItemDrag,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) {
     if main.active_tab != drag.source_tab
@@ -19,17 +19,27 @@ pub(super) fn drop_item(
         return;
     }
     cx.stop_propagation();
-    release(main, cx);
+    release(main, window, cx);
 }
 
-pub(super) fn release(main: &mut MainWindow, cx: &mut Context<MainWindow>) {
+pub(super) fn release(main: &mut MainWindow, window: &Window, cx: &mut Context<MainWindow>) {
     #[cfg(target_os = "windows")]
     {
         DragPreviewService::hide(cx);
         ExternalDragService::cancel(cx);
     }
     if main.list_drag_source_id.is_some() {
+        let inside = Bounds::new(Point::default(), window.viewport_size())
+            .contains(&window.mouse_position());
+        finish(main, inside, cx);
+    }
+}
+
+fn finish(main: &mut MainWindow, inside: bool, cx: &mut Context<MainWindow>) {
+    if inside {
         main.commit_reorder_preview(cx);
+    } else if main.cancel_reorder_preview() {
+        cx.notify();
     }
 }
 
@@ -121,62 +131,26 @@ pub(super) fn callbacks(
     owner: &Entity<MainWindow>,
     drag: &ListItemDrag,
     bounds: Option<PhysicalClientBounds>,
-    scale: f32,
 ) -> DragCallbacks {
     if drag.is_multi() {
         return DragCallbacks::new(|_, _| {});
     }
     let source = drag.history_id;
     let tab = drag.source_tab;
-    let metrics = drag.metrics;
-    let converter = CoordinateConverter::new(scale);
-    let (axis, padding, inset) = if metrics.horizontal {
-        (Axis::Horizontal, px(0.), metrics.horizontal_card_inset)
-    } else {
-        (
-            Axis::Vertical,
-            metrics.card_vertical_inset,
-            metrics.card_vertical_inset,
-        )
-    };
     let weak = owner.downgrade();
-    let mut slots = None;
-    let mut last = None;
     let on_move = move |screen: Point<f32>, cx: &mut App| {
-        let Some(bounds) = bounds else { return };
-        if bounds.contains(screen) {
-            slots = None;
-            last = None;
-            return;
-        }
-        let pos = converter
-            .physical_point_to_logical(screen - point(bounds.left as f32, bounds.top as f32));
-        let pointer = px(pos.along(axis));
-        if last.replace(pointer) == Some(pointer) {
+        if bounds.is_none_or(|bounds| bounds.contains(screen)) {
             return;
         }
         let _ = weak.update(cx, |main, cx| {
-            if main.active_tab != tab
-                || !main.is_list_drag_source(source)
-                || main.list_reorder_commit_pending
+            if main.active_tab == tab
+                && main.is_list_drag_source(source)
+                && !main.list_reorder_commit_pending
+                && main.list_drop_target.is_some()
             {
-                return;
+                main.reset_reorder_preview();
+                cx.notify();
             }
-            let Some(&current) = main.list_order_positions.get(&source) else {
-                return;
-            };
-            // 离开窗口后没有行级离开事件，回窗时允许再次命中刚刚让位的条目。
-            main.list_hovered_item_id = None;
-            let position = list_position(&main.list_scroll_handle, pointer, axis) - padding;
-            let range =
-                slots.get_or_insert_with(|| DropSlots::visible(main, current, axis, padding));
-            let Some(index) = range.index_at(position, inset) else {
-                return;
-            };
-            let Some(&target) = main.list_order_ids.get(index) else {
-                return;
-            };
-            preview(main, source, target, metrics, cx);
         });
     };
     let weak = owner.downgrade();
@@ -189,65 +163,11 @@ pub(super) fn callbacks(
                 {
                     return;
                 }
-                match end {
-                    DragEnd::Released(_) => main.commit_reorder_preview(cx),
-                    DragEnd::Cancelled => {
-                        if main.cancel_reorder_preview() {
-                            cx.notify();
-                        }
-                    }
-                }
+                let inside = matches!(end, DragEnd::Released(Some(position))
+                    if bounds.is_some_and(|bounds| bounds.contains(position)));
+                finish(main, inside, cx);
             });
         });
     })
     .on_move(on_move)
-}
-
-/// 固定出窗时同一分区的可见行分界，避免不同高度的条目换位后落点来回跳动。
-#[cfg(target_os = "windows")]
-struct DropSlots {
-    first: usize,
-    boundaries: Vec<Pixels>,
-}
-
-#[cfg(target_os = "windows")]
-impl DropSlots {
-    fn visible(main: &MainWindow, current: usize, axis: Axis, padding: Pixels) -> Self {
-        let handle = &main.list_scroll_handle;
-        let offset = handle.offset().along(axis) + padding;
-        let limit = handle.bounds().size.along(axis);
-        let pinned = |index: usize| {
-            main.list_order_ids
-                .get(index)
-                .and_then(|id| main.loaded_items.get(id))
-                .map(|item| item.is_pinned)
-        };
-        let group = pinned(current);
-        let mut first = current;
-        while first > 0
-            && pinned(first - 1) == group
-            && handle
-                .item_offset(first)
-                .is_some_and(|start| start + offset > px(0.))
-        {
-            first -= 1;
-        }
-        let boundaries = (first + 1..main.list_order_ids.len())
-            .take_while(|&i| pinned(i) == group)
-            .map_while(|i| handle.item_offset(i))
-            .take_while(|&start| start + offset < limit)
-            .collect();
-        Self { first, boundaries }
-    }
-
-    // 与窗内的卡片命中范围一致，间隙中不换行，越界时停在分区首尾。
-    fn index_at(&self, position: Pixels, inset: Pixels) -> Option<usize> {
-        let slot = self.boundaries.partition_point(|&start| start <= position);
-        if (slot > 0 && position < self.boundaries[slot - 1] + inset)
-            || (slot < self.boundaries.len() && position >= self.boundaries[slot] - inset)
-        {
-            return None;
-        }
-        Some(self.first + slot)
-    }
 }

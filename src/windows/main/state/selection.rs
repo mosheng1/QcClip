@@ -591,16 +591,20 @@ impl MainWindow {
         let had_drag = self.list_drag_source_id.is_some()
             || self.list_hovered_item_id.is_some()
             || self.list_drop_target.is_some();
+        self.reset_reorder_preview();
+        self.list_drag_source_id = None;
+        self.list_drag_origin_position = None;
+        had_drag
+    }
+
+    // 出窗时撤销换位，但保留拖拽源，允许按住鼠标回窗继续排序。
+    pub(crate) fn reset_reorder_preview(&mut self) {
         if let (Some(source_id), Some(origin_position)) =
             (self.list_drag_source_id, self.list_drag_origin_position)
         {
             self.move_list_order_item_to_position(source_id, origin_position);
         }
-        self.list_drag_source_id = None;
-        self.list_drag_origin_position = None;
-        self.list_reorder_commit_pending = false;
         self.clear_list_drop_target();
-        had_drag
     }
 
     pub(super) fn finish_reorder_preview(&mut self) {

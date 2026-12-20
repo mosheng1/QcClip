@@ -203,17 +203,6 @@ impl DragPreviewService {
         });
     }
 
-    pub(crate) fn track(position: Point<f32>, cx: &mut App) {
-        let Some(window) = cx.try_global::<Self>().and_then(|service| service.window) else {
-            return;
-        };
-        let _ = window.update(cx, |preview, _, cx| {
-            if let Some(callbacks) = &preview.callbacks {
-                callbacks.track(position, cx);
-            }
-        });
-    }
-
     pub(crate) fn finish(end: DragEnd, cx: &mut App) {
         cx.update_global::<Self, _>(|service, cx| {
             let Some(window) = service.window else {
