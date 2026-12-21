@@ -168,6 +168,7 @@ impl AppConfig {
         cleanup::ensure_builtins(&mut self.cleanup_rules);
         self.clipboard = self.clipboard.normalized();
         self.general.notifications = self.general.notifications.normalized();
+        self.shortcuts.double_tap = self.shortcuts.double_tap.normalized();
         self.shortcuts.middle_mouse = self.shortcuts.middle_mouse.normalized();
         self.quick_paste = self.quick_paste.normalized();
         self.sound = self.sound.normalized();
@@ -340,6 +341,7 @@ impl MainWindowPage {
 #[serde(default)]
 pub struct ShortcutsConfig {
     pub toggle_main_window: Option<ShortcutBinding>,
+    pub double_tap: DoubleTapShortcutConfig,
     pub middle_mouse: MiddleMouseShortcutConfig,
     pub open_settings: Option<ShortcutBinding>,
     pub open_clipboard: Option<ShortcutBinding>,
@@ -377,6 +379,7 @@ impl Default for ShortcutsConfig {
     fn default() -> Self {
         Self {
             toggle_main_window: Some(ShortcutBinding::toggle_main_window_default()),
+            double_tap: DoubleTapShortcutConfig::default(),
             middle_mouse: MiddleMouseShortcutConfig::default(),
             open_settings: None,
             open_clipboard: None,
@@ -1075,6 +1078,45 @@ impl QuickPasteShortcutModifier {
             Self::AltShift => (false, true, true),
             Self::ControlShift => (true, false, true),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DoubleTapKey {
+    Control,
+    ControlLeft,
+    ControlRight,
+    Shift,
+    ShiftLeft,
+    ShiftRight,
+    Alt,
+    AltLeft,
+    AltRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DoubleTapShortcutConfig {
+    pub enabled: bool,
+    pub key: DoubleTapKey,
+    pub interval_ms: u16,
+}
+
+impl Default for DoubleTapShortcutConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            key: DoubleTapKey::Control,
+            interval_ms: 300,
+        }
+    }
+}
+
+impl DoubleTapShortcutConfig {
+    pub(crate) fn normalized(mut self) -> Self {
+        self.interval_ms = self.interval_ms.clamp(150, 600);
+        self
     }
 }
 

@@ -13,6 +13,8 @@ use crate::config::{
 };
 
 #[cfg(target_os = "windows")]
+mod double_tap;
+#[cfg(target_os = "windows")]
 mod middle_mouse;
 
 const SESSION_SHORTCUT_INITIAL_REPEAT_DELAY: Duration = Duration::from_millis(250);
@@ -203,10 +205,12 @@ impl HotkeyRuntime {
                 None
             }
         };
+        let shortcuts = crate::config_runtime::shortcuts_config(cx);
         let mut runtime = Self {
             #[cfg(target_os = "windows")]
             middle_mouse: middle_mouse::MiddleMouseRuntime::install(
-                crate::config_runtime::shortcuts_config(cx).middle_mouse,
+                shortcuts.middle_mouse,
+                shortcuts.double_tap,
                 cx,
             ),
             manager,
@@ -263,7 +267,6 @@ impl HotkeyRuntime {
             next_generation: 0,
             next_press_generation: 0,
         };
-        let shortcuts = crate::config_runtime::shortcuts_config(cx);
         if let Err(error) = runtime.apply_main(shortcuts.toggle_main_window.as_ref()) {
             tracing::error!("注册显示/隐藏窗口快捷键失败：{error}");
         }
@@ -1412,8 +1415,11 @@ impl HotkeyRuntime {
         }
         self.global_enabled = enabled;
         #[cfg(target_os = "windows")]
-        self.middle_mouse
-            .configure(shortcuts.middle_mouse, enabled && !self.suspended);
+        self.middle_mouse.configure(
+            shortcuts.middle_mouse,
+            shortcuts.double_tap,
+            enabled && !self.suspended,
+        );
         if !enabled {
             return self.unregister_all();
         }
@@ -1444,7 +1450,7 @@ impl HotkeyRuntime {
         self.suspended = true;
         #[cfg(target_os = "windows")]
         self.middle_mouse
-            .configure(crate::config::MiddleMouseShortcutConfig::default(), false);
+            .configure(Default::default(), Default::default(), false);
         let first_error = self.unregister_all().err();
         self.status = RegistrationStatus::Suspended;
         self.quick_paste_index_status = RegistrationStatus::Suspended;
@@ -1459,8 +1465,11 @@ impl HotkeyRuntime {
     ) -> Result<(), String> {
         self.suspended = false;
         #[cfg(target_os = "windows")]
-        self.middle_mouse
-            .configure(shortcuts.middle_mouse, self.global_enabled);
+        self.middle_mouse.configure(
+            shortcuts.middle_mouse,
+            shortcuts.double_tap,
+            self.global_enabled,
+        );
         self.suspended_main_status = None;
         self.suspended_settings_status = None;
         self.suspended_clipboard_monitor_status = None;
@@ -2418,17 +2427,29 @@ pub(crate) fn set_middle_mouse_config(
 ) -> Result<(), String> {
     let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
     shortcuts.middle_mouse = config.normalized();
-    let config = shortcuts.middle_mouse;
+    save_window_triggers(shortcuts, cx)
+}
+
+pub(crate) fn set_double_tap_config(
+    config: crate::config::DoubleTapShortcutConfig,
+    cx: &mut App,
+) -> Result<(), String> {
+    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
+    shortcuts.double_tap = config.normalized();
+    save_window_triggers(shortcuts, cx)
+}
+
+fn save_window_triggers(shortcuts: ShortcutsConfig, cx: &mut App) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let (mouse, tap) = (shortcuts.middle_mouse, shortcuts.double_tap);
     crate::config_runtime::set_shortcuts_config(shortcuts, cx)
         .map_err(|error| error.to_string())?;
     #[cfg(target_os = "windows")]
     cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
         runtime
             .middle_mouse
-            .configure(config, runtime.global_enabled && !runtime.suspended);
+            .configure(mouse, tap, runtime.global_enabled && !runtime.suspended);
     });
-    #[cfg(not(target_os = "windows"))]
-    let _ = config;
     cx.refresh_windows();
     Ok(())
 }

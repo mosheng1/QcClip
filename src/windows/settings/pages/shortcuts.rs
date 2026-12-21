@@ -23,7 +23,7 @@ use crate::{
 use gpui::{Entity, FocusHandle, KeyDownEvent, SharedString, div};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::slider::Slider;
+use gpui_component::slider::{Slider, SliderState};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconNamed, InteractiveElementExt as _, Sizable as _,
     checkbox::Checkbox,
@@ -241,7 +241,87 @@ impl SettingsWindowView {
                 }
             });
         let shortcut_id = view_for_key.clone();
-        let middle_mouse_controls = self.middle_mouse_controls(cx);
+        let expanded = self.window_triggers_expanded;
+        let count =
+            u8::from(shortcuts.double_tap.enabled) + u8::from(shortcuts.middle_mouse.enabled);
+        let more_label = if count == 0 {
+            translator.translate("settings.shortcuts.more_triggers")
+        } else {
+            translator.translate_with_args(
+                "settings.shortcuts.more_triggers_count",
+                &[("count", count.to_string())],
+            )
+        };
+        let toggle = view.clone();
+        let more = Button::new("settings-more-window-triggers")
+            .ghost()
+            .xsmall()
+            .icon(crate::ui::icon::icon(
+                if expanded {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                },
+                14.,
+                theme.muted_foreground,
+            ))
+            .label(more_label)
+            .on_click(move |_, _, cx| {
+                toggle.update(cx, |view, cx| {
+                    view.window_triggers_expanded = !view.window_triggers_expanded;
+                    cx.notify();
+                })
+            });
+        let title = translator.translate("settings.shortcuts.toggle_main_window");
+        let main_row = h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .px_4()
+            .py_2()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .items_start()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(title.clone()),
+                    )
+                    .when(cfg!(target_os = "windows"), |this| this.child(more)),
+            )
+            .child(shortcut_recorder(
+                binding,
+                global_status,
+                global_recording,
+                view.clone(),
+                self.recording_focus_handle.clone(),
+                save_error.clone(),
+                translator.clone(),
+                theme,
+                ShortcutRecordingTarget::ToggleMainWindow,
+            ));
+        let window_section = v_flex()
+            .w_full()
+            .flex_none()
+            .id("settings-window-triggers")
+            .anchor_scroll(Some(global_anchor))
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.shortcuts.window_section"),
+            ))
+            .child(
+                settings_group(theme)
+                    .child(self.highlight_element(theme, title, main_row))
+                    .when(cfg!(target_os = "windows") && expanded, |this| {
+                        this.child(div().mx_4().border_t_1().border_color(theme.border))
+                            .child(self.double_tap_controls(cx))
+                            .child(self.middle_mouse_controls(cx))
+                    }),
+            );
         let shortcut_section = v_flex()
             .id("settings-shortcuts-page")
             .size_full()
@@ -402,6 +482,7 @@ impl SettingsWindowView {
                                     .min_w_0()
                                     .flex_shrink_0()
                                     .overflow_hidden()
+                                    .child(window_section)
                                     .child(self.highlight_element(
                 theme,
                 translator.translate("settings.shortcuts.global_section"),
@@ -412,22 +493,6 @@ impl SettingsWindowView {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .child(self.compact_setting_row(
-                        theme,
-                        translator.translate("settings.shortcuts.toggle_main_window"),
-                        shortcut_recorder(
-                            binding,
-                            global_status,
-                            global_recording,
-                            view.clone(),
-                            self.recording_focus_handle.clone(),
-                            save_error.clone(),
-                            translator.clone(),
-                            theme,
-                            ShortcutRecordingTarget::ToggleMainWindow,
-                        ),
-                    ))
-                    .when(cfg!(target_os = "windows"), |this| this.child(middle_mouse_controls))
                     .child(self.compact_setting_row(
                         theme,
                         translator.translate("settings.shortcuts.open_settings"),
@@ -640,7 +705,7 @@ impl SettingsWindowView {
                             })),
                     )),
                 theme,
-                global_anchor,
+                None,
                 None,
             )))
                                     .child(self.highlight_element(
@@ -692,7 +757,7 @@ impl SettingsWindowView {
                         )
                     })),
                 theme,
-                temporary_anchor,
+                Some(temporary_anchor),
                 Some(select_all_scope.into_any_element()),
             )),
                             )),
@@ -709,8 +774,126 @@ impl SettingsWindowView {
 }
 
 impl SettingsWindowView {
+    pub(in crate::windows::settings) fn save_double_tap(
+        &mut self,
+        config: crate::config::DoubleTapShortcutConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let error = hotkey::set_double_tap_config(config, cx)
+            .err()
+            .map(|error| {
+                tracing::error!("保存双击按键呼出设置失败：{error}");
+                i18n::translator(cx).translate("settings.shortcuts.save_error")
+            });
+        self.shortcut_error = notify_settings_error(SettingsPage::Shortcuts, error, cx);
+        cx.notify();
+    }
+
+    fn double_tap_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::config::DoubleTapKey::*;
+        let t = i18n::translator(cx);
+        let config = config_runtime::shortcuts_config(cx).double_tap;
+        let keys = [
+            (
+                Control,
+                "ctrl",
+                "settings.shortcuts.quick_paste_1_to_9.modifier.control",
+            ),
+            (
+                ControlLeft,
+                "left-ctrl",
+                "settings.shortcuts.double_tap.left_ctrl",
+            ),
+            (
+                ControlRight,
+                "right-ctrl",
+                "settings.shortcuts.double_tap.right_ctrl",
+            ),
+            (
+                Shift,
+                "shift",
+                "settings.shortcuts.quick_paste_1_to_9.modifier.shift",
+            ),
+            (
+                ShiftLeft,
+                "left-shift",
+                "settings.shortcuts.double_tap.left_shift",
+            ),
+            (
+                ShiftRight,
+                "right-shift",
+                "settings.shortcuts.double_tap.right_shift",
+            ),
+            (
+                Alt,
+                "alt",
+                "settings.shortcuts.quick_paste_1_to_9.modifier.alt",
+            ),
+            (
+                AltLeft,
+                "left-alt",
+                "settings.shortcuts.double_tap.left_alt",
+            ),
+            (
+                AltRight,
+                "right-alt",
+                "settings.shortcuts.double_tap.right_alt",
+            ),
+        ];
+        let mut current = "ctrl";
+        let items = keys
+            .into_iter()
+            .map(|(key, id, label)| {
+                if config.key == key {
+                    current = id;
+                }
+                DropdownItem::option(DropdownItemId::new(id), t.translate(label))
+                    .selected(config.key == key)
+            })
+            .collect();
+        let view = cx.entity();
+        let selector = settings_dropdown(
+            "settings-double-tap-key",
+            current,
+            items,
+            move |id, cx| {
+                let Some((key, _, _)) = keys.into_iter().find(|(_, code, _)| *code == id.as_str())
+                else {
+                    return;
+                };
+                let mut config = config_runtime::shortcuts_config(cx).double_tap;
+                config.key = key;
+                view.update(cx, |view, cx| view.save_double_tap(config, cx));
+            },
+            cx,
+        );
+        let view = cx.entity();
+        let title = t.translate("settings.shortcuts.double_tap.enabled");
+        let enabled = Switch::new("settings-double-tap-enabled")
+            .large()
+            .checked(config.enabled)
+            .accessibility_label(title.clone())
+            .tooltip(t.translate("settings.shortcuts.double_tap.description"))
+            .on_click(move |checked, _, cx| {
+                let mut config = config_runtime::shortcuts_config(cx).double_tap;
+                config.enabled = *checked;
+                view.update(cx, |view, cx| view.save_double_tap(config, cx));
+            });
+        self.trigger_controls(
+            title,
+            selector,
+            enabled,
+            config.enabled,
+            t.translate("settings.shortcuts.double_tap.interval"),
+            t.translate("settings.shortcuts.double_tap.description"),
+            "150–600 ms",
+            config.interval_ms,
+            &self.double_tap_slider,
+            cx,
+        )
+    }
+
     fn middle_mouse_controls(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().colors;
         let translator = i18n::translator(cx);
         let config = config_runtime::shortcuts_config(cx).middle_mouse;
         let mut items = vec![
@@ -767,6 +950,34 @@ impl SettingsWindowView {
         let enabled_title = translator.translate("settings.shortcuts.middle_mouse.enabled");
         let threshold_title = translator.translate("settings.shortcuts.middle_mouse.threshold");
         let description = translator.translate("settings.shortcuts.middle_mouse.description");
+        self.trigger_controls(
+            enabled_title,
+            selector,
+            enabled,
+            config.enabled,
+            threshold_title,
+            description,
+            "10–1000 ms",
+            config.hold_threshold_ms,
+            &self.middle_mouse_threshold_slider,
+            cx,
+        )
+    }
+
+    fn trigger_controls(
+        &self,
+        enabled_title: String,
+        selector: AnyElement,
+        enabled: Switch,
+        active: bool,
+        threshold_title: String,
+        description: String,
+        range: &'static str,
+        value: u16,
+        slider: &Entity<SliderState>,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme().colors;
         v_flex()
             .w_full()
             .min_w_0()
@@ -803,54 +1014,55 @@ impl SettingsWindowView {
                         ),
                 ),
             )
-            .child(
-                self.highlight_element(
-                    theme,
-                    threshold_title.clone(),
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .min_h(ui_rem(28.0))
-                        .flex_wrap()
-                        .justify_between()
-                        .gap_4()
-                        .px_4()
-                        .child(
+            .when(
+                active || self.highlighted_search.as_deref() == Some(threshold_title.as_str()),
+                |this| {
+                    this.child(
+                        self.highlight_element(
+                            theme,
+                            threshold_title.clone(),
                             h_flex()
-                                .id("settings-shortcuts-middle-mouse-threshold-label")
-                                .min_w(ui_rem(180.0))
-                                .flex_1()
-                                .pl_2()
-                                .gap_2()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(threshold_title)
-                                .child(div().opacity(0.7).child("10–1000 ms"))
-                                .managed_tooltip(move |window, cx| {
-                                    Tooltip::new(description.clone()).build(window, cx)
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .w(ui_rem(248.0))
-                                .flex_shrink_0()
-                                .gap_3()
-                                .when(!config.enabled, |this| this.opacity(0.5))
+                                .w_full()
+                                .min_w_0()
+                                .min_h(ui_rem(28.0))
+                                .flex_wrap()
+                                .justify_between()
+                                .gap_4()
+                                .px_4()
                                 .child(
-                                    Slider::new(&self.middle_mouse_threshold_slider)
-                                        .disabled(!config.enabled)
-                                        .flex_1(),
+                                    h_flex()
+                                        .id(format!("settings-trigger-{range}"))
+                                        .min_w(ui_rem(180.0))
+                                        .flex_1()
+                                        .pl_2()
+                                        .gap_2()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(threshold_title)
+                                        .child(div().opacity(0.7).child(range))
+                                        .managed_tooltip(move |window, cx| {
+                                            Tooltip::new(description.clone()).build(window, cx)
+                                        }),
                                 )
                                 .child(
-                                    div()
-                                        .w(ui_rem(62.0))
-                                        .text_xs()
-                                        .text_right()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("{} ms", config.hold_threshold_ms)),
+                                    h_flex()
+                                        .w(ui_rem(248.0))
+                                        .flex_shrink_0()
+                                        .gap_3()
+                                        .when(!active, |this| this.opacity(0.5))
+                                        .child(Slider::new(slider).disabled(!active).flex_1())
+                                        .child(
+                                            div()
+                                                .w(ui_rem(62.0))
+                                                .text_xs()
+                                                .text_right()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("{} ms", value)),
+                                        ),
                                 ),
                         ),
-                ),
+                    )
+                },
             )
             .into_any_element()
     }
@@ -1107,7 +1319,7 @@ fn shortcut_category(
     description: String,
     content: impl IntoElement,
     theme: gpui_component::ThemeColor,
-    anchor: ScrollAnchor,
+    anchor: Option<ScrollAnchor>,
     header_control: Option<AnyElement>,
 ) -> AnyElement {
     let header = settings_section_title(theme, title).when_some(header_control, |this, control| {
@@ -1122,7 +1334,7 @@ fn shortcut_category(
             ShortcutCategory::Global => "settings-global-shortcuts-section",
             ShortcutCategory::Temporary => "settings-session-shortcuts-section",
         })
-        .anchor_scroll(Some(anchor))
+        .anchor_scroll(anchor)
         .child(header)
         .child(
             settings_group(theme)

@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use gpui::App;
 use raw_input::{Event, Key, Listen, MouseButton, SubscriptionHandle};
 
-use crate::config::MiddleMouseShortcutConfig;
+use super::double_tap::DoubleTap;
+use crate::config::{DoubleTapShortcutConfig, MiddleMouseShortcutConfig};
 
 pub(super) struct MiddleMouseRuntime {
     state: Arc<Mutex<HoldState>>,
@@ -13,8 +14,31 @@ pub(super) struct MiddleMouseRuntime {
 }
 
 impl MiddleMouseRuntime {
-    pub(super) fn install(config: MiddleMouseShortcutConfig, cx: &mut App) -> Self {
-        let state = Arc::new(Mutex::new(HoldState::new(config)));
+    pub(super) fn install(
+        config: MiddleMouseShortcutConfig,
+        double_tap: DoubleTapShortcutConfig,
+        cx: &mut App,
+    ) -> Self {
+        let state = Arc::new(Mutex::new(HoldState {
+            double_tap,
+            ..HoldState::new(config)
+        }));
+        let (tap_sender, tap_receiver) = async_channel::unbounded();
+        let tap_state = state.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(generation) = tap_receiver.recv().await {
+                cx.update(|cx| {
+                    let current = tap_state
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .tap_generation;
+                    if current == generation {
+                        crate::windows::main::toggle_main_window(cx);
+                    }
+                });
+            }
+        })
+        .detach();
         let (sender, receiver) = async_channel::unbounded();
         let state_for_input = state.clone();
         let subscription = Listen::subscribe(move |event| {
@@ -29,7 +53,11 @@ impl MiddleMouseRuntime {
             ) {
                 state.refresh_modifiers(crate::platform::input::modifier_is_physically_pressed);
             }
-            if let Some(press) = state.handle_event(event, Instant::now()) {
+            let now = Instant::now();
+            if state.handle_tap(event, now) {
+                let _ = tap_sender.try_send(state.tap_generation);
+            }
+            if let Some(press) = state.handle_event(event, now) {
                 let _ = sender.try_send(press);
             }
         });
@@ -64,9 +92,17 @@ impl MiddleMouseRuntime {
         }
     }
 
-    pub(super) fn configure(&self, config: MiddleMouseShortcutConfig, available: bool) {
+    pub(super) fn configure(
+        &self,
+        config: MiddleMouseShortcutConfig,
+        double_tap: DoubleTapShortcutConfig,
+        available: bool,
+    ) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.config = config.normalized();
+        state.double_tap = double_tap;
+        state.tap_generation = state.tap_generation.wrapping_add(1);
+        state.tap = DoubleTap::default();
         state.available = available;
         state.pending = None;
     }
@@ -91,6 +127,9 @@ pub(super) fn runtime_without_subscription() -> MiddleMouseRuntime {
 }
 
 struct HoldState {
+    double_tap: DoubleTapShortcutConfig,
+    tap_generation: u64,
+    tap: DoubleTap,
     config: MiddleMouseShortcutConfig,
     available: bool,
     keys: HashSet<Key>,
@@ -102,6 +141,9 @@ struct HoldState {
 impl HoldState {
     fn new(config: MiddleMouseShortcutConfig) -> Self {
         Self {
+            double_tap: DoubleTapShortcutConfig::default(),
+            tap_generation: 0,
+            tap: DoubleTap::default(),
             config: config.normalized(),
             available: true,
             keys: HashSet::new(),
@@ -143,6 +185,17 @@ impl HoldState {
             .map(|modifier| modifier.binding_flags())
             .unwrap_or((false, false, false));
         !platform && (control, alt, shift) == expected
+    }
+
+    fn handle_tap(&mut self, event: Event, now: Instant) -> bool {
+        self.available
+            && self.double_tap.enabled
+            && self.tap.handle(
+                event,
+                now,
+                self.double_tap,
+                !self.keys.is_empty() || self.middle_pressed,
+            )
     }
 
     fn handle_event(&mut self, event: Event, now: Instant) -> Option<(u64, Instant)> {
@@ -215,6 +268,77 @@ mod tests {
             modifier,
             hold_threshold_ms: 200,
         })
+    }
+
+    #[test]
+    fn double_tap_requires_two_clean_releases_of_the_same_key() {
+        let mut state = state(None);
+        state.double_tap.enabled = true;
+        let start = Instant::now();
+        let down = |key| Event::KeyDown { key, code: None };
+        let up = |key| Event::KeyUp { key, code: None };
+        let left = Key::ControlLeft;
+        let right = Key::ControlRight;
+        let mut feed = |event, ms| {
+            let now = start + Duration::from_millis(ms);
+            let fired = state.handle_tap(event, now);
+            state.handle_event(event, now);
+            fired
+        };
+        for (event, ms) in [
+            (down(left), 0),
+            (up(left), 40),
+            (down(right), 80),
+            (up(right), 120),
+            (down(right), 150),
+            (down(Key::KeyC), 160),
+            (up(Key::KeyC), 170),
+            (up(right), 180),
+            (down(right), 190),
+            (up(right), 200),
+            (DOWN, 210),
+            (UP, 220),
+            (down(right), 230),
+            (up(right), 240),
+            (down(right), 250),
+            (down(right), 260),
+            (up(right), 270),
+            (down(right), 280),
+            (up(right), 300),
+            (down(right), 620),
+            (up(right), 650),
+            (down(right), 680),
+        ] {
+            assert!(!feed(event, ms), "不应在 {ms} ms 时触发");
+        }
+        assert!(feed(up(right), 710));
+        assert!(!feed(down(right), 720));
+        assert!(!feed(up(right), 730));
+    }
+
+    #[test]
+    fn double_tap_does_not_span_a_shortcut_pause() {
+        let runtime = runtime_without_subscription();
+        let config = DoubleTapShortcutConfig {
+            enabled: true,
+            key: crate::config::DoubleTapKey::ShiftRight,
+            ..Default::default()
+        };
+        let tap = |key| {
+            let mut state = runtime.state.lock().unwrap();
+            let now = Instant::now();
+            state.handle_tap(Event::KeyDown { key, code: None }, now);
+            state.handle_tap(Event::KeyUp { key, code: None }, now)
+        };
+        runtime.configure(Default::default(), config, true);
+        assert!(!tap(Key::ShiftRight));
+        runtime.configure(Default::default(), config, false);
+        assert!(!tap(Key::ShiftRight));
+        runtime.configure(Default::default(), config, true);
+        assert!(!tap(Key::ShiftLeft));
+        assert!(!tap(Key::ShiftLeft));
+        assert!(!tap(Key::ShiftRight));
+        assert!(tap(Key::ShiftRight));
     }
 
     #[test]
@@ -296,8 +420,8 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        runtime.configure(config, false);
-        runtime.configure(config, true);
+        runtime.configure(config, Default::default(), false);
+        runtime.configure(config, Default::default(), true);
         assert!(!runtime.state.lock().unwrap().complete(generation, deadline));
     }
 
@@ -383,6 +507,7 @@ mod tests {
                 hold_threshold_ms: 1000,
                 ..Default::default()
             },
+            Default::default(),
             true,
         );
         let mut state = runtime.state.lock().unwrap();

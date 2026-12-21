@@ -789,6 +789,18 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
         },
         SearchTargetSpec {
             page: Shortcuts,
+            title_key: "settings.shortcuts.double_tap.enabled",
+            description_key: Some("settings.shortcuts.double_tap.description"),
+            ratio: 0.03,
+        },
+        SearchTargetSpec {
+            page: Shortcuts,
+            title_key: "settings.shortcuts.double_tap.interval",
+            description_key: Some("settings.shortcuts.double_tap.description"),
+            ratio: 0.04,
+        },
+        SearchTargetSpec {
+            page: Shortcuts,
             title_key: "settings.shortcuts.middle_mouse.enabled",
             description_key: Some("settings.shortcuts.middle_mouse.description"),
             ratio: 0.06,
@@ -1296,6 +1308,9 @@ struct SettingsWindowView {
     recording_target: Option<ShortcutRecordingTarget>,
     recording_focus_handle: FocusHandle,
     adaptive_max_lines_slider: Entity<SliderState>,
+    window_triggers_expanded: bool,
+    double_tap_slider: Entity<SliderState>,
+    _double_tap_subscription: Subscription,
     middle_mouse_threshold_slider: Entity<SliderState>,
     window_material_opacity_slider: Entity<SliderState>,
     background_image_blur_slider: Entity<SliderState>,
@@ -1334,9 +1349,30 @@ struct SettingsWindowView {
 
 impl SettingsWindowView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let middle_mouse_threshold = config_runtime::shortcuts_config(cx)
-            .middle_mouse
-            .hold_threshold_ms;
+        let shortcuts = config_runtime::shortcuts_config(cx);
+        let double_tap_slider = cx.new(|_| {
+            SliderState::new()
+                .min(150.0)
+                .max(600.0)
+                .step(10.0)
+                .default_value(f32::from(shortcuts.double_tap.interval_ms))
+        });
+        let double_tap_subscription = cx.subscribe_in(
+            &double_tap_slider,
+            window,
+            |view, _, event: &SliderEvent, _, cx| {
+                let SliderEvent::Change(value) = event else {
+                    return;
+                };
+                let mut config = config_runtime::shortcuts_config(cx).double_tap;
+                let interval = value.end().round() as u16;
+                if config.enabled && config.interval_ms != interval {
+                    config.interval_ms = interval;
+                    view.save_double_tap(config, cx);
+                }
+            },
+        );
+        let middle_mouse_threshold = shortcuts.middle_mouse.hold_threshold_ms;
         let middle_mouse_threshold_slider = cx.new(|_| {
             SliderState::new()
                 .min(10.0)
@@ -1865,6 +1901,9 @@ impl SettingsWindowView {
             recording_target: None,
             recording_focus_handle,
             adaptive_max_lines_slider,
+            window_triggers_expanded: false,
+            double_tap_slider,
+            _double_tap_subscription: double_tap_subscription,
             middle_mouse_threshold_slider,
             window_material_opacity_slider,
             background_image_blur_slider,
@@ -2008,6 +2047,21 @@ impl SettingsWindowView {
     }
 
     fn select_search_result(&mut self, target: SearchTarget, cx: &mut Context<Self>) {
+        if target.page == SettingsPage::Shortcuts {
+            let translator = i18n::translator(cx);
+            if [
+                "settings.shortcuts.double_tap.enabled",
+                "settings.shortcuts.double_tap.interval",
+                "settings.shortcuts.middle_mouse.enabled",
+                "settings.shortcuts.middle_mouse.threshold",
+            ]
+            .iter()
+            .any(|key| target.title == translator.translate(key))
+            {
+                self.window_triggers_expanded = true;
+                self.selected_shortcut_category = ShortcutCategory::Global;
+            }
+        }
         self.active_page = target.page;
         self.search_results_visible = false;
         self.pending_search_scroll = Some((target.page, target.ratio));
@@ -2224,11 +2278,14 @@ impl Render for SettingsWindowView {
         }
         self.sync_history_inputs(window, cx);
         self.sync_adaptive_max_lines_slider(window, cx);
-        let threshold = f32::from(
-            config_runtime::shortcuts_config(cx)
-                .middle_mouse
-                .hold_threshold_ms,
-        );
+        let shortcuts = config_runtime::shortcuts_config(cx);
+        let interval = f32::from(shortcuts.double_tap.interval_ms);
+        self.double_tap_slider.update(cx, |slider, cx| {
+            if slider.value() != SliderValue::Single(interval) {
+                slider.set_value(interval, window, cx);
+            }
+        });
+        let threshold = f32::from(shortcuts.middle_mouse.hold_threshold_ms);
         self.middle_mouse_threshold_slider.update(cx, |slider, cx| {
             if slider.value() != SliderValue::Single(threshold) {
                 slider.set_value(threshold, window, cx);

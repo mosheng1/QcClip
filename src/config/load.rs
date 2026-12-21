@@ -949,6 +949,13 @@ fn read_shortcuts(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Sh
             default.toggle_main_window.clone(),
             warnings,
         ),
+        double_tap: read_field(
+            object,
+            "doubleTap",
+            "shortcuts.doubleTap",
+            default.double_tap,
+            warnings,
+        ),
         middle_mouse: read_field(
             object,
             "middleMouse",
@@ -2132,6 +2139,19 @@ mod tests {
             })
         );
         assert!(!loaded.config.shortcuts.select_previous_item.only_in_window);
+    }
+
+    #[test]
+    fn double_tap_defaults_off_and_preserves_the_selected_key() {
+        let old = from_str(r#"{"shortcuts":{}}"#).unwrap();
+        assert!(!old.config.shortcuts.double_tap.enabled);
+        let loaded = from_str(r#"{"shortcuts":{"doubleTap":{"enabled":true,"key":"control-right","intervalMs":900}}}"#).unwrap();
+        let tap = loaded.config.shortcuts.double_tap;
+        assert!(tap.enabled);
+        assert_eq!(tap.key, super::super::DoubleTapKey::ControlRight);
+        assert_eq!(tap.interval_ms, 600);
+        let saved = serde_json::to_string(&loaded.config).unwrap();
+        assert_eq!(from_str(&saved).unwrap().config.shortcuts.double_tap, tap);
     }
 
     #[test]
