@@ -888,6 +888,8 @@
   "settings.clipboard.mouse_behavior.double_favorite_item": "Double-click toggle item favorite state",
   "settings.clipboard.mouse_middle_behavior": "Middle-click on an item",
   "settings.clipboard.mouse_middle_behavior_description": "Choose what happens when you middle-click a clipboard item.",
+  "settings.clipboard.titlebar_double_click_hide": "Double-click the title bar to hide the window",
+  "settings.clipboard.titlebar_double_click_hide_description": "Double-click an empty area of the title bar to hide the main window.",
   "settings.clipboard.edge_hide": "Hide at screen edge",
   "settings.clipboard.edge_hide_description": "After moving the main window to a screen edge, hide it when the pointer leaves.",
   "settings.clipboard.edge_hide_reveal_pixels": "Pixels visible when edge-hidden",

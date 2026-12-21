@@ -511,6 +511,12 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
         },
         SearchTargetSpec {
             page: MainWindow,
+            title_key: "settings.clipboard.titlebar_double_click_hide",
+            description_key: Some("settings.clipboard.titlebar_double_click_hide_description"),
+            ratio: 0.06,
+        },
+        SearchTargetSpec {
+            page: MainWindow,
             title_key: "settings.clipboard.edge_hide",
             description_key: Some("settings.clipboard.edge_hide_description"),
             ratio: 0.09,

@@ -779,6 +779,13 @@ fn read_clipboard(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Cl
             default.window_position,
             warnings,
         ),
+        titlebar_double_click_hide: read_field(
+            object,
+            "titlebarDoubleClickHide",
+            "clipboard.titlebarDoubleClickHide",
+            default.titlebar_double_click_hide,
+            warnings,
+        ),
         edge_hide: read_field(
             object,
             "edgeHide",
@@ -1972,6 +1979,16 @@ mod tests {
         let saved = serde_json::to_value(&loaded.config).expect("无法保存拆分的悬停切换设置");
         assert_eq!(saved["clipboard"]["pageHoverSwitch"], true);
         assert_eq!(saved["clipboard"]["filterHoverSwitch"], true);
+    }
+
+    #[test]
+    fn titlebar_double_click_hide_defaults_on_and_can_be_disabled() {
+        let loaded = from_str("{}").unwrap();
+        assert!(loaded.config.clipboard.titlebar_double_click_hide);
+        let loaded = from_str(r#"{"clipboard":{"titlebarDoubleClickHide":false}}"#).unwrap();
+        assert!(!loaded.config.clipboard.titlebar_double_click_hide);
+        let saved = serde_json::to_value(&loaded.config).unwrap();
+        assert_eq!(saved["clipboard"]["titlebarDoubleClickHide"], false);
     }
 
     #[test]

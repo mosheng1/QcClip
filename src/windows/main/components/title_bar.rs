@@ -40,10 +40,9 @@ pub fn render(
 ) -> impl IntoElement {
     let theme = cx.theme().colors;
     let translator = i18n::translator(cx);
-    let edge_hide_enabled = config_runtime::clipboard_config(cx).edge_hide;
-    let edge_hide_locked = config_runtime::clipboard_config(cx)
-        .window_position
-        .is_screen_edge();
+    let clipboard = config_runtime::clipboard_config(cx);
+    let edge_hide_enabled = clipboard.edge_hide;
+    let edge_hide_locked = clipboard.window_position.is_screen_edge();
     let is_vertical = position.is_vertical() && !combined_horizontal;
     let titlebar_size = ui_rem(if is_vertical {
         TITLEBAR_SIDE_WIDTH
@@ -264,6 +263,7 @@ pub fn render(
 
     let more_button = div()
         .id("titlebar-more-button")
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_click(|event: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -325,6 +325,18 @@ pub fn render(
         .items_center()
         .justify_between()
         .relative()
+        .when(clipboard.titlebar_double_click_hide, |bar| {
+            bar.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count == 2 {
+                        this.window_drag_start = None;
+                        cx.stop_propagation();
+                        cx.defer(crate::windows::main::hide_main_window_explicitly);
+                    }
+                }),
+            )
+        })
         .bg(theme.title_bar)
         .on_mouse_down(MouseButton::Right, |event, window, cx| {
             cx.stop_propagation();

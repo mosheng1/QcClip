@@ -243,6 +243,25 @@ impl SettingsWindowView {
                 crate::config::AnimationKind::SingleSelectIndicator,
             ),
         );
+        let titlebar_double_click_hide_switch =
+            Switch::new("settings-clipboard-titlebar-double-click-hide")
+                .large()
+                .checked(clipboard.titlebar_double_click_hide)
+                .accessibility_label(
+                    translator.translate("settings.clipboard.titlebar_double_click_hide"),
+                )
+                .on_click({
+                    let view = view.clone();
+                    let save_error = save_error.clone();
+                    move |checked, _, cx| {
+                        persist_clipboard_change(
+                            view.clone(),
+                            move |clipboard| clipboard.titlebar_double_click_hide = *checked,
+                            save_error.clone(),
+                            cx,
+                        );
+                    }
+                });
         let edge_hide_switch = Switch::new("settings-clipboard-edge-hide")
             .large()
             .disabled(clipboard.window_position.is_screen_edge())
@@ -470,6 +489,18 @@ impl SettingsWindowView {
                             .into(),
                     ),
                     tags_panel_selector,
+                ),
+            )
+            .child(
+                self.setting_row(
+                    theme,
+                    translator.translate("settings.clipboard.titlebar_double_click_hide"),
+                    Some(
+                        translator
+                            .translate("settings.clipboard.titlebar_double_click_hide_description")
+                            .into(),
+                    ),
+                    titlebar_double_click_hide_switch,
                 ),
             )
             .child(
@@ -1035,6 +1066,7 @@ fn reset_main_window_fields(clipboard: &mut ClipboardConfig) {
     clipboard.tags_panel_external = default.tags_panel_external;
     clipboard.list_layout = default.list_layout;
     clipboard.edge_list_layouts = default.edge_list_layouts;
+    clipboard.titlebar_double_click_hide = default.titlebar_double_click_hide;
     clipboard.edge_hide = default.edge_hide;
     clipboard.edge_hide_reveal_pixels = default.edge_hide_reveal_pixels;
     clipboard.auto_scroll_to_top = default.auto_scroll_to_top;

@@ -888,6 +888,8 @@
   "settings.clipboard.mouse_behavior.double_favorite_item": "双击切换项收藏状态",
   "settings.clipboard.mouse_middle_behavior": "中键点击条目",
   "settings.clipboard.mouse_middle_behavior_description": "选择鼠标中键点击剪贴板条目时执行的操作。",
+  "settings.clipboard.titlebar_double_click_hide": "双击标题栏隐藏窗口",
+  "settings.clipboard.titlebar_double_click_hide_description": "用鼠标左键双击标题栏空白处，隐藏主窗口。",
   "settings.clipboard.edge_hide": "贴边隐藏",
   "settings.clipboard.edge_hide_description": "拖动主窗口贴近屏幕边缘后，鼠标离开窗口时自动隐藏。",
   "settings.clipboard.edge_hide_reveal_pixels": "贴标隐藏时突出像素",

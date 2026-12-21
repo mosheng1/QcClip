@@ -980,6 +980,7 @@ pub struct ClipboardConfig {
     pub list_layout: ClipboardListLayout,
     /// 左右贴边、上下贴边分别记忆布局。
     pub edge_list_layouts: [ClipboardListLayout; 2],
+    pub titlebar_double_click_hide: bool,
     pub edge_hide: bool,
     pub edge_hide_reveal_pixels: u8,
     pub search_engines: Vec<SearchEngine>,
@@ -1323,6 +1324,7 @@ impl Default for ClipboardConfig {
                 ClipboardListLayout::Stacked,
                 ClipboardListLayout::SideBySide,
             ],
+            titlebar_double_click_hide: true,
             edge_hide: false,
             edge_hide_reveal_pixels: 1,
             search_engines: Vec::new(),
