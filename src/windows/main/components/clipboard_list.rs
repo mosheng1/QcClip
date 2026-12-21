@@ -37,7 +37,7 @@ use crate::{
     config::{
         ADAPTIVE_MAX_LINES_MAX, ADAPTIVE_MAX_LINES_MIN, CardItemGap, ClipboardDisplayPriority,
         ClipboardMouseAction, ClipboardMouseBehavior, ItemDisplayField, ItemRegionVisibility,
-        ListItemHeight, ListItemStyle, SearchEngine, WindowMaterial,
+        ListItemHeight, ListItemStyle, PreviewTrigger, SearchEngine, WindowMaterial,
     },
     config_runtime,
     domain::{
@@ -261,11 +261,48 @@ fn render_cached_row(
             }
         })
     });
+    let space_row = (row.read(cx).content.clipboard.preview_trigger == PreviewTrigger::Space)
+        .then(|| row.clone());
     let element = if changed {
         row.into_any_element()
     } else {
         let mut slot = div().w_full().h(row_height);
         row.cached(slot.style().clone()).into_any_element()
+    };
+    // 缓存命中时 GPUI 会跳过行内的绘制回调，鼠标命中必须在缓存外逐帧更新。
+    let element = if let Some(row) = space_row {
+        div()
+            .relative()
+            .w_full()
+            .h(row_height)
+            .child(element)
+            .child(
+                canvas(
+                    |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        if hitbox.is_hovered(window) {
+                            let row = row.read(cx);
+                            let target = SpacePreview {
+                                pane: row.main_window.clone(),
+                                source: row_preview_source(
+                                    &row.content.item,
+                                    row.content.active_tab,
+                                ),
+                                bounds,
+                                item: row.content.item.clone(),
+                                priority: row.content.preview_priority,
+                            };
+                            cx.global_mut::<MainWindowService>().space_preview = Some(target);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
+            .into_any_element()
+    } else {
+        element
     };
     if let Some((state, index)) = info_row_state {
         let main_window = cx.entity().downgrade();
@@ -2908,6 +2945,98 @@ fn drag_preview_bounds(
     Some((bounds, display_id, cursor_offset_physical))
 }
 
+fn row_preview_source(item: &ClipboardListItem, active_tab: TabId) -> PreviewSource {
+    if active_tab == TabId::Favorites
+        && let Some(id) = item.favorite_id
+    {
+        return PreviewSource::Favorite(id);
+    }
+    PreviewSource::History(item.history_id)
+}
+
+#[derive(Clone)]
+pub(in crate::windows::main) struct SpacePreview {
+    pane: gpui::WeakEntity<MainWindow>,
+    pub(in crate::windows::main) source: PreviewSource,
+    bounds: gpui::Bounds<Pixels>,
+    item: ClipboardListItem,
+    priority: ClipboardDisplayPriority,
+}
+
+impl SpacePreview {
+    fn allowed(window: &Window, cx: &App) -> bool {
+        let service = cx.global::<MainWindowService>();
+        config_runtime::preview_trigger(cx) == PreviewTrigger::Space
+            && MainWindowService::is_logically_visible(cx)
+            && service.blocking_operation.is_none()
+            && window.is_window_hovered()
+            && !cx.has_active_drag()
+            && !MenuService::has_open_menu(cx)
+            && window.focused(cx).is_none_or(|focus| {
+                service
+                    .main_view
+                    .as_ref()
+                    .is_some_and(|main| main.read(cx).focus_handle == focus)
+            })
+    }
+
+    pub(in crate::windows::main) fn show(self, toggle: bool, window: &Window, cx: &mut App) {
+        if !Self::allowed(window, cx) {
+            return;
+        }
+        let _ = self.pane.update(cx, |main, cx| {
+            if main.preview_hover_source == Some(self.source) {
+                if toggle {
+                    main.hide_hover_preview(self.source, cx);
+                }
+            } else if let Some(anchor) = PreviewAnchor::from_bounds(window, self.bounds) {
+                main.show_hover_preview(
+                    self.item,
+                    self.source,
+                    anchor,
+                    PreviewRect::from_window(window),
+                    self.priority,
+                    cx,
+                );
+            }
+        });
+    }
+}
+
+// 在所有行完成绘制后同步快捷键，滚动、焦点变化或条目被移除时也会重新判断。
+pub(in crate::windows::main) fn space_preview_listener() -> impl IntoElement {
+    canvas(
+        |_, _, cx| cx.global_mut::<MainWindowService>().space_preview.take(),
+        |_, previous, window, cx| {
+            let current = cx.global::<MainWindowService>().space_preview.as_ref();
+            let enabled = current.is_some() && SpacePreview::allowed(window, cx);
+            let changed = match (&previous, current) {
+                (Some(old), Some(new)) => old.source != new.source || old.pane != new.pane,
+                _ => previous.is_some() || current.is_some(),
+            };
+            if changed && let Some(previous) = previous {
+                cx.defer(move |cx| {
+                    let _ = previous
+                        .pane
+                        .update(cx, |main, cx| main.hide_hover_preview(previous.source, cx));
+                });
+            }
+            crate::hotkey::sync_space_preview(enabled, cx);
+            if changed && enabled && crate::hotkey::space_preview_pressed(cx) {
+                // 等上一条预览关闭后再读取最新命中项，长按期间系统不会重复发送按下事件。
+                window.defer(cx, |window, cx| {
+                    if crate::hotkey::space_preview_pressed(cx)
+                        && let Some(target) = cx.global::<MainWindowService>().space_preview.clone()
+                    {
+                        target.show(false, window, cx);
+                    }
+                });
+            }
+        },
+    )
+    .absolute()
+}
+
 fn handle_row_hover(
     this: &mut MainWindow,
     hovered: bool,
@@ -2924,8 +3053,7 @@ fn handle_row_hover(
             this.select_item(row_id);
             cx.notify();
         }
-        if !config_runtime::hover_preview_enabled(cx) {
-            this.cancel_hover_preview(cx);
+        if config_runtime::preview_trigger(cx) != PreviewTrigger::Hover {
             return;
         }
         if this.preview_hover_source == Some(preview_source) {
@@ -2990,7 +3118,7 @@ fn with_row_hover(
         let is_current_source = main_window.read(cx).preview_hover_source == Some(preview_source);
         if hovered == is_current_source
             || !MenuService::hover_animation_allowed(cx)
-            || !config_runtime::hover_preview_enabled(cx)
+            || config_runtime::preview_trigger(cx) != PreviewTrigger::Hover
         {
             return;
         }
@@ -3170,13 +3298,7 @@ fn render_row(
     let target_is_pinned = item.is_pinned;
     let preview_anchor = Rc::new(Cell::new(None));
     let preview_item = item.clone();
-    let preview_source = if active_tab == TabId::Favorites {
-        item.favorite_id
-            .map(PreviewSource::Favorite)
-            .unwrap_or(PreviewSource::History(item.history_id))
-    } else {
-        PreviewSource::History(item.history_id)
-    };
+    let preview_source = row_preview_source(&item, active_tab);
 
     if !focused && hover_allowed {
         let selection_window = main_window.clone();
@@ -3843,7 +3965,7 @@ fn render_row(
                     PreviewWindowService::update_anchor(preview_source, anchor, cx);
                 }
             },
-            |_bounds, _state, _window, _cx| {},
+            |_, _, _, _| {},
         )
         .absolute()
         .inset_0()

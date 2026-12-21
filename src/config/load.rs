@@ -632,13 +632,25 @@ fn read_clipboard(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Cl
             default.preview_types,
             warnings,
         ),
-        hover_preview_enabled: read_field(
+        preview_trigger: if object.contains_key("previewTrigger") {
+            read_field(
+                object,
+                "previewTrigger",
+                "clipboard.previewTrigger",
+                default.preview_trigger,
+                warnings,
+            )
+        } else if read_field(
             object,
             "hoverPreviewEnabled",
             "clipboard.hoverPreviewEnabled",
-            default.hover_preview_enabled,
+            true,
             warnings,
-        ),
+        ) {
+            super::PreviewTrigger::Hover
+        } else {
+            super::PreviewTrigger::Off
+        },
         hover_preview_delay_ms: read_field(
             object,
             "hoverPreviewDelayMs",
@@ -1773,6 +1785,23 @@ mod tests {
             ListItemHeight::ExtraSmall
         );
         assert_eq!(loaded.config.appearance.adaptive_max_lines, 15);
+    }
+
+    #[test]
+    fn preview_trigger_loads_legacy_switch_and_space_mode() {
+        use super::super::PreviewTrigger;
+        for (fields, expected) in [
+            ("", PreviewTrigger::Hover),
+            (r#""hoverPreviewEnabled":false"#, PreviewTrigger::Off),
+            (r#""hoverPreviewEnabled":true"#, PreviewTrigger::Hover),
+            (
+                r#""previewTrigger":"space","hoverPreviewEnabled":false"#,
+                PreviewTrigger::Space,
+            ),
+        ] {
+            let loaded = from_str(&format!(r#"{{"clipboard":{{{fields}}}}}"#)).unwrap();
+            assert_eq!(loaded.config.clipboard.preview_trigger, expected);
+        }
     }
 
     #[test]

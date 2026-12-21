@@ -21,7 +21,7 @@ use crate::{
     config::{
         AppearanceConfig, CardItemGap, ClipboardConfig, ClipboardDisplayPriority,
         ClipboardPreviewPriority, ClipboardPreviewType, ListItemHeight, ListItemStyle,
-        ListTimeFormat, PreviewInformationField,
+        ListTimeFormat, PreviewInformationField, PreviewTrigger,
     },
     config_runtime, i18n,
     ui::{SingleSelectOption, single_select, single_select_grid},
@@ -324,22 +324,44 @@ impl SettingsWindowView {
             },
             cx,
         );
-        let hover_preview_switch = Switch::new("settings-clipboard-hover-preview")
-            .large()
-            .checked(clipboard.hover_preview_enabled)
-            .accessibility_label(translator.translate("settings.clipboard.hover_preview"))
-            .on_click({
+        let trigger_selector = settings_dropdown(
+            "settings-clipboard-preview-trigger",
+            clipboard.preview_trigger.code(),
+            PreviewTrigger::ALL
+                .into_iter()
+                .map(|mode| {
+                    let label = match mode {
+                        PreviewTrigger::Off => "settings.preview_trigger.off",
+                        PreviewTrigger::Hover => "settings.preview_trigger.hover",
+                        PreviewTrigger::Space => "settings.preview_trigger.space",
+                    };
+                    DropdownItem::option(
+                        DropdownItemId::new(mode.code()),
+                        translator.translate(label),
+                    )
+                    .selected(mode == clipboard.preview_trigger)
+                })
+                .collect(),
+            {
                 let view = view.clone();
                 let save_error = clipboard_save_error.clone();
-                move |checked, _, cx| {
+                move |action_id, cx| {
+                    let Some(mode) = PreviewTrigger::ALL
+                        .into_iter()
+                        .find(|mode| mode.code() == action_id.as_str())
+                    else {
+                        return;
+                    };
                     persist_clipboard_change(
                         view.clone(),
-                        move |clipboard| clipboard.hover_preview_enabled = *checked,
+                        move |clipboard| clipboard.preview_trigger = mode,
                         save_error.clone(),
                         cx,
                     );
                 }
-            });
+            },
+            cx,
+        );
         let mut preview_scale_presets = crate::config::UI_SCALE_PRESETS.to_vec();
         if !preview_scale_presets.contains(&appearance.preview_scale_percent) {
             preview_scale_presets.push(appearance.preview_scale_percent);
@@ -380,10 +402,12 @@ impl SettingsWindowView {
         let hover_preview_delay_selector = h_flex()
             .w(ui_rem(SETTINGS_LINE_HEIGHT_SELECTOR_WIDTH))
             .gap_3()
-            .when(!clipboard.hover_preview_enabled, |this| this.opacity(0.5))
+            .when(clipboard.preview_trigger != PreviewTrigger::Hover, |this| {
+                this.opacity(0.5)
+            })
             .child(
                 Slider::new(&self.hover_preview_delay_slider)
-                    .disabled(!clipboard.hover_preview_enabled)
+                    .disabled(clipboard.preview_trigger != PreviewTrigger::Hover)
                     .flex_1(),
             )
             .child(
@@ -567,7 +591,7 @@ impl SettingsWindowView {
                             .translate("settings.clipboard.hover_preview_description")
                             .into(),
                     ),
-                    hover_preview_switch,
+                    trigger_selector,
                 ),
             )
             .child(
@@ -678,7 +702,7 @@ fn reset_list_preview_clipboard_fields(clipboard: &mut ClipboardConfig) {
     let default = ClipboardConfig::default();
     clipboard.display_priority = default.display_priority;
     clipboard.heat_scrollbar_enabled = default.heat_scrollbar_enabled;
-    clipboard.hover_preview_enabled = default.hover_preview_enabled;
+    clipboard.preview_trigger = default.preview_trigger;
     clipboard.hover_preview_delay_ms = default.hover_preview_delay_ms;
     clipboard.preview_types = default.preview_types;
     clipboard.preview_priority = default.preview_priority;

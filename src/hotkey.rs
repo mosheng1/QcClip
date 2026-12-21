@@ -56,6 +56,8 @@ pub(crate) struct HotkeyRuntime {
     failed_quick_paste_index_hotkeys: HashMap<String, String>,
     quick_paste_navigation_hotkeys: HashMap<u32, QuickPasteNavigationRegistration>,
     ime_composing_window: Option<isize>,
+    space_preview_requested: bool,
+    space_preview_pressed: bool,
     session_hotkeys: HashMap<SessionShortcutId, HotKey>,
     failed_session_hotkeys: HashMap<SessionShortcutId, HotKey>,
     last_session_dispatch: HashMap<SessionShortcutId, Instant>,
@@ -107,6 +109,7 @@ enum HotkeyCommand {
     QuickPasteIndex(usize),
     QuickPasteNavigation(QuickPasteNavigation),
     Session(SessionShortcutId),
+    SpacePreview,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,6 +235,8 @@ impl HotkeyRuntime {
             failed_quick_paste_index_hotkeys: HashMap::new(),
             quick_paste_navigation_hotkeys: HashMap::new(),
             ime_composing_window: None,
+            space_preview_requested: false,
+            space_preview_pressed: false,
             session_hotkeys: HashMap::new(),
             failed_session_hotkeys: HashMap::new(),
             last_session_dispatch: HashMap::new(),
@@ -343,6 +348,20 @@ impl HotkeyRuntime {
                     }
 
                     match (event.active.command, event.state) {
+                        (HotkeyCommand::SpacePreview, state)
+                            if is_hotkey_event_active(event, cx) =>
+                        {
+                            let pressed = state == HotKeyState::Pressed;
+                            let requested = cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
+                                runtime.space_preview_pressed = pressed;
+                                runtime.space_preview_requested
+                            });
+                            if pressed {
+                                crate::windows::main::MainWindowService::toggle_space_preview(cx);
+                            } else if !requested {
+                                sync_space_preview(false, cx);
+                            }
+                        }
                         (HotkeyCommand::ToggleMainWindow, HotKeyState::Pressed)
                             if is_hotkey_event_active(event, cx) =>
                         {
@@ -1191,6 +1210,10 @@ impl HotkeyRuntime {
             && !self.suspended
             && self.global_enabled
             && self.ime_composing_window.is_none();
+        let mut first_error = None;
+        if !should_register || !pointer_inside {
+            first_error = self.sync_space_preview(false).err();
+        }
         let mut desired = HashMap::new();
         if should_register {
             for id in SessionShortcutId::ALL {
@@ -1204,7 +1227,6 @@ impl HotkeyRuntime {
             }
         }
 
-        let mut first_error = None;
         for (id, current) in self.session_hotkeys.clone() {
             let Some(next) = desired.get(&id) else {
                 self.remove_active_command(current.id());
@@ -1291,8 +1313,49 @@ impl HotkeyRuntime {
         Ok(())
     }
 
+    fn sync_space_preview(&mut self, enabled: bool) -> Result<(), String> {
+        let enabled = enabled
+            && self.global_enabled
+            && !self.suspended
+            && self.ime_composing_window.is_none();
+        // 已接管的长按必须等到松键再注销，否则跨过行间隙时重复空格会落入前台应用。
+        if self.space_preview_pressed {
+            self.space_preview_requested = enabled;
+            return Ok(());
+        }
+        if enabled && self.space_preview_requested {
+            return Ok(());
+        }
+        let key = HotKey::new(None, Code::Space);
+        let active = self.active_command(key.id());
+        if enabled {
+            // 注册失败时等下次进入条目再试，避免每帧重复注册。
+            self.space_preview_requested = true;
+            if active.is_none()
+                && let Some(manager) = &self.manager
+            {
+                manager
+                    .register(key)
+                    .map_err(|error| format!("注册空格预览失败：{error}"))?;
+                self.set_active_command(key, HotkeyCommand::SpacePreview);
+            }
+        } else {
+            if active.is_some_and(|entry| entry.command == HotkeyCommand::SpacePreview) {
+                self.unregister(key)?;
+                self.remove_active_command(key.id());
+            }
+            self.space_preview_requested = false;
+        }
+        Ok(())
+    }
+
     fn unregister_all(&mut self) -> Result<(), String> {
-        let mut first_error = self.deactivate_quick_paste_navigation().err();
+        self.space_preview_pressed = false;
+        let space_result = self.sync_space_preview(false);
+        let mut first_error = self
+            .deactivate_quick_paste_navigation()
+            .err()
+            .or(space_result.err());
         if let Some(current) = self.main_hotkey.take() {
             self.remove_active_command(current.id());
             if let Err(error) = self.unregister(current) {
@@ -2351,6 +2414,20 @@ fn set_ime_composing_window(window: isize, composing: bool, cx: &mut App) {
     }
 }
 
+pub(crate) fn space_preview_pressed(cx: &App) -> bool {
+    cx.try_global::<HotkeyRuntime>()
+        .is_some_and(|runtime| runtime.space_preview_pressed)
+}
+
+pub(crate) fn sync_space_preview(enabled: bool, cx: &mut App) {
+    if cx.has_global::<HotkeyRuntime>()
+        && let Err(error) =
+            cx.update_global::<HotkeyRuntime, _>(|runtime, _| runtime.sync_space_preview(enabled))
+    {
+        tracing::error!("{error}");
+    }
+}
+
 pub(crate) fn sync_session_shortcuts(window_visible: bool, pointer_inside: bool, cx: &mut App) {
     let shortcuts = crate::config_runtime::shortcuts_config(cx);
     let previous = cx.read_global::<HotkeyRuntime, _>(|runtime, _| {
@@ -3091,6 +3168,8 @@ mod tests {
             failed_quick_paste_index_hotkeys: HashMap::new(),
             quick_paste_navigation_hotkeys: HashMap::new(),
             ime_composing_window: None,
+            space_preview_requested: false,
+            space_preview_pressed: false,
             session_hotkeys: HashMap::new(),
             failed_session_hotkeys: HashMap::new(),
             last_session_dispatch: HashMap::new(),
@@ -3136,6 +3215,21 @@ mod tests {
             platform: false,
             key: key.to_owned(),
         }
+    }
+
+    #[test]
+    fn held_space_preview_survives_row_gap() {
+        let mut runtime = runtime_for_test(None);
+        let key = HotKey::new(None, Code::Space);
+        runtime.set_active_command(key, HotkeyCommand::SpacePreview);
+        runtime.space_preview_requested = true;
+        runtime.space_preview_pressed = true;
+        let original = runtime.active_command(key.id()).unwrap();
+        runtime.sync_space_preview(false).unwrap();
+        assert!(!runtime.space_preview_requested);
+        runtime.sync_space_preview(true).unwrap();
+        assert!(runtime.space_preview_requested);
+        assert_eq!(runtime.active_command(key.id()), Some(original));
     }
 
     #[test]

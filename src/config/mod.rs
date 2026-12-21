@@ -816,6 +816,27 @@ impl ClipboardMouseBehavior {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum PreviewTrigger {
+    Off,
+    #[default]
+    Hover,
+    Space,
+}
+
+impl PreviewTrigger {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Hover, Self::Space];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Hover => "hover",
+            Self::Space => "space",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ClipboardPreviewPriority {
     #[default]
     FollowDisplay,
@@ -957,7 +978,7 @@ pub struct ClipboardConfig {
     pub display_priority: ClipboardDisplayPriority,
     pub preview_priority: ClipboardPreviewPriority,
     pub preview_types: Vec<ClipboardPreviewType>,
-    pub hover_preview_enabled: bool,
+    pub preview_trigger: PreviewTrigger,
     pub hover_preview_delay_ms: u16,
     pub heat_scrollbar_enabled: bool,
     pub page_hover_switch: bool,
@@ -1300,7 +1321,7 @@ impl Default for ClipboardConfig {
             display_priority: ClipboardDisplayPriority::default(),
             preview_priority: ClipboardPreviewPriority::default(),
             preview_types: ClipboardPreviewType::ALL.to_vec(),
-            hover_preview_enabled: true,
+            preview_trigger: PreviewTrigger::default(),
             hover_preview_delay_ms: Self::HOVER_PREVIEW_DELAY_DEFAULT_MS,
             heat_scrollbar_enabled: true,
             page_hover_switch: false,

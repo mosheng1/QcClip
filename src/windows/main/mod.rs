@@ -37,6 +37,7 @@ pub(crate) fn uses_sidebar_layout(logical_width: f32) -> bool {
 pub(crate) struct MainWindowService {
     window: Option<AnyWindowHandle>,
     main_view: Option<Entity<MainWindow>>,
+    space_preview: Option<components::clipboard_list::SpacePreview>,
     blocking_operation: Option<&'static str>,
     mouse_event_listener_id: Option<u64>,
     #[cfg(target_os = "windows")]
@@ -62,6 +63,7 @@ impl MainWindowService {
                 cx.update_global::<Self, _>(|service, _| {
                     service.window = None;
                     service.main_view = None;
+                    service.space_preview = None;
                     service.window_state.reset();
                     service.memory_trim_state = Default::default();
                     if let Some(subscription_id) = service.mouse_event_listener_id.take() {
@@ -551,7 +553,22 @@ impl MainWindowService {
         let _ = cx;
     }
 
+    pub(crate) fn toggle_space_preview(cx: &mut App) {
+        let Some(handle) = cx.global::<Self>().window else {
+            return;
+        };
+        let _ = handle.update(cx, |_, window, cx| {
+            if let Some(target) = cx.global::<Self>().space_preview.clone() {
+                target.show(true, window, cx);
+            }
+        });
+    }
+
     pub(crate) fn cancel_hover_preview(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>().space_preview = None;
+            crate::hotkey::sync_space_preview(false, cx);
+        }
         let Some(main_view) = cx
             .try_global::<Self>()
             .and_then(|service| service.main_view.clone())

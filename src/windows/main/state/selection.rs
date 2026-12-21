@@ -307,7 +307,7 @@ impl MainWindow {
     }
 
     pub(crate) fn begin_hover_preview(&mut self, source: PreviewSource, cx: &mut Context<Self>) {
-        if !crate::config_runtime::clipboard_config(cx).hover_preview_enabled {
+        if crate::config_runtime::preview_trigger(cx) == crate::config::PreviewTrigger::Off {
             self.cancel_hover_preview(cx);
             return;
         }
@@ -334,7 +334,7 @@ impl MainWindow {
         display_priority: ClipboardDisplayPriority,
         cx: &mut Context<Self>,
     ) {
-        if !crate::config_runtime::clipboard_config(cx).hover_preview_enabled {
+        if crate::config_runtime::preview_trigger(cx) == crate::config::PreviewTrigger::Off {
             self.cancel_hover_preview(cx);
             return;
         }

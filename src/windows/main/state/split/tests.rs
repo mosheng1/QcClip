@@ -33,7 +33,7 @@ impl Fixture {
         let mut config = crate::config::AppConfig::default();
         config.clipboard.list_layout = ClipboardListLayout::SideBySide;
         config.clipboard.clear_tags_on_tab_switch = true;
-        config.clipboard.hover_preview_enabled = false;
+        config.clipboard.preview_trigger = crate::config::PreviewTrigger::Off;
         std::fs::write(
             root.join("config.json"),
             serde_json::to_vec(&config).unwrap(),
@@ -131,6 +131,44 @@ fn draw_window(window: gpui::AnyWindowHandle, cx: &mut gpui::TestAppContext) {
         })
         .unwrap();
         cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn space_preview_target_survives_cached_row_draws(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new(cx);
+    cx.update(|cx| {
+        let mut config = crate::config_runtime::clipboard_config(cx);
+        config.preview_trigger = crate::config::PreviewTrigger::Space;
+        crate::config_runtime::set_clipboard_config(config, cx).unwrap();
+    });
+    let window = fixture.open_window(cx);
+    let [pane, _] = fixture.panes(cx);
+    let targets = pane.read_with(cx, |pane, _| {
+        let handle = &pane.list_scroll_handle;
+        let bounds = handle.bounds();
+        [0, 1].map(|i| {
+            let y = (handle.item_offset(i).unwrap() + handle.item_offset(i + 1).unwrap()) * 0.5;
+            (
+                gpui::point(bounds.center().x, bounds.origin.y + handle.offset().y + y),
+                pane.list_order_ids[i],
+            )
+        })
+    });
+    let mut visual = gpui::VisualTestContext::from_window(window, cx);
+    for (point, id) in targets {
+        visual.simulate_mouse_move(point, None, Modifiers::default());
+        for _ in 0..3 {
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let target = cx.global::<MainWindowService>().space_preview.as_ref();
+                assert_eq!(
+                    target.map(|row| row.source),
+                    Some(PreviewSource::History(id))
+                );
+            })
+            .unwrap();
+        }
     }
 }
 

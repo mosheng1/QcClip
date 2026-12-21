@@ -136,7 +136,7 @@ impl ConfigRuntime {
         {
             crate::windows::main::MainWindowService::refresh_window_layout(cx);
         }
-        if previous.clipboard.hover_preview_enabled && !config.clipboard.hover_preview_enabled {
+        if previous.clipboard.preview_trigger != config.clipboard.preview_trigger {
             crate::windows::main::MainWindowService::cancel_hover_preview(cx);
         }
         if previous.application_filter != config.application_filter {
@@ -380,12 +380,17 @@ pub(crate) fn preview_information_config(cx: &App) -> PreviewInformationConfig {
     })
 }
 
-pub(crate) fn hover_preview_enabled(cx: &App) -> bool {
-    cx.read_global::<ConfigRuntime, _>(|runtime, _| runtime.config.clipboard.hover_preview_enabled)
+pub(crate) fn preview_trigger(cx: &App) -> crate::config::PreviewTrigger {
+    cx.read_global::<ConfigRuntime, _>(|runtime, _| runtime.config.clipboard.preview_trigger)
 }
 
 pub(crate) fn hover_preview_delay_ms(cx: &App) -> u16 {
-    cx.read_global::<ConfigRuntime, _>(|runtime, _| runtime.config.clipboard.hover_preview_delay_ms)
+    cx.read_global::<ConfigRuntime, _>(|runtime, _| {
+        match runtime.config.clipboard.preview_trigger {
+            crate::config::PreviewTrigger::Hover => runtime.config.clipboard.hover_preview_delay_ms,
+            _ => 0,
+        }
+    })
 }
 
 pub(crate) fn sound_config(cx: &App) -> SoundConfig {
@@ -948,7 +953,7 @@ pub(crate) fn set_clipboard_config(
     let edge_hide_reveal_pixels = clipboard.edge_hide_reveal_pixels;
     let window_position = clipboard.window_position;
     let list_layout_changed = current.effective_list_layout() != clipboard.effective_list_layout();
-    let hover_preview_enabled = clipboard.hover_preview_enabled;
+    let preview_trigger = clipboard.preview_trigger;
     let preview_types = clipboard.preview_types.clone();
     if window_position.uses_horizontal_list() && next.appearance.titlebar_position.is_vertical() {
         next.appearance.titlebar_position = crate::config::TitlebarPosition::Top;
@@ -975,9 +980,7 @@ pub(crate) fn set_clipboard_config(
     } else if list_layout_changed {
         crate::windows::main::MainWindowService::refresh_window_layout(cx);
     }
-    if (current.hover_preview_enabled && !hover_preview_enabled)
-        || current.preview_types != preview_types
-    {
+    if current.preview_trigger != preview_trigger || current.preview_types != preview_types {
         crate::windows::main::MainWindowService::cancel_hover_preview(cx);
     }
     cx.refresh_windows();

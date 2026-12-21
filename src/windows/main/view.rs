@@ -309,6 +309,10 @@ impl Render for MainWindow {
             .bg(theme.background)
             .overflow_hidden()
             .child(content.child(root))
+            .when(
+                clipboard.preview_trigger == crate::config::PreviewTrigger::Space,
+                |root| root.child(clipboard_list::space_preview_listener()),
+            )
             .into_any_element()
     }
 }
