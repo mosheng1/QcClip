@@ -8,14 +8,14 @@ use gpui::{AnyElement, App, Context, ScrollAnchor};
 use super::super::{
     SettingsWindowView, ShortcutCategory, ShortcutRecordingTarget,
     components::{
-        compact_setting_row, settings_error_row, settings_fused_dropdown, settings_group,
-        settings_section_title,
+        compact_setting_row, settings_dropdown, settings_error_row, settings_fused_dropdown,
+        settings_group, settings_section_title,
     },
 };
 use crate::{
     config::{
         QuickPasteShortcutConfig, QuickPasteShortcutKey, QuickPasteShortcutModifier,
-        SessionShortcutConfig, SessionShortcutId,
+        QuickPasteShortcutScope, SessionShortcutConfig, SessionShortcutId,
     },
     config_runtime, hotkey, i18n,
     windows::menu::{DropdownItem, DropdownItemId},
@@ -638,25 +638,25 @@ impl SettingsWindowView {
                                     });
                                 }
                             })),
-                    ))
-                    .child(self.highlight_element(
-                        theme,
-                        translator.translate("settings.shortcuts.quick_paste_1_to_9"),
-                        quick_paste_1_to_9_row(
-                            quick_paste_1_to_9,
-                            quick_paste_1_to_9_status,
-                            quick_paste_1_to_9_failures,
-                            view.clone(),
-                            translator.clone(),
-                            theme,
-                            save_error.clone(),
-                            cx,
-                        ),
                     )),
                 theme,
                 global_anchor,
                 None,
             )))
+                                    .child(self.highlight_element(
+                                        theme,
+                                        translator.translate("settings.shortcuts.quick_paste_1_to_9"),
+                                        quick_paste_1_to_9_row(
+                                            quick_paste_1_to_9,
+                                            quick_paste_1_to_9_status,
+                                            quick_paste_1_to_9_failures,
+                                            view.clone(),
+                                            translator.clone(),
+                                            theme,
+                                            save_error.clone(),
+                                            cx,
+                                        ),
+                                    ))
                                     .child(self.highlight_element(
                 theme,
                 translator.translate("settings.shortcuts.session_section"),
@@ -958,6 +958,43 @@ fn quick_paste_1_to_9_row(
         false,
         cx,
     );
+    let scope_view = view.clone();
+    let scope_error = save_error.clone();
+    let scope_selector = settings_dropdown(
+        "settings-shortcuts-quick-paste-scope",
+        config.scope.label_key(),
+        QuickPasteShortcutScope::ALL
+            .into_iter()
+            .map(|scope| {
+                DropdownItem::option(
+                    DropdownItemId::new(scope.label_key()),
+                    translator.translate(scope.label_key()),
+                )
+                .selected(scope == config.scope)
+            })
+            .collect(),
+        move |id, cx| {
+            let Some(scope) = QuickPasteShortcutScope::ALL
+                .into_iter()
+                .find(|scope| scope.label_key() == id.as_str())
+            else {
+                return;
+            };
+            let mut next = config_runtime::shortcuts_config(cx).quick_paste_1_to_9;
+            next.scope = scope;
+            let error = hotkey::set_quick_paste_index_config(next, cx)
+                .err()
+                .map(|error| {
+                    tracing::error!("保存按序号粘贴生效范围失败：{error}");
+                    scope_error.clone()
+                });
+            scope_view.update(cx, |view, cx| {
+                view.shortcut_error = notify_settings_error(SettingsPage::Shortcuts, error, cx);
+                cx.notify();
+            });
+        },
+        cx,
+    );
     let enabled_switch_error = save_error.clone();
     let enabled_switch_view = view.clone();
     let enabled_switch = Switch::new("settings-shortcuts-quick-paste-1-to-9-enabled")
@@ -1005,12 +1042,15 @@ fn quick_paste_1_to_9_row(
                     cx.notify();
                 });
             });
-    let switches = h_flex()
-        .gap_2()
-        .items_center()
-        .child(enabled_switch)
-        .child(include_pinned_checkbox);
-    let failure_icon = if status == hotkey::RegistrationStatus::Failed {
+    let status_icon = if status == hotkey::RegistrationStatus::Inactive {
+        Button::new("settings-shortcuts-quick-paste-1-to-9-inactive")
+            .ghost()
+            .xsmall()
+            .icon(ShortcutStatusIcon::Inactive)
+            .text_color(theme.muted_foreground)
+            .tooltip(translator.translate("settings.shortcuts.quick_paste_1_to_9.inactive"))
+            .into_any_element()
+    } else if status == hotkey::RegistrationStatus::Failed {
         let tooltip = format!(
             "{}\n{}",
             translator.translate("settings.shortcuts.quick_paste_1_to_9.failed.tooltip"),
@@ -1026,16 +1066,39 @@ fn quick_paste_1_to_9_row(
     } else {
         div().into_any_element()
     };
-    compact_setting_row(
-        theme,
-        translator.translate("settings.shortcuts.quick_paste_1_to_9"),
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(failure_icon)
-            .child(selector)
-            .child(switches),
-    )
+    v_flex()
+        .w_full()
+        .flex_none()
+        .child(
+            settings_section_title(
+                theme,
+                translator.translate("settings.shortcuts.quick_paste_1_to_9"),
+            )
+            .child(enabled_switch),
+        )
+        .child(
+            settings_group(theme)
+                .child(compact_setting_row(
+                    theme,
+                    translator.translate("settings.page.shortcuts"),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(status_icon)
+                        .child(selector),
+                ))
+                .child(compact_setting_row(
+                    theme,
+                    translator.translate("settings.shortcuts.quick_paste_1_to_9.scope"),
+                    scope_selector,
+                ))
+                .child(compact_setting_row(
+                    theme,
+                    translator.translate("settings.shortcuts.quick_paste_1_to_9.include_pinned"),
+                    include_pinned_checkbox,
+                )),
+        )
+        .into_any_element()
 }
 
 fn shortcut_category(

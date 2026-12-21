@@ -9,7 +9,7 @@ use gpui_component::kbd::Kbd;
 
 use crate::config::{
     MainWindowPage, MiddleMouseShortcutConfig, QuickPasteConfig, QuickPasteShortcutConfig,
-    SessionShortcutId, ShortcutBinding, ShortcutsConfig,
+    QuickPasteShortcutScope, SessionShortcutId, ShortcutBinding, ShortcutsConfig,
 };
 
 #[cfg(target_os = "windows")]
@@ -49,6 +49,7 @@ pub(crate) struct HotkeyRuntime {
     plain_text_paste_hotkey: Option<HotKey>,
     quick_paste_hotkey: Option<HotKey>,
     add_favorite_hotkey: Option<HotKey>,
+    active_index_config: Option<QuickPasteShortcutConfig>,
     quick_paste_index_hotkeys: HashMap<u32, HotKey>,
     failed_quick_paste_index_hotkeys: HashMap<String, String>,
     quick_paste_navigation_hotkeys: HashMap<u32, QuickPasteNavigationRegistration>,
@@ -222,6 +223,7 @@ impl HotkeyRuntime {
             plain_text_paste_hotkey: None,
             quick_paste_hotkey: None,
             add_favorite_hotkey: None,
+            active_index_config: None,
             quick_paste_index_hotkeys: HashMap::new(),
             failed_quick_paste_index_hotkeys: HashMap::new(),
             quick_paste_navigation_hotkeys: HashMap::new(),
@@ -295,7 +297,8 @@ impl HotkeyRuntime {
         if let Err(error) = runtime.apply_add_favorite(shortcuts.add_favorite.as_ref()) {
             tracing::error!("注册快捷收藏快捷键失败：{error}");
         }
-        runtime.apply_quick_paste_index(&shortcuts.quick_paste_1_to_9);
+        let (visible, inside) = crate::windows::main::MainWindowService::session_shortcut_scope(cx);
+        runtime.apply_quick_paste_index(&shortcuts.quick_paste_1_to_9, visible, inside);
         cx.set_global(runtime);
         #[cfg(target_os = "windows")]
         {
@@ -996,7 +999,12 @@ impl HotkeyRuntime {
         result
     }
 
-    fn apply_quick_paste_index(&mut self, config: &QuickPasteShortcutConfig) {
+    fn apply_quick_paste_index(
+        &mut self,
+        config: &QuickPasteShortcutConfig,
+        window_visible: bool,
+        pointer_inside: bool,
+    ) {
         if !self.global_enabled {
             self.quick_paste_index_status = RegistrationStatus::Disabled;
             return;
@@ -1005,6 +1013,18 @@ impl HotkeyRuntime {
             self.quick_paste_index_status = RegistrationStatus::Suspended;
             return;
         }
+        let session_active = window_visible && self.ime_composing_window.is_none();
+        let active = config.enabled
+            && match config.scope {
+                QuickPasteShortcutScope::Global => true,
+                QuickPasteShortcutScope::WindowVisible => session_active,
+                QuickPasteShortcutScope::PointerInside => session_active && pointer_inside,
+            };
+        // 窗口和鼠标状态同步时，避免重复注册整组快捷键。
+        if active && self.active_index_config == Some(*config) {
+            return;
+        }
+        self.active_index_config = active.then_some(*config);
         let current = std::mem::take(&mut self.quick_paste_index_hotkeys);
         let mut failures = HashMap::new();
         for hotkey in current.into_values() {
@@ -1014,11 +1034,13 @@ impl HotkeyRuntime {
             }
         }
         self.failed_quick_paste_index_hotkeys = failures;
-        if !config.enabled {
-            self.quick_paste_index_status = if self.failed_quick_paste_index_hotkeys.is_empty() {
-                RegistrationStatus::Disabled
-            } else {
+        if !active {
+            self.quick_paste_index_status = if !self.failed_quick_paste_index_hotkeys.is_empty() {
                 RegistrationStatus::Failed
+            } else if config.enabled {
+                RegistrationStatus::Inactive
+            } else {
+                RegistrationStatus::Disabled
             };
             return;
         }
@@ -1157,6 +1179,11 @@ impl HotkeyRuntime {
         window_visible: bool,
         pointer_inside: bool,
     ) -> Result<(), String> {
+        self.apply_quick_paste_index(
+            &shortcuts.quick_paste_1_to_9,
+            window_visible,
+            pointer_inside,
+        );
         let should_register = window_visible
             && !self.suspended
             && self.global_enabled
@@ -1323,6 +1350,7 @@ impl HotkeyRuntime {
                 first_error.get_or_insert(error);
             }
         }
+        self.active_index_config = None;
         for current in std::mem::take(&mut self.quick_paste_index_hotkeys).into_values() {
             self.remove_active_command(current.id());
             if let Err(error) = self.unregister(current) {
@@ -1358,7 +1386,6 @@ impl HotkeyRuntime {
             self.apply_plain_text_paste(shortcuts.plain_text_paste.as_ref());
         let quick_paste_result = self.apply_quick_paste(shortcuts.quick_paste.as_ref());
         let add_favorite_result = self.apply_add_favorite(shortcuts.add_favorite.as_ref());
-        self.apply_quick_paste_index(&shortcuts.quick_paste_1_to_9);
         let session_result = self.sync_session(shortcuts, window_visible, pointer_inside);
         main_result
             .and(settings_result)
@@ -2321,6 +2348,7 @@ pub(crate) fn sync_session_shortcuts(window_visible: bool, pointer_inside: bool,
         (
             runtime.session_hotkeys.clone(),
             runtime.failed_session_hotkeys.clone(),
+            runtime.quick_paste_index_status,
         )
     });
     let result = cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
@@ -2334,6 +2362,7 @@ pub(crate) fn sync_session_shortcuts(window_visible: bool, pointer_inside: bool,
             != (
                 runtime.session_hotkeys.clone(),
                 runtime.failed_session_hotkeys.clone(),
+                runtime.quick_paste_index_status,
             )
     });
     if changed {
@@ -2556,8 +2585,9 @@ pub(crate) fn set_quick_paste_index_config(
     crate::config_runtime::set_shortcuts_config(shortcuts, cx)
         .map_err(|error| error.to_string())?;
     let config = crate::config_runtime::shortcuts_config(cx).quick_paste_1_to_9;
+    let (visible, inside) = crate::windows::main::MainWindowService::session_shortcut_scope(cx);
     cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.apply_quick_paste_index(&config);
+        runtime.apply_quick_paste_index(&config, visible, inside);
     });
     cx.refresh_windows();
     Ok(())
@@ -2689,7 +2719,7 @@ fn validate_shortcuts_config(shortcuts: &ShortcutsConfig) -> Result<(), String> 
         for index in 0..9 {
             let binding = shortcuts.quick_paste_1_to_9.binding(index);
             let hotkey = binding_to_hotkey(&binding)?;
-            if let Some(previous) = registered.insert(hotkey.id(), "全局快捷粘贴 1~9") {
+            if let Some(previous) = registered.insert(hotkey.id(), "按序号粘贴 1~9") {
                 return Err(format!("快捷键与“{previous}”重复"));
             }
         }
@@ -3035,6 +3065,7 @@ mod tests {
             plain_text_paste_hotkey: None,
             quick_paste_hotkey: None,
             add_favorite_hotkey: None,
+            active_index_config: None,
             quick_paste_index_hotkeys: HashMap::new(),
             failed_quick_paste_index_hotkeys: HashMap::new(),
             quick_paste_navigation_hotkeys: HashMap::new(),
@@ -3406,6 +3437,47 @@ mod tests {
             ShortcutsConfig::default().toggle_main_window,
             Some(ShortcutBinding::toggle_main_window_default())
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn quick_paste_scope_releases_system_hotkeys() {
+        let mut config: QuickPasteShortcutConfig = serde_json::from_str(
+            r#"{"enabled":true,"modifier":"alt-shift","includePinned":false}"#,
+        )
+        .unwrap();
+        assert_eq!(config.scope, QuickPasteShortcutScope::Global);
+        assert!(!config.include_pinned);
+        let key = binding_to_hotkey(&config.binding(0)).unwrap();
+        let verifier = GlobalHotKeyManager::new().unwrap();
+        let mut runtime = runtime_for_test(Some(GlobalHotKeyManager::new().unwrap()));
+        let mut shortcuts = ShortcutsConfig::default();
+        for id in SessionShortcutId::ALL {
+            shortcuts.session_mut(id).binding = None;
+        }
+        for (scope, visible, inside, active) in [
+            (QuickPasteShortcutScope::Global, false, false, true),
+            (QuickPasteShortcutScope::WindowVisible, false, false, false),
+            (QuickPasteShortcutScope::WindowVisible, true, false, true),
+            (QuickPasteShortcutScope::PointerInside, true, false, false),
+            (QuickPasteShortcutScope::PointerInside, true, true, true),
+            (QuickPasteShortcutScope::PointerInside, false, false, false),
+        ] {
+            config.scope = scope;
+            shortcuts.quick_paste_1_to_9 = config;
+            runtime.sync_session(&shortcuts, visible, inside).unwrap();
+            assert_eq!(runtime.active_command(key.id()).is_some(), active);
+            if active {
+                assert!(verifier.register(key).is_err());
+            } else {
+                assert_eq!(
+                    runtime.quick_paste_index_status,
+                    RegistrationStatus::Inactive
+                );
+                verifier.register(key).expect("未生效时应释放系统热键");
+                verifier.unregister(key).unwrap();
+            }
+        }
     }
 
     #[cfg(target_os = "windows")]

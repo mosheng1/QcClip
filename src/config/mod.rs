@@ -1133,9 +1133,30 @@ impl QuickPasteShortcutKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuickPasteShortcutScope {
+    Global,
+    WindowVisible,
+    PointerInside,
+}
+
+impl QuickPasteShortcutScope {
+    pub const ALL: [Self; 3] = [Self::Global, Self::WindowVisible, Self::PointerInside];
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Global => "settings.shortcuts.quick_paste_1_to_9.global",
+            Self::WindowVisible => "settings.shortcuts.quick_paste_1_to_9.visible",
+            Self::PointerInside => "settings.shortcuts.quick_paste_1_to_9.inside",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(default)]
 pub struct QuickPasteShortcutConfig {
+    pub scope: QuickPasteShortcutScope,
     pub modifier: QuickPasteShortcutModifier,
     pub key: QuickPasteShortcutKey,
     pub enabled: bool,
@@ -1145,6 +1166,7 @@ pub struct QuickPasteShortcutConfig {
 impl Default for QuickPasteShortcutConfig {
     fn default() -> Self {
         Self {
+            scope: QuickPasteShortcutScope::Global,
             modifier: QuickPasteShortcutModifier::Control,
             key: QuickPasteShortcutKey::Digit,
             enabled: false,
