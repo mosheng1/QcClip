@@ -426,8 +426,11 @@ impl DataManagementService {
         &self,
         preview: &CleanupPreview,
     ) -> Result<usize, DataManagementError> {
+        let repo = HistoryRepository::new(self.database.clone(), self.blob_store.clone());
+        if !preview.is_bulk() {
+            return Ok(repo.apply_cleanup(preview)?);
+        }
         super::data_runtime::with_exclusive_operation(|| {
-            let repo = HistoryRepository::new(self.database.clone(), self.blob_store.clone());
             let removed = repo.apply_cleanup(preview)?;
             if removed > 0
                 && let Err(error) = self.reclaim_database_space()
@@ -1606,6 +1609,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_rule_cleanup_avoids_rebuilding_database() {
+        use crate::services::capture::{CaptureService, mock::MockClipboardSource};
+        let dir = tempfile::tempdir().unwrap();
+        let service = DataManagementService::legacy_test_service(dir.path());
+        let capture = CaptureService::with_inline_threshold(
+            service.database.clone(),
+            service.blob_store.clone(),
+            usize::MAX,
+        );
+        capture
+            .store_captured_clipboard(&MockClipboardSource::text(&"x".repeat(128 * 1024)).capture())
+            .unwrap();
+        let [rule, _] = crate::config::cleanup::builtins();
+        let preview = service.preview_cleanup(&rule).unwrap();
+        assert_eq!(service.apply_cleanup(&preview).unwrap(), 1);
+        // 单条删除释放的页应留在库内供后续写入复用，VACUUM 会清空空闲页。
+        let db = service.database.connect_read().unwrap();
+        let free_pages: i64 = db
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap();
+        assert!(free_pages > 0);
+    }
+
+    #[test]
     fn bulk_history_cleanup_reclaims_database_space_and_preserves_favorite_content() {
         use crate::services::{
             capture::{CaptureService, mock::MockClipboardSource},
@@ -1641,8 +1668,9 @@ mod tests {
             FavoriteRepository::new(service.database.clone())
                 .add_to_favorites(item_id)
                 .expect("无法添加收藏");
-            for index in 0..8 {
-                let text = format!("{index}{}", "x".repeat(128 * 1024));
+            let count = if mode == "unpinned" { 64 } else { 8 };
+            for index in 0..count {
+                let text = format!("{index}{}", "x".repeat(1024 * 1024 / count));
                 capture
                     .store_captured_clipboard(&MockClipboardSource::text(&text).capture())
                     .expect("无法保存大文本历史");
@@ -1709,9 +1737,9 @@ mod tests {
                 if mode == "already_deleted" {
                     0
                 } else if keep_pinned {
-                    8
+                    count
                 } else {
-                    9
+                    count + 1
                 }
             );
             let connection = service.database.connect().expect("无法连接测试数据库");

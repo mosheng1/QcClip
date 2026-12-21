@@ -14,6 +14,13 @@ pub(crate) struct CleanupPreview {
     pub tagged: usize,
 }
 
+impl CleanupPreview {
+    // 少量清理与列表删除一样复用空闲页，只有批量清理才暂停监听并回收磁盘空间。
+    pub(crate) fn is_bulk(&self) -> bool {
+        self.rows.len() >= 64
+    }
+}
+
 pub(crate) struct CleanupRow {
     id: i64,
     history_uuid: String,
@@ -60,18 +67,21 @@ impl HistoryRepository {
     ) -> Result<CleanupPreview, HistoryCleanupError> {
         let db = self.database.connect_read()?;
         let tx = db.unchecked_transaction()?;
-        matching(&tx, rule)
+        matching(&tx, rule, None)
     }
 
     pub(crate) fn apply_cleanup(
         &self,
         preview: &CleanupPreview,
     ) -> Result<usize, HistoryDeleteError> {
+        if preview.rows.is_empty() {
+            return Ok(0);
+        }
         let mut db = self.database.connect_rewrite()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // 在删除事务中复核条件和保护项，排除预览后新增、重建或重新复制的记录。
         let expected: HashSet<_> = preview.rows.iter().map(CleanupRow::key).collect();
-        let current = matching(&tx, &preview.rule)?;
+        let current = matching(&tx, &preview.rule, Some(&preview.rows))?;
         let ids: Vec<_> = current
             .rows
             .iter()
@@ -82,7 +92,11 @@ impl HistoryRepository {
     }
 }
 
-fn matching(db: &Connection, rule: &Rule) -> Result<CleanupPreview, HistoryCleanupError> {
+fn matching(
+    db: &Connection,
+    rule: &Rule,
+    candidates: Option<&[CleanupRow]>,
+) -> Result<CleanupPreview, HistoryCleanupError> {
     if !rule.valid() {
         return Err(HistoryCleanupError::InvalidRule);
     }
@@ -176,12 +190,18 @@ fn matching(db: &Connection, rule: &Rule) -> Result<CleanupPreview, HistoryClean
         };
         predicates.push(predicate);
     }
-    let filter = if rule.all_history {
+    let mut filter = if rule.all_history {
         "1".to_owned()
     } else {
         let conditions = predicates.join(if rule.match_all { " AND " } else { " OR " });
         format!("i.capture_state='ready' AND ({conditions})")
     };
+    // 按主键复核预览命中的记录。大批量沿用全量匹配，避免超出 SQL 参数上限。
+    if let Some(rows) = candidates.filter(|rows| rows.len() <= 512) {
+        let slots = vec!["?"; rows.len()].join(",");
+        filter.push_str(&format!(" AND h.id IN ({slots})"));
+        args.extend(rows.iter().map(|row| Value::Integer(row.id)));
+    }
     let mut stmt = db.prepare(&format!(
         "SELECT h.id, h.uuid, i.content_hash, h.capture_count, h.last_seen_at,
                 COALESCE(substr(i.preview_text,1,120),''), COALESCE({SOURCE},''), i.content_kind,

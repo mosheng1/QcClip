@@ -245,17 +245,20 @@ fn apply(preview: Arc<CleanupPreview>, cx: &mut App) {
         return;
     }
     let service = cx.global::<DataManagementService>().clone();
-    MainWindowService::cancel_hover_preview(cx);
-    crate::windows::preview::PreviewWindowService::destroy(cx);
-    crate::windows::quick_paste::QuickPasteWindowService::cancel(cx);
-    MainWindowService::stop_clipboard_listener(cx);
+    let bulk = preview.is_bulk();
+    if bulk {
+        crate::windows::preview::PreviewWindowService::destroy(cx);
+        MainWindowService::stop_clipboard_listener(cx);
+    }
     cx.spawn(async move |cx| {
         let result = cx
             .background_executor()
             .spawn(async move { service.apply_cleanup(&preview) })
             .await;
         cx.update(|cx| {
-            MainWindowService::restart_clipboard_listener(cx);
+            if bulk {
+                MainWindowService::restart_clipboard_listener(cx);
+            }
             MainWindowService::finish_blocking_operation(cx);
             let (message, level) = match result {
                 Ok(n) => {
