@@ -304,6 +304,37 @@ impl TrayClickAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum MainWindowPage {
+    Clipboard,
+    Favorites,
+    Emoji,
+    Symbols,
+    Gallery,
+}
+
+impl MainWindowPage {
+    pub const fn shortcut_key(self) -> &'static str {
+        match self {
+            Self::Clipboard => "openClipboard",
+            Self::Favorites => "openFavorites",
+            Self::Emoji => "openEmoji",
+            Self::Symbols => "openSymbols",
+            Self::Gallery => "openGallery",
+        }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Clipboard => "settings.general.tray_action.open_clipboard",
+            Self::Favorites => "settings.general.tray_action.open_favorites",
+            Self::Emoji => "settings.general.tray_action.open_emoji",
+            Self::Symbols => "settings.general.tray_action.open_symbols",
+            Self::Gallery => "settings.general.tray_action.open_gallery",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(default)]
@@ -311,6 +342,11 @@ pub struct ShortcutsConfig {
     pub toggle_main_window: Option<ShortcutBinding>,
     pub middle_mouse: MiddleMouseShortcutConfig,
     pub open_settings: Option<ShortcutBinding>,
+    pub open_clipboard: Option<ShortcutBinding>,
+    pub open_favorites: Option<ShortcutBinding>,
+    pub open_emoji: Option<ShortcutBinding>,
+    pub open_symbols: Option<ShortcutBinding>,
+    pub open_gallery: Option<ShortcutBinding>,
     pub toggle_clipboard_monitor: Option<ShortcutBinding>,
     pub toggle_formatted_paste: Option<ShortcutBinding>,
     pub upload_latest: Option<ShortcutBinding>,
@@ -343,6 +379,11 @@ impl Default for ShortcutsConfig {
             toggle_main_window: Some(ShortcutBinding::toggle_main_window_default()),
             middle_mouse: MiddleMouseShortcutConfig::default(),
             open_settings: None,
+            open_clipboard: None,
+            open_favorites: None,
+            open_emoji: None,
+            open_symbols: None,
+            open_gallery: None,
             toggle_clipboard_monitor: None,
             toggle_formatted_paste: None,
             upload_latest: None,
@@ -496,6 +537,26 @@ impl SessionShortcutId {
 }
 
 impl ShortcutsConfig {
+    pub fn page_shortcuts(&self) -> [(MainWindowPage, Option<&ShortcutBinding>); 5] {
+        [
+            (MainWindowPage::Clipboard, self.open_clipboard.as_ref()),
+            (MainWindowPage::Favorites, self.open_favorites.as_ref()),
+            (MainWindowPage::Emoji, self.open_emoji.as_ref()),
+            (MainWindowPage::Symbols, self.open_symbols.as_ref()),
+            (MainWindowPage::Gallery, self.open_gallery.as_ref()),
+        ]
+    }
+
+    pub fn set_page_shortcut(&mut self, page: MainWindowPage, binding: Option<ShortcutBinding>) {
+        match page {
+            MainWindowPage::Clipboard => self.open_clipboard = binding,
+            MainWindowPage::Favorites => self.open_favorites = binding,
+            MainWindowPage::Emoji => self.open_emoji = binding,
+            MainWindowPage::Symbols => self.open_symbols = binding,
+            MainWindowPage::Gallery => self.open_gallery = binding,
+        }
+    }
+
     pub fn session(&self, id: SessionShortcutId) -> &SessionShortcutConfig {
         match id {
             SessionShortcutId::SelectPreviousItem => &self.select_previous_item,

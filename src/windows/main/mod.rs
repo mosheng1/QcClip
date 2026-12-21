@@ -20,7 +20,7 @@ use gpui::{
 };
 
 use crate::{
-    config::SessionShortcutId,
+    config::{MainWindowPage, SessionShortcutId},
     config_runtime,
     domain::clipboard::{ClipboardItemId, HistoryItemId},
     platform::{input, window as platform_window},
@@ -700,12 +700,16 @@ pub fn toggle_main_window(cx: &mut App) {
     }
 }
 
-/// 切换到指定页面后显示主窗口；`symbol_category` 仅在表情页下生效。
-pub(crate) fn show_main_window_page(
-    tab: tabs::TabId,
-    symbol_category: Option<tabs::SymbolCategoryId>,
-    cx: &mut App,
-) {
+/// 托盘和全局快捷键共用同一套页面切换逻辑。
+pub(crate) fn show_main_window_page(page: MainWindowPage, cx: &mut App) {
+    use tabs::{SymbolCategoryId, TabId};
+    let (tab, symbol_category) = match page {
+        MainWindowPage::Clipboard => (TabId::Clipboard, None),
+        MainWindowPage::Favorites => (TabId::Favorites, None),
+        MainWindowPage::Emoji => (TabId::Emoji, Some(SymbolCategoryId::Emoji)),
+        MainWindowPage::Symbols => (TabId::Emoji, Some(SymbolCategoryId::Symbols)),
+        MainWindowPage::Gallery => (TabId::Emoji, Some(SymbolCategoryId::Gallery)),
+    };
     let main_view = cx
         .try_global::<MainWindowService>()
         .and_then(|service| service.main_view.clone());

@@ -46,6 +46,7 @@ impl ShortcutRecordingTarget {
         match self {
             Self::ToggleMainWindow => Some(ShortcutBinding::toggle_main_window_default()),
             Self::OpenSettings => ShortcutsConfig::default().open_settings,
+            Self::OpenPage(_) => None,
             Self::ToggleClipboardMonitor => ShortcutsConfig::default().toggle_clipboard_monitor,
             Self::ToggleFormattedPaste => ShortcutsConfig::default().toggle_formatted_paste,
             Self::UploadLatest => ShortcutsConfig::default().upload_latest,
@@ -61,6 +62,7 @@ impl ShortcutRecordingTarget {
         match self {
             Self::ToggleMainWindow => "toggleMainWindow",
             Self::OpenSettings => "openSettings",
+            Self::OpenPage(page) => page.shortcut_key(),
             Self::ToggleClipboardMonitor => "toggleClipboardMonitor",
             Self::ToggleFormattedPaste => "toggleFormattedPaste",
             Self::UploadLatest => "uploadLatest",
@@ -80,6 +82,7 @@ impl ShortcutRecordingTarget {
         match self {
             Self::ToggleMainWindow => hotkey::set_toggle_main_window_shortcut(binding, cx),
             Self::OpenSettings => hotkey::set_open_settings_shortcut(binding, cx),
+            Self::OpenPage(page) => hotkey::set_page_shortcut(page, binding, cx),
             Self::ToggleClipboardMonitor => {
                 hotkey::set_toggle_clipboard_monitor_shortcut(binding, cx)
             }
@@ -97,6 +100,7 @@ impl ShortcutRecordingTarget {
         match self {
             Self::ToggleMainWindow => hotkey::reset_toggle_main_window_shortcut(cx),
             Self::OpenSettings => hotkey::reset_open_settings_shortcut(cx),
+            Self::OpenPage(page) => hotkey::set_page_shortcut(page, None, cx),
             Self::ToggleClipboardMonitor => hotkey::reset_toggle_clipboard_monitor_shortcut(cx),
             Self::ToggleFormattedPaste => hotkey::reset_toggle_formatted_paste_shortcut(cx),
             Self::UploadLatest => hotkey::reset_upload_latest_shortcut(cx),
@@ -112,6 +116,7 @@ impl ShortcutRecordingTarget {
         match self {
             Self::ToggleMainWindow => hotkey::reject_shortcut_recording(true, cx),
             Self::OpenSettings => hotkey::reject_open_settings_recording(cx),
+            Self::OpenPage(_) => hotkey::reject_shortcut_recording(false, cx),
             Self::ToggleClipboardMonitor => hotkey::reject_toggle_clipboard_monitor_recording(cx),
             Self::ToggleFormattedPaste => hotkey::reject_toggle_formatted_paste_recording(cx),
             Self::UploadLatest => hotkey::reject_upload_latest_recording(cx),
@@ -442,6 +447,29 @@ impl SettingsWindowView {
                             ShortcutRecordingTarget::OpenSettings,
                         ),
                     ))
+                    .children(shortcuts.page_shortcuts().into_iter().map(|(page, binding)| {
+                        let target = ShortcutRecordingTarget::OpenPage(page);
+                        let recording = is_recording(target);
+                        self.compact_setting_row(
+                            theme,
+                            translator.translate(page.label_key()),
+                            shortcut_recorder(
+                                binding.cloned(),
+                                if recording {
+                                    hotkey::RegistrationStatus::Suspended
+                                } else {
+                                    hotkey::page_registration_status(page, cx)
+                                },
+                                recording,
+                                view.clone(),
+                                self.recording_focus_handle.clone(),
+                                save_error.clone(),
+                                translator.clone(),
+                                theme,
+                                target,
+                            ),
+                        )
+                    }))
                     .child(self.compact_setting_row(
                         theme,
                         translator.translate("settings.shortcuts.toggle_clipboard_monitor"),

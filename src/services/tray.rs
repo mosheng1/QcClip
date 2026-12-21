@@ -139,7 +139,7 @@ fn tray_click(event: TrayIconEvent) -> Option<TrayClick> {
 }
 
 fn handle_click(click: TrayClick, cx: &mut App) {
-    use crate::windows::main::tabs::{SymbolCategoryId, TabId};
+    use crate::{config::MainWindowPage, windows::main::show_main_window_page};
     let (left_action, right_action) = crate::config_runtime::tray_click_actions(cx);
     let action = if click.right {
         right_action
@@ -151,27 +151,11 @@ fn handle_click(click: TrayClick, cx: &mut App) {
         TrayClickAction::ToggleMainWindow => crate::windows::main::toggle_main_window(cx),
         TrayClickAction::OpenMenu => open_menu(click.position, cx),
         TrayClickAction::OpenSettings => crate::windows::settings::open_settings_window(cx),
-        TrayClickAction::OpenClipboard => {
-            crate::windows::main::show_main_window_page(TabId::Clipboard, None, cx)
-        }
-        TrayClickAction::OpenFavorites => {
-            crate::windows::main::show_main_window_page(TabId::Favorites, None, cx)
-        }
-        TrayClickAction::OpenEmoji => crate::windows::main::show_main_window_page(
-            TabId::Emoji,
-            Some(SymbolCategoryId::Emoji),
-            cx,
-        ),
-        TrayClickAction::OpenSymbols => crate::windows::main::show_main_window_page(
-            TabId::Emoji,
-            Some(SymbolCategoryId::Symbols),
-            cx,
-        ),
-        TrayClickAction::OpenGallery => crate::windows::main::show_main_window_page(
-            TabId::Emoji,
-            Some(SymbolCategoryId::Gallery),
-            cx,
-        ),
+        TrayClickAction::OpenClipboard => show_main_window_page(MainWindowPage::Clipboard, cx),
+        TrayClickAction::OpenFavorites => show_main_window_page(MainWindowPage::Favorites, cx),
+        TrayClickAction::OpenEmoji => show_main_window_page(MainWindowPage::Emoji, cx),
+        TrayClickAction::OpenSymbols => show_main_window_page(MainWindowPage::Symbols, cx),
+        TrayClickAction::OpenGallery => show_main_window_page(MainWindowPage::Gallery, cx),
         TrayClickAction::ToggleClipboardMonitor => {
             crate::windows::main::MainWindowService::toggle_clipboard_listener(cx)
         }

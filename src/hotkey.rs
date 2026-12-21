@@ -8,8 +8,8 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Keystroke, Modif
 use gpui_component::kbd::Kbd;
 
 use crate::config::{
-    MiddleMouseShortcutConfig, QuickPasteConfig, QuickPasteShortcutConfig, SessionShortcutId,
-    ShortcutBinding, ShortcutsConfig,
+    MainWindowPage, MiddleMouseShortcutConfig, QuickPasteConfig, QuickPasteShortcutConfig,
+    SessionShortcutId, ShortcutBinding, ShortcutsConfig,
 };
 
 #[cfg(target_os = "windows")]
@@ -40,6 +40,8 @@ pub(crate) struct HotkeyRuntime {
     #[cfg(target_os = "windows")]
     alt_menu_guard: Option<raw_input::AltMenuGuard>,
     settings_hotkey: Option<HotKey>,
+    page_hotkeys: HashMap<MainWindowPage, HotKey>,
+    page_statuses: HashMap<MainWindowPage, RegistrationStatus>,
     clipboard_monitor_hotkey: Option<HotKey>,
     formatted_paste_hotkey: Option<HotKey>,
     upload_latest_hotkey: Option<HotKey>,
@@ -91,6 +93,7 @@ pub(crate) struct HotkeyRuntime {
 enum HotkeyCommand {
     ToggleMainWindow,
     OpenSettings,
+    OpenPage(MainWindowPage),
     ToggleClipboardMonitor,
     ToggleFormattedPaste,
     UploadLatest,
@@ -210,6 +213,8 @@ impl HotkeyRuntime {
             #[cfg(target_os = "windows")]
             alt_menu_guard: None,
             settings_hotkey: None,
+            page_hotkeys: HashMap::new(),
+            page_statuses: HashMap::new(),
             clipboard_monitor_hotkey: None,
             formatted_paste_hotkey: None,
             upload_latest_hotkey: None,
@@ -262,6 +267,9 @@ impl HotkeyRuntime {
         }
         if let Err(error) = runtime.apply_settings(shortcuts.open_settings.as_ref()) {
             tracing::error!("注册打开设置快捷键失败：{error}");
+        }
+        if let Err(error) = runtime.apply_page_shortcuts(&shortcuts) {
+            tracing::error!("注册打开页面快捷键失败：{error}");
         }
         if let Err(error) =
             runtime.apply_clipboard_monitor(shortcuts.toggle_clipboard_monitor.as_ref())
@@ -338,6 +346,11 @@ impl HotkeyRuntime {
                             if is_hotkey_event_active(event, cx) =>
                         {
                             crate::windows::settings::open_settings_window(cx)
+                        }
+                        (HotkeyCommand::OpenPage(page), HotKeyState::Pressed)
+                            if is_hotkey_event_active(event, cx) =>
+                        {
+                            crate::windows::main::show_main_window_page(page, cx)
                         }
                         (HotkeyCommand::ToggleClipboardMonitor, HotKeyState::Pressed)
                             if is_hotkey_event_active(event, cx) =>
@@ -622,6 +635,51 @@ impl HotkeyRuntime {
         self.settings_hotkey = Some(next);
         self.set_active_command(next, HotkeyCommand::OpenSettings);
         self.settings_status = RegistrationStatus::Registered;
+        Ok(())
+    }
+
+    fn apply_page_shortcuts(&mut self, shortcuts: &ShortcutsConfig) -> Result<(), String> {
+        let mut first_error = None;
+        for (page, binding) in shortcuts.page_shortcuts() {
+            let status = match self.apply_page_shortcut(page, binding) {
+                Ok(()) if binding.is_some() => RegistrationStatus::Registered,
+                Ok(()) => RegistrationStatus::Disabled,
+                Err(error) => {
+                    first_error.get_or_insert_with(|| format!("{}：{error}", page.shortcut_key()));
+                    RegistrationStatus::Failed
+                }
+            };
+            self.page_statuses.insert(page, status);
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    fn apply_page_shortcut(
+        &mut self,
+        page: MainWindowPage,
+        binding: Option<&ShortcutBinding>,
+    ) -> Result<(), String> {
+        let next = binding.map(binding_to_hotkey).transpose()?;
+        if self.page_hotkeys.get(&page).copied() == next {
+            return Ok(());
+        }
+        if let Some(current) = self.page_hotkeys.remove(&page) {
+            self.remove_active_command(current.id());
+            self.unregister(current)?;
+        }
+        let Some(next) = next else {
+            return Ok(());
+        };
+        if self.has_active_command(next.id()) {
+            return Err("快捷键与另一条快捷键重复".to_owned());
+        }
+        self.manager
+            .as_ref()
+            .ok_or_else(|| "全局快捷键管理器不可用".to_owned())?
+            .register(next)
+            .map_err(|error| format!("系统拒绝注册快捷键：{error}"))?;
+        self.page_hotkeys.insert(page, next);
+        self.set_active_command(next, HotkeyCommand::OpenPage(page));
         Ok(())
     }
 
@@ -1217,6 +1275,12 @@ impl HotkeyRuntime {
                 first_error.get_or_insert(error);
             }
         }
+        for current in std::mem::take(&mut self.page_hotkeys).into_values() {
+            self.remove_active_command(current.id());
+            if let Err(error) = self.unregister(current) {
+                first_error.get_or_insert(error);
+            }
+        }
         if let Some(current) = self.clipboard_monitor_hotkey.take() {
             self.remove_active_command(current.id());
             if let Err(error) = self.unregister(current) {
@@ -1283,6 +1347,7 @@ impl HotkeyRuntime {
     ) -> Result<(), String> {
         let main_result = self.apply_main(shortcuts.toggle_main_window.as_ref());
         let settings_result = self.apply_settings(shortcuts.open_settings.as_ref());
+        let pages_result = self.apply_page_shortcuts(shortcuts);
         let clipboard_monitor_result =
             self.apply_clipboard_monitor(shortcuts.toggle_clipboard_monitor.as_ref());
         let formatted_paste_result =
@@ -1297,6 +1362,7 @@ impl HotkeyRuntime {
         let session_result = self.sync_session(shortcuts, window_visible, pointer_inside);
         main_result
             .and(settings_result)
+            .and(pages_result)
             .and(clipboard_monitor_result)
             .and(formatted_paste_result)
             .and(upload_latest_result)
@@ -1983,6 +2049,19 @@ pub(crate) fn settings_registration_status(cx: &App) -> RegistrationStatus {
     })
 }
 
+pub(crate) fn page_registration_status(page: MainWindowPage, cx: &App) -> RegistrationStatus {
+    cx.read_global::<HotkeyRuntime, _>(|runtime, _| {
+        if !runtime.global_enabled {
+            return RegistrationStatus::Disabled;
+        }
+        runtime
+            .page_statuses
+            .get(&page)
+            .copied()
+            .unwrap_or(RegistrationStatus::Disabled)
+    })
+}
+
 pub(crate) fn clipboard_monitor_registration_status(cx: &App) -> RegistrationStatus {
     cx.read_global::<HotkeyRuntime, _>(|runtime, _| {
         if !runtime.global_enabled {
@@ -2339,6 +2418,21 @@ pub(crate) fn set_open_settings_shortcut(
     Ok(())
 }
 
+pub(crate) fn set_page_shortcut(
+    page: MainWindowPage,
+    binding: Option<ShortcutBinding>,
+    cx: &mut App,
+) -> Result<(), String> {
+    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
+    shortcuts.set_page_shortcut(page, binding);
+    validate_shortcuts_config(&shortcuts)?;
+    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
+        .map_err(|error| error.to_string())?;
+    synchronize_shortcuts(cx)?;
+    cx.refresh_windows();
+    Ok(())
+}
+
 pub(crate) fn set_toggle_clipboard_monitor_shortcut(
     binding: Option<ShortcutBinding>,
     cx: &mut App,
@@ -2517,9 +2611,15 @@ pub(crate) fn set_all_session_shortcuts_only_in_window(
 fn configured_bindings(
     shortcuts: &ShortcutsConfig,
 ) -> Vec<(&'static str, Option<&ShortcutBinding>)> {
-    let mut bindings = Vec::with_capacity(SessionShortcutId::ALL.len() + 8);
+    let mut bindings = Vec::with_capacity(SessionShortcutId::ALL.len() + 14);
     bindings.push(("全局显示/隐藏窗口", shortcuts.toggle_main_window.as_ref()));
     bindings.push(("全局打开设置", shortcuts.open_settings.as_ref()));
+    bindings.extend(
+        shortcuts
+            .page_shortcuts()
+            .into_iter()
+            .map(|(page, binding)| (page.label_key(), binding)),
+    );
     bindings.push((
         "全局切换剪贴板监听",
         shortcuts.toggle_clipboard_monitor.as_ref(),
@@ -2926,6 +3026,8 @@ mod tests {
             #[cfg(target_os = "windows")]
             alt_menu_guard: None,
             settings_hotkey: None,
+            page_hotkeys: HashMap::new(),
+            page_statuses: HashMap::new(),
             clipboard_monitor_hotkey: None,
             formatted_paste_hotkey: None,
             upload_latest_hotkey: None,
@@ -3019,6 +3121,47 @@ mod tests {
             .expect("下一次按下仍应可用");
         assert!(runtime.mark_quick_paste_trigger_navigated(pressed, held_press));
         assert!(!runtime.mark_quick_paste_trigger_released(released));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn page_shortcuts_register_independently_and_resume_after_recording() {
+        let binding = ShortcutBinding {
+            alt: true,
+            shift: true,
+            ..ctrl_binding("F18")
+        };
+        let mut shortcuts = ShortcutsConfig {
+            toggle_main_window: None,
+            open_symbols: Some(binding.clone()),
+            open_gallery: Some(binding.clone()),
+            ..Default::default()
+        };
+        assert!(validate_shortcuts_config(&shortcuts).is_err());
+        shortcuts.open_gallery.as_mut().unwrap().key = "F19".to_owned();
+        validate_shortcuts_config(&shortcuts).unwrap();
+
+        let mut runtime = runtime_for_test(Some(GlobalHotKeyManager::new().unwrap()));
+        runtime.register_all(&shortcuts, false, false).unwrap();
+        let symbols = binding_to_hotkey(&binding).unwrap().id();
+        let gallery = binding_to_hotkey(shortcuts.open_gallery.as_ref().unwrap())
+            .unwrap()
+            .id();
+        assert_eq!(
+            runtime.active_command(symbols).unwrap().command,
+            HotkeyCommand::OpenPage(MainWindowPage::Symbols)
+        );
+        runtime.suspend().unwrap();
+        assert!(runtime.active_command(symbols).is_none());
+        assert!(runtime.active_command(gallery).is_none());
+        shortcuts.open_symbols = None;
+        runtime.resume(&shortcuts, false, false).unwrap();
+        assert!(runtime.active_command(symbols).is_none());
+        assert_eq!(
+            runtime.active_command(gallery).unwrap().command,
+            HotkeyCommand::OpenPage(MainWindowPage::Gallery)
+        );
+        runtime.unregister_all().unwrap();
     }
 
     #[test]

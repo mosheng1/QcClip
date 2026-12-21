@@ -963,6 +963,41 @@ fn read_shortcuts(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Sh
             default.open_settings.clone(),
             warnings,
         ),
+        open_clipboard: read_field(
+            object,
+            "openClipboard",
+            "shortcuts.openClipboard",
+            default.open_clipboard.clone(),
+            warnings,
+        ),
+        open_favorites: read_field(
+            object,
+            "openFavorites",
+            "shortcuts.openFavorites",
+            default.open_favorites.clone(),
+            warnings,
+        ),
+        open_emoji: read_field(
+            object,
+            "openEmoji",
+            "shortcuts.openEmoji",
+            default.open_emoji.clone(),
+            warnings,
+        ),
+        open_symbols: read_field(
+            object,
+            "openSymbols",
+            "shortcuts.openSymbols",
+            default.open_symbols.clone(),
+            warnings,
+        ),
+        open_gallery: read_field(
+            object,
+            "openGallery",
+            "shortcuts.openGallery",
+            default.open_gallery.clone(),
+            warnings,
+        ),
         toggle_clipboard_monitor: read_field(
             object,
             "toggleClipboardMonitor",
@@ -2004,6 +2039,33 @@ mod tests {
                 platform: false,
                 key: "h".to_owned(),
             })
+        );
+    }
+
+    #[test]
+    fn page_shortcuts_round_trip_independently() {
+        let config = from_str(r#"{"shortcuts":{"openSettings":null}}"#)
+            .unwrap()
+            .config;
+        let keys = [
+            "openClipboard",
+            "openFavorites",
+            "openEmoji",
+            "openSymbols",
+            "openGallery",
+        ];
+        let mut saved = serde_json::to_value(&config).unwrap();
+        for (index, key) in keys.into_iter().enumerate() {
+            assert_eq!(saved["shortcuts"].get(key), Some(&serde_json::Value::Null));
+            saved["shortcuts"][key] = serde_json::json!({
+                "key": format!("F{}", index + 1), "control": true, "alt": true,
+                "shift": false, "platform": false
+            });
+        }
+        let config = from_str(&saved.to_string()).unwrap().config;
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["shortcuts"],
+            saved["shortcuts"]
         );
     }
 

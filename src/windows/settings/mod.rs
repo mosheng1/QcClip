@@ -22,8 +22,8 @@ use crate::windows::notification::{NotificationLevel, NotificationService};
 use crate::{
     config::{
         ADAPTIVE_MAX_LINES_MAX, ADAPTIVE_MAX_LINES_MIN, BACKGROUND_IMAGE_BLUR_MAX,
-        BACKGROUND_IMAGE_BLUR_MIN, ClipboardConfig, HistoryConfig, SOUND_VOLUME_MAX,
-        WINDOW_MATERIAL_BRIGHTNESS_MAX, WINDOW_MATERIAL_BRIGHTNESS_MIN,
+        BACKGROUND_IMAGE_BLUR_MIN, ClipboardConfig, HistoryConfig, MainWindowPage,
+        SOUND_VOLUME_MAX, WINDOW_MATERIAL_BRIGHTNESS_MAX, WINDOW_MATERIAL_BRIGHTNESS_MIN,
         WINDOW_MATERIAL_OPACITY_MAX, WINDOW_MATERIAL_OPACITY_MIN,
     },
     config_runtime, hotkey, i18n,
@@ -45,6 +45,7 @@ const SETTINGS_SEARCH_HIGHLIGHT_DURATION_MS: u64 = 2600;
 enum ShortcutRecordingTarget {
     ToggleMainWindow,
     OpenSettings,
+    OpenPage(MainWindowPage),
     ToggleClipboardMonitor,
     ToggleFormattedPaste,
     UploadLatest,
@@ -803,6 +804,36 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
             title_key: "settings.shortcuts.open_settings",
             description_key: None,
             ratio: 0.08,
+        },
+        SearchTargetSpec {
+            page: Shortcuts,
+            title_key: const { MainWindowPage::Clipboard.label_key() },
+            description_key: None,
+            ratio: 0.09,
+        },
+        SearchTargetSpec {
+            page: Shortcuts,
+            title_key: const { MainWindowPage::Favorites.label_key() },
+            description_key: None,
+            ratio: 0.10,
+        },
+        SearchTargetSpec {
+            page: Shortcuts,
+            title_key: const { MainWindowPage::Emoji.label_key() },
+            description_key: None,
+            ratio: 0.11,
+        },
+        SearchTargetSpec {
+            page: Shortcuts,
+            title_key: const { MainWindowPage::Symbols.label_key() },
+            description_key: None,
+            ratio: 0.12,
+        },
+        SearchTargetSpec {
+            page: Shortcuts,
+            title_key: const { MainWindowPage::Gallery.label_key() },
+            description_key: None,
+            ratio: 0.13,
         },
         SearchTargetSpec {
             page: Shortcuts,
