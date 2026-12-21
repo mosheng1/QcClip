@@ -54,6 +54,13 @@ pub fn from_str(content: &str) -> Result<LoadedConfig, ConfigLoadError> {
             clipboard,
             application_filter,
             history,
+            cleanup_rules: read_field(
+                root,
+                "cleanupRules",
+                "cleanupRules",
+                Vec::new(),
+                &mut warnings,
+            ),
             quick_paste,
             sound,
             appearance,
@@ -1146,6 +1153,26 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn builtin_cleanup_rules_load_once_and_keep_menu_preferences() {
+        use crate::config::cleanup::{Rule, builtins};
+        let [keep, mut clear] = builtins();
+        let mut config = super::from_str("{}").unwrap().config;
+        assert_eq!(config.cleanup_rules, builtins());
+        let custom = Rule {
+            name: "自定义".into(),
+            conditions: vec![],
+            ..Rule::default()
+        };
+        assert!(!custom.valid());
+        clear.show_in_menu = false;
+        config.cleanup_rules = vec![clear.clone(), custom.clone(), clear.clone()];
+        let saved = serde_json::to_string(&config).unwrap();
+        let loaded = super::from_str(&saved).unwrap().config;
+        assert_eq!(loaded.cleanup_rules, [clear, custom, keep]);
+        assert_eq!(loaded.clone().normalized(), loaded);
+    }
+
     #[test]
     fn tags_panel_external_defaults_and_round_trips() {
         assert!(

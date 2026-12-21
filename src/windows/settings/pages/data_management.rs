@@ -605,6 +605,12 @@ impl SettingsWindowView {
                 text("settings.data_management.invalid_title"),
                 Some(text("settings.data_management.invalid_help").into()),
                 invalid_file_cleanup_button,
+            ))
+            .child(self.setting_row(
+                theme,
+                text("cleanup.title"),
+                Some(text("cleanup.help").into()),
+                super::cleanup_rules::controls(self, cx),
             ));
         let local = h_flex()
             .gap_2()

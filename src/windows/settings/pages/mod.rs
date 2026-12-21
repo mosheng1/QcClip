@@ -1,5 +1,6 @@
 mod about;
 mod application_filter;
+pub(crate) mod cleanup_rules;
 mod clipboard_formats;
 mod data_management;
 mod data_packages;

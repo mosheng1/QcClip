@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub mod cleanup;
 mod clipboard_formats;
 mod item_display;
 mod list_layout;
@@ -28,6 +29,7 @@ pub struct AppConfig {
     pub clipboard: ClipboardConfig,
     pub application_filter: ApplicationFilterConfig,
     pub history: HistoryConfig,
+    pub cleanup_rules: Vec<cleanup::Rule>,
     pub quick_paste: QuickPasteConfig,
     pub sound: SoundConfig,
     pub appearance: AppearanceConfig,
@@ -43,6 +45,7 @@ impl Default for AppConfig {
             clipboard: ClipboardConfig::default(),
             application_filter: ApplicationFilterConfig::default(),
             history: HistoryConfig::default(),
+            cleanup_rules: cleanup::builtins().into(),
             quick_paste: QuickPasteConfig::default(),
             sound: SoundConfig::default(),
             appearance: AppearanceConfig::default(),
@@ -162,6 +165,7 @@ impl Default for ApplicationFilterApplication {
 impl AppConfig {
     pub fn normalized(mut self) -> Self {
         self.schema_version = CURRENT_SCHEMA_VERSION;
+        cleanup::ensure_builtins(&mut self.cleanup_rules);
         self.clipboard = self.clipboard.normalized();
         self.general.notifications = self.general.notifications.normalized();
         self.shortcuts.middle_mouse = self.shortcuts.middle_mouse.normalized();

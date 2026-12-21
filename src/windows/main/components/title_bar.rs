@@ -21,10 +21,10 @@ use crate::{
 
 const TITLEBAR_HEIGHT: f32 = 36.0;
 const TITLEBAR_SIDE_WIDTH: f32 = 36.0;
+const RULE_PREFIX: &str = "main.more.cleanup-rule.";
+const MANAGE_RULES: &str = "main.more.manage-cleanup";
 const NEW_TEXT_ACTION: &str = "main.more.new_text";
 const SETTINGS_ACTION: &str = "main.more.settings";
-const CLEAR_UNPINNED_HISTORY_ACTION: &str = "main.more.clear-unpinned-history";
-const CLEAR_ALL_HISTORY_ACTION: &str = "main.more.clear-all-history";
 const LIST_LAYOUT_ACTION_PREFIX: &str = "main.more.list-layout.";
 const WINDOW_POSITION_ACTION_PREFIX: &str = "main.more.window-position.";
 const TITLEBAR_POSITION_ACTION_PREFIX: &str = "main.more.titlebar-position.";
@@ -525,6 +525,24 @@ fn build_more_menu(cx: &gpui::App) -> MenuModel {
         })
         .collect();
 
+    let mut cleanup_items = Vec::new();
+    for rule in config_runtime::cleanup_rules(cx)
+        .iter()
+        .filter(|rule| rule.show_in_menu)
+    {
+        cleanup_items.push(MenuItem::action(
+            MenuActionId::new(format!("{RULE_PREFIX}{}", rule.id)),
+            rule.display_name(&translator),
+        ));
+    }
+    if !cleanup_items.is_empty() {
+        cleanup_items.push(MenuItem::separator());
+    }
+    cleanup_items.push(MenuItem::action(
+        MenuActionId::new(MANAGE_RULES),
+        translator.translate("cleanup.manage"),
+    ));
+
     MenuModel::new(vec![
         MenuItem::submenu(
             translator.translate("settings.clipboard.list_layout"),
@@ -554,16 +572,7 @@ fn build_more_menu(cx: &gpui::App) -> MenuModel {
         MenuItem::separator(),
         MenuItem::submenu(
             translator.translate("main.menu.clear_clipboard"),
-            vec![
-                MenuItem::action(
-                    MenuActionId::new(CLEAR_UNPINNED_HISTORY_ACTION),
-                    translator.translate("main.menu.clear_history_keep_pinned"),
-                ),
-                MenuItem::action(
-                    MenuActionId::new(CLEAR_ALL_HISTORY_ACTION),
-                    translator.translate("main.menu.clear_history_all"),
-                ),
-            ],
+            cleanup_items,
         )
         .with_icon(MenuIcon::svg("clipboard-x.svg")),
         MenuItem::separator(),
@@ -576,14 +585,12 @@ fn build_more_menu(cx: &gpui::App) -> MenuModel {
 }
 
 fn handle_more_menu_action(action: MenuActionId, cx: &mut gpui::App) {
-    if matches!(
-        action.as_str(),
-        CLEAR_UNPINNED_HISTORY_ACTION | CLEAR_ALL_HISTORY_ACTION
-    ) {
-        crate::windows::main::MainWindowService::confirm_clear_history(
-            action.as_str() == CLEAR_UNPINNED_HISTORY_ACTION,
-            cx,
-        );
+    if action.as_str() == MANAGE_RULES {
+        crate::windows::settings::open_cleanup_rules(None, cx);
+        return;
+    }
+    if let Some(id) = action.as_str().strip_prefix(RULE_PREFIX) {
+        crate::windows::settings::run_menu_rule(id, cx);
         return;
     }
     if action.as_str() == NEW_TEXT_ACTION {

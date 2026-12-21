@@ -1,6 +1,7 @@
 mod components;
 mod layout;
 mod pages;
+pub(crate) use pages::cleanup_rules::{open_cleanup_rules, run_menu_rule};
 
 pub(crate) use pages::{appearance_mode_label_key, selected_theme_preview, theme_thumbnail};
 
@@ -1123,6 +1124,12 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
         },
         SearchTargetSpec {
             page: DataManagement,
+            title_key: "cleanup.title",
+            description_key: Some("cleanup.help"),
+            ratio: 0.52,
+        },
+        SearchTargetSpec {
+            page: DataManagement,
             title_key: "settings.data_management.cleanup_on_startup",
             description_key: Some("settings.data_management.cleanup_on_startup_description"),
             ratio: 0.30,
@@ -1230,6 +1237,7 @@ struct SettingsWindowView {
     data_stats_request_id: u64,
     data_stats_scope: DataStatsScope,
     data_details_open: bool,
+    cleanup_selection: Option<String>,
     data_busy: bool,
     data_error: Option<String>,
     data_message: Option<String>,
@@ -1798,6 +1806,7 @@ impl SettingsWindowView {
             data_stats_request_id: 0,
             data_stats_scope: DataStatsScope::History,
             data_details_open: false,
+            cleanup_selection: None,
             data_busy: false,
             data_error: None,
             data_message: None,

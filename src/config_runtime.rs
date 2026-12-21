@@ -396,6 +396,23 @@ pub(crate) fn toggle_main_window_shortcut(cx: &App) -> Option<ShortcutBinding> {
     shortcuts_config(cx).toggle_main_window
 }
 
+pub(crate) fn cleanup_rules(cx: &App) -> &[crate::config::cleanup::Rule] {
+    &cx.global::<ConfigRuntime>().config.cleanup_rules
+}
+
+pub(crate) fn set_cleanup_rules(
+    rules: Vec<crate::config::cleanup::Rule>,
+    cx: &mut App,
+) -> Result<(), ConfigError> {
+    let runtime = cx.global::<ConfigRuntime>();
+    let mut next = runtime.config.clone();
+    next.cleanup_rules = rules;
+    persist_config(&runtime.path, &next)?;
+    cx.update_global::<ConfigRuntime, _>(|runtime, _| runtime.config = next);
+    cx.refresh_windows();
+    Ok(())
+}
+
 pub(crate) fn history_config(cx: &App) -> HistoryConfig {
     cx.read_global::<ConfigRuntime, _>(|runtime, _| runtime.config.history.clone())
 }

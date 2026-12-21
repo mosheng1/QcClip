@@ -1,3 +1,6 @@
+mod cleanup;
+pub(crate) use cleanup::CleanupPreview;
+
 use rusqlite::{
     OptionalExtension, Transaction, TransactionBehavior, params_from_iter, types::Value,
 };
@@ -54,6 +57,8 @@ pub enum HistoryReorderError {
 
 #[derive(Debug, Error)]
 pub enum HistoryCleanupError {
+    #[error("清理条件无效或引用的标签已不存在")]
+    InvalidRule,
     #[error("无法连接历史数据库：{0}")]
     Database(#[from] super::DatabaseError),
     #[error("清理历史数据失败：{0}")]
@@ -598,6 +603,14 @@ impl HistoryRepository {
 
         let mut connection = self.database.connect_write()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.delete_in_transaction(transaction, history_ids)
+    }
+
+    fn delete_in_transaction(
+        &self,
+        transaction: Transaction<'_>,
+        history_ids: &[HistoryItemId],
+    ) -> Result<usize, HistoryDeleteError> {
         let mut affected_item_ids = HashSet::new();
         let mut item_uuids = HashSet::new();
         {
@@ -786,17 +799,6 @@ impl HistoryRepository {
     }
 
     pub fn clear_all(&self) -> Result<HistoryCleanupReport, HistoryCleanupError> {
-        self.clear_history(false)
-    }
-
-    pub fn clear_unpinned(&self) -> Result<HistoryCleanupReport, HistoryCleanupError> {
-        self.clear_history(true)
-    }
-
-    fn clear_history(
-        &self,
-        keep_pinned: bool,
-    ) -> Result<HistoryCleanupReport, HistoryCleanupError> {
         let mut connection = self.database.connect_write()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !Database::maintenance_supported(&transaction)? {
@@ -806,17 +808,13 @@ impl HistoryRepository {
             let mut statement = transaction.prepare(
                 "SELECT DISTINCT i.uuid
                  FROM clipboard_history AS h
-                 JOIN clipboard_items AS i ON i.id = h.item_id
-                 WHERE ?1 = 0 OR h.is_pinned = 0",
+                 JOIN clipboard_items AS i ON i.id = h.item_id",
             )?;
             statement
-                .query_map([keep_pinned], |row| row.get::<_, String>(0))?
+                .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let removed = transaction.execute(
-            "DELETE FROM clipboard_history WHERE ?1 = 0 OR is_pinned = 0",
-            [keep_pinned],
-        )?;
+        let removed = transaction.execute("DELETE FROM clipboard_history", [])?;
         let mut report = cleanup_orphaned_in_transaction(&transaction, &self.blob_store, None)?;
         report.history_items_removed = removed;
         transaction.commit()?;
@@ -1760,6 +1758,118 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_rule_combines_filters_and_keeps_protections_outside_any_match() {
+        use crate::config::cleanup::{Condition, Field, Rule};
+        let services = TestServices::new();
+        let id = services.store(MockClipboardSource::text("过期的工作记录").capture());
+        services.store(MockClipboardSource::text("最近的其他记录").capture());
+        let db = services.database.connect().unwrap();
+        db.execute("UPDATE clipboard_history SET first_seen_at=0,last_seen_at=0,last_source_app_name='应用甲' WHERE id=?",[id]).unwrap();
+        let item = db
+            .query_row(
+                "SELECT item_id FROM clipboard_history WHERE id=?",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tags = TagRepository::new(services.database.clone());
+        let tag = tags.create("工作", "#1677FF").unwrap();
+        tags.add_to_item(item, tag.id).unwrap();
+        let repo = &services.repository;
+        assert!(
+            repo.cleanup_sources()
+                .unwrap()
+                .contains(&"应用甲".to_owned())
+        );
+        let mut rule = Rule {
+            name: "测试组合".into(),
+            conditions: vec![
+                Condition::new(Field::Time),
+                Condition::new(Field::Pastes),
+                Condition {
+                    values: vec!["应用甲".into()],
+                    ..Condition::new(Field::Source)
+                },
+                Condition {
+                    values: vec!["工作".into()],
+                    ..Condition::new(Field::Tag)
+                },
+                Condition {
+                    values: vec!["text".into(), "image".into()],
+                    ..Condition::new(Field::Kind)
+                },
+            ],
+            ..Rule::default()
+        };
+        let all = repo.preview_cleanup(&rule).unwrap();
+        assert_eq!(all.rows.len(), 1);
+        assert_eq!(all.rows[0].item_id, item);
+        rule.match_all = false;
+        rule.keep_tagged = true;
+        let any = repo.preview_cleanup(&rule).unwrap();
+        assert_eq!((any.rows.len(), any.protected), (1, 1));
+        assert_ne!(any.rows[0].item_id, item);
+        rule.conditions[3].values = vec!["已删除的标签".into()];
+        assert!(repo.preview_cleanup(&rule).is_err());
+    }
+
+    #[test]
+    fn cleanup_rule_rechecks_protection_and_only_deletes_previewed_copies() {
+        use crate::config::cleanup::{Condition, Field, Op, Rule};
+        let services = TestServices::new();
+        let store = |text: &str| services.store(MockClipboardSource::text(text).capture());
+        let long = format!("{}末尾", "甲".repeat(1500));
+        let target = store(&long);
+        let pin = store("置顶末尾");
+        let copied = store("重新复制末尾");
+        let edited = store("已编辑末尾");
+        let favorite = store("收藏末尾");
+        store("无关");
+        let repo = &services.repository;
+        let item = repo
+            .query(&HistoryQuery::default())
+            .unwrap()
+            .into_iter()
+            .find(|r| r.history_id == favorite)
+            .unwrap()
+            .item_id;
+        super::super::FavoriteRepository::new(services.database.clone())
+            .add_to_favorites(item)
+            .unwrap();
+        let mut rule = Rule {
+            name: "匹配全文".into(),
+            conditions: vec![Condition {
+                op: Op::Regex,
+                values: vec!["末尾$".into()],
+                ..Condition::new(Field::Text)
+            }],
+            ..Rule::default()
+        };
+        let preview = repo.preview_cleanup(&rule).unwrap();
+        assert_eq!((preview.rows.len(), preview.protected), (4, 1));
+        repo.set_pinned(pin, true).unwrap();
+        services
+            .database
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE clipboard_history SET capture_count=capture_count+1 WHERE id=?",
+                [copied],
+            )
+            .unwrap();
+        services.database.connect().unwrap().execute("UPDATE clipboard_items SET content_hash=zeroblob(32) WHERE id=(SELECT item_id FROM clipboard_history WHERE id=?)",[edited]).unwrap();
+        store("新增末尾");
+        assert_eq!(repo.apply_cleanup(&preview).unwrap(), 1);
+        let ids = repo.ordered_ids(&HistoryQuery::default()).unwrap();
+        assert!(!ids.contains(&target));
+        assert_eq!(ids.len(), 6);
+        rule.conditions[0].values = vec!["[".into()];
+        assert!(repo.preview_cleanup(&rule).is_err());
+        rule.conditions.clear();
+        assert!(repo.preview_cleanup(&rule).is_err());
+    }
+
+    #[test]
     fn invalid_file_history_scan_keeps_existing_and_pinned_paths() {
         let services = TestServices::new();
         let existing_path = services._directory.path().join("existing.txt");
@@ -1793,7 +1903,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_unpinned_removes_regular_and_pending_history_but_preserves_pins_and_favorites() {
+    fn builtin_cleanup_rules_cover_pending_history_and_preserve_favorite_content() {
         let mut services = TestServices::new();
         services.capture = CaptureService::with_inline_threshold(
             services.database.clone(),
@@ -1827,14 +1937,10 @@ mod tests {
             .add_to_favorites(favorite_item_id)
             .expect("添加测试收藏失败");
 
-        let report = services
-            .repository
-            .clear_unpinned()
-            .expect("清理非置顶历史失败");
-
-        assert_eq!(report.history_items_removed, 3);
-        assert_eq!(report.orphan_items_removed, 2);
-        assert_eq!(report.orphan_blob_files_removed, 2);
+        let [keep_pinned, clear_all] = crate::config::cleanup::builtins();
+        let preview = services.repository.preview_cleanup(&keep_pinned).unwrap();
+        assert_eq!((preview.rows.len(), preview.pinned), (3, 1));
+        assert_eq!(services.repository.apply_cleanup(&preview).unwrap(), 3);
         let records = services
             .repository
             .query(&HistoryQuery::default())
@@ -1864,12 +1970,12 @@ mod tests {
                 .all(|path| services._directory.path().join(path).exists())
         );
         drop(connection);
+        assert_eq!(services.repository.apply_cleanup(&preview).unwrap(), 0);
+        let preview = services.repository.preview_cleanup(&clear_all).unwrap();
+        assert_eq!((preview.rows.len(), preview.protected), (1, 0));
+        assert_eq!(services.repository.apply_cleanup(&preview).unwrap(), 1);
         assert_eq!(
-            services
-                .repository
-                .clear_unpinned()
-                .expect("重复清理失败")
-                .history_items_removed,
+            services.repository.count(&HistoryQuery::default()).unwrap(),
             0
         );
     }

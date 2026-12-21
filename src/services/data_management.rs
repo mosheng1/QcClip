@@ -26,7 +26,7 @@ use crate::{
     domain::clipboard::HistoryItemId,
     services::{
         database::{
-            Database, HistoryCleanupReport, HistoryDeleteError, HistoryQueryError,
+            CleanupPreview, Database, HistoryCleanupReport, HistoryDeleteError, HistoryQueryError,
             HistoryRepository,
         },
         storage::{RawBlobError, RawBlobStore},
@@ -380,6 +380,64 @@ impl DataManagementService {
         })
     }
 
+    pub(crate) fn cleanup_thumbnail(
+        &self,
+        item_id: i64,
+    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let _operation = super::data_runtime::begin_operation().ok()?;
+        let repo = HistoryRepository::new(self.database.clone(), self.blob_store.clone());
+        let query = super::database::query::HistoryQuery {
+            load_image_sources: true,
+            preview_char_limit: Some(64),
+            ..Default::default()
+        };
+        let (_, formats) = repo.find_item_previews(item_id, &query).ok()??;
+        let images = super::image_preview::ImagePreviewService::new(self.blob_store.clone());
+        formats.iter().find_map(|f| {
+            images
+                .load(
+                    f.image_source.as_ref()?,
+                    f.format_kind,
+                    &f.format_key,
+                    (96, 96),
+                )
+                .ok()
+        })
+    }
+
+    pub(crate) fn cleanup_sources(&self) -> Result<Vec<String>, DataManagementError> {
+        Ok(
+            HistoryRepository::new(self.database.clone(), self.blob_store.clone())
+                .cleanup_sources()?,
+        )
+    }
+
+    pub(crate) fn preview_cleanup(
+        &self,
+        rule: &crate::config::cleanup::Rule,
+    ) -> Result<CleanupPreview, DataManagementError> {
+        Ok(
+            HistoryRepository::new(self.database.clone(), self.blob_store.clone())
+                .preview_cleanup(rule)?,
+        )
+    }
+
+    pub(crate) fn apply_cleanup(
+        &self,
+        preview: &CleanupPreview,
+    ) -> Result<usize, DataManagementError> {
+        super::data_runtime::with_exclusive_operation(|| {
+            let repo = HistoryRepository::new(self.database.clone(), self.blob_store.clone());
+            let removed = repo.apply_cleanup(preview)?;
+            if removed > 0
+                && let Err(error) = self.reclaim_database_space()
+            {
+                tracing::warn!("规则清理已完成，但数据库空间回收失败：{error}");
+            }
+            Ok(removed)
+        })
+    }
+
     pub fn cleanup_history(
         &self,
         policy: &HistoryConfig,
@@ -434,24 +492,9 @@ impl DataManagementService {
     }
 
     pub fn clear_all_history(&self) -> Result<HistoryCleanupReport, DataManagementError> {
-        self.clear_history(false)
-    }
-
-    pub fn clear_unpinned_history(&self) -> Result<HistoryCleanupReport, DataManagementError> {
-        self.clear_history(true)
-    }
-
-    fn clear_history(
-        &self,
-        keep_pinned: bool,
-    ) -> Result<HistoryCleanupReport, DataManagementError> {
         super::data_runtime::with_exclusive_operation(|| {
             let repository = HistoryRepository::new(self.database.clone(), self.blob_store.clone());
-            let report = if keep_pinned {
-                repository.clear_unpinned()?
-            } else {
-                repository.clear_all()?
-            };
+            let report = repository.clear_all()?;
             if let Err(error) = self.reclaim_database_space() {
                 tracing::warn!("历史清理已完成，但数据库空间回收失败：{error}");
             }
@@ -1619,18 +1662,31 @@ mod tests {
                 cleanup_on_startup: true,
                 ..HistoryConfig::default()
             };
-            let report = match mode {
-                "all" => service.clear_all_history(),
-                "unpinned" => service.clear_unpinned_history(),
-                "pending" => service.cleanup_history(&policy),
-                "startup" => service.cleanup_history_on_startup(&policy),
+            let removed = match mode {
+                "unpinned" => {
+                    let [rule, _] = crate::config::cleanup::builtins();
+                    let preview = service.preview_cleanup(&rule).unwrap();
+                    service.apply_cleanup(&preview).unwrap()
+                }
+                "all" => service.clear_all_history().unwrap().history_items_removed,
+                "pending" => {
+                    service
+                        .cleanup_history(&policy)
+                        .unwrap()
+                        .history_items_removed
+                }
+                "startup" => {
+                    service
+                        .cleanup_history_on_startup(&policy)
+                        .unwrap()
+                        .history_items_removed
+                }
                 "already_deleted" => {
                     repository.clear_all().expect("无法模拟旧版本清空历史");
-                    service.clear_all_history()
+                    service.clear_all_history().unwrap().history_items_removed
                 }
                 _ => unreachable!(),
-            }
-            .expect("批量清理失败");
+            };
             let after = fs::metadata(service.database.path())
                 .expect("无法读取清理后文件大小")
                 .len();
@@ -1649,7 +1705,7 @@ mod tests {
                 usize::from(keep_pinned)
             );
             assert_eq!(
-                report.history_items_removed,
+                removed,
                 if mode == "already_deleted" {
                     0
                 } else if keep_pinned {

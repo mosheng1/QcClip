@@ -14,6 +14,7 @@ mod tag_repository;
 pub(crate) use connection::DatabaseConnection;
 pub use connection::{Database, DatabaseError};
 pub use favorite_repository::{FavoriteDeleteError, FavoriteReorderError, FavoriteRepository};
+pub(crate) use history_repository::CleanupPreview;
 pub use history_repository::{
     HistoryCleanupError, HistoryCleanupReport, HistoryDeleteError, HistoryReorderError,
     HistoryRepository, HistoryRetentionCounts,
