@@ -62,6 +62,13 @@ pub fn from_str(content: &str) -> Result<LoadedConfig, ConfigLoadError> {
                 &mut warnings,
             ),
             quick_paste,
+            paste_queue: read_field(
+                root,
+                "pasteQueue",
+                "pasteQueue",
+                super::PasteQueueConfig::default(),
+                &mut warnings,
+            ),
             sound,
             appearance,
             shortcuts,
@@ -960,7 +967,14 @@ fn read_sound_effect(
 
 fn read_shortcuts(object: &Map<String, Value>, warnings: &mut Vec<String>) -> ShortcutsConfig {
     let default = ShortcutsConfig::default();
-    ShortcutsConfig {
+    let mut shortcuts = ShortcutsConfig {
+        paste_queue: read_field(
+            object,
+            "pasteQueue",
+            "shortcuts.pasteQueue",
+            default.paste_queue.clone(),
+            warnings,
+        ),
         toggle_main_window: read_field(
             object,
             "toggleMainWindow",
@@ -1172,7 +1186,41 @@ fn read_shortcuts(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Sh
             &default,
             warnings,
         ),
+    };
+    // 升级时已绑定的功能优先，避免新增默认值使旧快捷键配置无法保存。
+    if !object.contains_key("pasteQueue") {
+        let mut queue = std::mem::take(&mut shortcuts.paste_queue);
+        queue.retain(|_, candidate| {
+            let existing = [
+                &shortcuts.toggle_main_window,
+                &shortcuts.open_settings,
+                &shortcuts.toggle_clipboard_monitor,
+                &shortcuts.toggle_formatted_paste,
+                &shortcuts.upload_latest,
+                &shortcuts.pull_latest,
+                &shortcuts.plain_text_paste,
+                &shortcuts.quick_paste,
+                &shortcuts.add_favorite,
+            ];
+            !existing
+                .into_iter()
+                .filter_map(Option::as_ref)
+                .chain(
+                    shortcuts
+                        .page_shortcuts()
+                        .into_iter()
+                        .filter_map(|(_, b)| b),
+                )
+                .chain(
+                    SessionShortcutId::ALL
+                        .into_iter()
+                        .filter_map(|id| shortcuts.session(id).binding.as_ref()),
+                )
+                .any(|b| b == candidate)
+        });
+        shortcuts.paste_queue = queue;
     }
+    shortcuts
 }
 
 fn read_session_shortcut(
@@ -1832,6 +1880,21 @@ mod tests {
             assert!(loaded.warnings.is_empty(), "粘贴方式不应产生警告");
             assert_eq!(loaded.config.general.paste_key_mode, mode);
         }
+    }
+
+    #[test]
+    fn paste_queue_upgrade_keeps_existing_bindings_and_explicitly_cleared_keys() {
+        let old=from_str(r#"{"shortcuts":{"addFavorite":{"control":true,"shift":true,"alt":false,"platform":false,"key":"c"}}}"#).unwrap();
+        assert!(old.config.shortcuts.add_favorite.is_some());
+        assert!(
+            !old.config
+                .shortcuts
+                .paste_queue
+                .contains_key(&super::super::QueueCommand::Collect)
+        );
+        let cleared = from_str(r#"{"shortcuts":{"pasteQueue":{}}}"#).unwrap();
+        assert!(cleared.config.shortcuts.paste_queue.is_empty());
+        assert!(!cleared.config.paste_queue.record_history);
     }
 
     #[test]

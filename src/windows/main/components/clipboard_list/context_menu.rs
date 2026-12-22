@@ -152,6 +152,11 @@ pub(super) fn history_item_context_menu(
             translator.translate("main.menu.copy"),
         )
         .with_icon(MenuIcon::svg("copy.svg")),
+        MenuItem::action(
+            MenuActionId::new("add-to-queue"),
+            translator.translate("queue.add"),
+        )
+        .with_icon(MenuIcon::svg("stack-2.svg")),
         pin_to_screen_menu_item(translator),
     ];
     if has_editable_text(item) {
@@ -230,6 +235,11 @@ pub(super) fn favorite_item_context_menu(
             translator.translate("main.menu.copy"),
         )
         .with_icon(MenuIcon::svg("copy.svg")),
+        MenuItem::action(
+            MenuActionId::new("add-to-queue"),
+            translator.translate("queue.add"),
+        )
+        .with_icon(MenuIcon::svg("stack-2.svg")),
         pin_to_screen_menu_item(translator),
     ];
     if has_editable_text(item) {

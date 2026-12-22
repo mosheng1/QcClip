@@ -399,6 +399,7 @@ impl SettingsWindowView {
             SettingsPage::Appearance => self.render_appearance(cx),
             SettingsPage::Shortcuts => self.render_shortcuts(cx),
             SettingsPage::QuickPaste => self.render_quick_paste(cx),
+            SettingsPage::PasteQueue => self.render_paste_queue(cx),
             SettingsPage::Notifications => self.render_notifications(cx),
             SettingsPage::Capture => self.render_capture(cx),
             SettingsPage::DataManagement => self.render_data_management(cx),

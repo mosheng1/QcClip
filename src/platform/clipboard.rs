@@ -169,6 +169,13 @@ impl ClipboardWriteSuppressor {
 }
 
 pub fn captured_plain_text(captured: &CapturedClipboard) -> Option<String> {
+    captured_text_prefix(captured, usize::MAX)
+}
+
+pub(crate) fn captured_text_prefix(
+    captured: &CapturedClipboard,
+    max_units: usize,
+) -> Option<String> {
     let bytes = captured.formats.iter().find_map(|format| {
         if format.format_kind != FormatKind::Text
             || !format.format_key.eq_ignore_ascii_case("CF_UNICODETEXT")
@@ -179,6 +186,7 @@ pub fn captured_plain_text(captured: &CapturedClipboard) -> Option<String> {
     })?;
     let units = bytes
         .chunks_exact(2)
+        .take(max_units)
         .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
         .collect::<Vec<_>>();
     let mut text = String::from_utf16_lossy(&units);
@@ -424,13 +432,26 @@ mod windows_clipboard {
     pub fn capture_selection(
         suppressor: &ClipboardWriteSuppressor,
     ) -> Result<Option<CapturedClipboard>, SystemClipboardError> {
+        capture_using(suppressor, crate::platform::input::simulate_ctrl_insert)
+    }
+
+    pub(crate) fn capture_queue_selection(
+        suppressor: &ClipboardWriteSuppressor,
+    ) -> Result<Option<CapturedClipboard>, SystemClipboardError> {
+        capture_using(suppressor, crate::platform::input::simulate_ctrl_c)
+    }
+
+    fn capture_using(
+        suppressor: &ClipboardWriteSuppressor,
+        simulate_copy: fn(),
+    ) -> Result<Option<CapturedClipboard>, SystemClipboardError> {
         let before = clipboard_sequence_number();
         let source = source_application();
         capture_selection_with(
             suppressor,
             before,
             source,
-            crate::platform::input::simulate_ctrl_insert,
+            simulate_copy,
             || {
                 thread::sleep(Duration::from_millis(10));
                 clipboard_sequence_number()
@@ -456,7 +477,7 @@ mod windows_clipboard {
                 return match read_clipboard() {
                     Ok(captured) => Ok(captured),
                     Err(error) => {
-                        tracing::warn!(%error, "模拟 Ctrl+Insert 后读取剪贴板失败");
+                        tracing::warn!(%error, "模拟复制后读取剪贴板失败");
                         Err(error)
                     }
                 };
@@ -466,7 +487,7 @@ mod windows_clipboard {
         tracing::debug!(
             before,
             source = ?source,
-            "模拟 Ctrl+Insert 后 500 毫秒内未检测到剪贴板变化"
+            "模拟复制后 500 毫秒内未检测到剪贴板变化"
         );
         Ok(None)
     }
@@ -1782,6 +1803,46 @@ mod windows_clipboard {
     }
 }
 
+pub(crate) fn queue_format_supported(f: &crate::domain::capture::RawFormat) -> bool {
+    use crate::domain::capture::{FormatRole, RestoreState, classify_format_role};
+    f.restore_state == RestoreState::Restorable
+        && f.bytes.is_some()
+        && !matches!(
+            classify_format_role(f.format_kind, &f.format_key, &f.format_name),
+            FormatRole::Internal | FormatRole::VirtualFile
+        )
+}
+
+pub(crate) fn restorable_payloads(item: &CapturedClipboard) -> Vec<ClipboardPayload> {
+    item.formats
+        .iter()
+        .filter(|f| queue_format_supported(f))
+        .filter_map(|f| {
+            Some(ClipboardPayload {
+                format_namespace: f.format_namespace.clone(),
+                format_kind: f.format_kind.as_str().into(),
+                format_key: f.format_key.clone(),
+                format_name: f.format_name.clone(),
+                native_format_id: f.native_format_id,
+                bytes: f.bytes.clone()?,
+            })
+        })
+        .collect()
+}
+#[cfg(target_os = "windows")]
+pub(crate) fn current_content() -> Result<Option<CapturedClipboard>, String> {
+    WindowsClipboardSource::new()
+        .capture_current()
+        .map_err(|e| e.to_string())
+}
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn current_content() -> Result<Option<CapturedClipboard>, String> {
+    Err("当前平台暂不支持读取剪贴板".into())
+}
+#[cfg(not(target_os = "windows"))]
+pub(crate) use capture_selection as capture_queue_selection;
+#[cfg(target_os = "windows")]
+pub(crate) use windows_clipboard::capture_queue_selection;
 #[cfg(target_os = "windows")]
 pub use windows_clipboard::{
     ClipboardMonitor, SystemClipboardError, WindowsClipboardSource, capture_selection,

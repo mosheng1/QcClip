@@ -53,6 +53,7 @@ enum ShortcutRecordingTarget {
     PlainTextPaste,
     QuickPaste,
     AddFavorite,
+    Queue(crate::config::QueueCommand),
     Session(crate::config::SessionShortcutId),
 }
 
@@ -262,6 +263,7 @@ enum SettingsPage {
     Appearance,
     Shortcuts,
     QuickPaste,
+    PasteQueue,
     Notifications,
     Capture,
     DataManagement,
@@ -283,6 +285,7 @@ impl SettingsPage {
             Self::DataManagement => 8,
             Self::Sync => 9,
             Self::About => 10,
+            Self::PasteQueue => 11,
         }
     }
 }
@@ -294,13 +297,14 @@ enum ShortcutCategory {
 }
 
 impl SettingsPage {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::General,
         Self::MainWindow,
         Self::ListPreview,
         Self::Appearance,
         Self::Shortcuts,
         Self::QuickPaste,
+        Self::PasteQueue,
         Self::Notifications,
         Self::Capture,
         Self::DataManagement,
@@ -316,6 +320,7 @@ impl SettingsPage {
             Self::Appearance => "appearance",
             Self::Shortcuts => "shortcuts",
             Self::QuickPaste => "quick-paste",
+            Self::PasteQueue => "paste-queue",
             Self::Notifications => "notifications",
             Self::Capture => "capture",
             Self::DataManagement => "data-management",
@@ -332,6 +337,7 @@ impl SettingsPage {
             Self::Appearance => "palette",
             Self::Shortcuts => "keyboard",
             Self::QuickPaste => "clipboard-check",
+            Self::PasteQueue => "stack-2",
             Self::Notifications => "music-cog",
             Self::Capture => "clipboard",
             Self::DataManagement => "folder-open",
@@ -348,6 +354,7 @@ impl SettingsPage {
             Self::Appearance => "settings.page.appearance",
             Self::Shortcuts => "settings.page.shortcuts",
             Self::QuickPaste => "settings.page.quick_paste",
+            Self::PasteQueue => "settings.page.paste_queue",
             Self::Notifications => "settings.page.notifications",
             Self::Capture => "settings.page.capture",
             Self::DataManagement => "settings.page.data_management",
@@ -1004,6 +1011,12 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
             ratio: 1.00,
         },
         SearchTargetSpec {
+            page: PasteQueue,
+            title_key: "settings.page.paste_queue",
+            description_key: Some("queue.description"),
+            ratio: 0.0,
+        },
+        SearchTargetSpec {
             page: QuickPaste,
             title_key: "settings.quick_paste.visible_items",
             description_key: Some("settings.quick_paste.visible_items_description"),
@@ -1266,7 +1279,7 @@ struct SettingsWindowView {
     settings_search_input: Entity<InputState>,
     search_results_visible: bool,
     search_results_scroll_handle: ScrollHandle,
-    page_scroll_handles: [ScrollHandle; 11],
+    page_scroll_handles: [ScrollHandle; 12],
     pending_search_scroll: Option<(SettingsPage, f32)>,
     highlighted_search_anchor: Option<ScrollAnchor>,
     highlighted_search: Option<String>,

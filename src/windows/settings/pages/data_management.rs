@@ -1910,6 +1910,13 @@ fn start_data_replacement(
                         image_preview_service,
                         cx,
                     );
+                    crate::services::paste_queue::QueueService::replace(
+                        crate::services::capture::CaptureService::new(
+                            database.clone(),
+                            blob_store.clone(),
+                        ),
+                        cx,
+                    );
                     crate::services::quick_favorite::QuickFavoriteService::replace_data_sources(
                         database.clone(),
                         blob_store.clone(),

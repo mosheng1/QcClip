@@ -54,6 +54,7 @@ impl ShortcutRecordingTarget {
             Self::PlainTextPaste => ShortcutsConfig::default().plain_text_paste,
             Self::QuickPaste => ShortcutsConfig::default().quick_paste,
             Self::AddFavorite => ShortcutsConfig::default().add_favorite,
+            Self::Queue(cmd) => ShortcutsConfig::default().paste_queue.get(&cmd).cloned(),
             Self::Session(id) => ShortcutsConfig::default().session(id).binding.clone(),
         }
     }
@@ -70,6 +71,7 @@ impl ShortcutRecordingTarget {
             Self::PlainTextPaste => "plainTextPaste",
             Self::QuickPaste => "quickPaste",
             Self::AddFavorite => "addFavorite",
+            Self::Queue(cmd) => cmd.label(),
             Self::Session(id) => id.code(),
         }
     }
@@ -92,6 +94,7 @@ impl ShortcutRecordingTarget {
             Self::PlainTextPaste => hotkey::set_plain_text_paste_shortcut(binding, cx),
             Self::QuickPaste => hotkey::set_quick_paste_shortcut(binding, cx),
             Self::AddFavorite => hotkey::set_add_favorite_shortcut(binding, cx),
+            Self::Queue(cmd) => hotkey::set_queue_shortcut(cmd, binding, cx),
             Self::Session(id) => hotkey::set_session_shortcut_binding(id, binding, cx),
         }
     }
@@ -108,6 +111,7 @@ impl ShortcutRecordingTarget {
             Self::PlainTextPaste => hotkey::reset_plain_text_paste_shortcut(cx),
             Self::QuickPaste => hotkey::reset_quick_paste_shortcut(cx),
             Self::AddFavorite => hotkey::reset_add_favorite_shortcut(cx),
+            Self::Queue(cmd) => hotkey::set_queue_shortcut(cmd, self.default_binding(), cx),
             Self::Session(id) => hotkey::reset_session_shortcut_binding(id, cx),
         }
     }
@@ -124,7 +128,7 @@ impl ShortcutRecordingTarget {
             Self::PlainTextPaste => hotkey::reject_plain_text_paste_recording(cx),
             Self::QuickPaste => hotkey::reject_quick_paste_recording(cx),
             Self::AddFavorite => hotkey::reject_add_favorite_recording(cx),
-            Self::Session(_) => hotkey::reject_shortcut_recording(false, cx),
+            Self::Queue(_) | Self::Session(_) => hotkey::reject_shortcut_recording(false, cx),
         }
     }
 }
@@ -322,6 +326,38 @@ impl SettingsWindowView {
                             .child(self.middle_mouse_controls(cx))
                     }),
             );
+        let queue_section = v_flex()
+            .w_full()
+            .flex_none()
+            .child(settings_section_title(
+                theme,
+                translator.translate("settings.page.paste_queue"),
+            ))
+            .child(settings_group(theme).children(
+                crate::config::QueueCommand::ALL.into_iter().map(|cmd| {
+                    let target = ShortcutRecordingTarget::Queue(cmd);
+                    let recording = is_recording(target);
+                    self.compact_setting_row(
+                        theme,
+                        translator.translate(cmd.label()),
+                        shortcut_recorder(
+                            shortcuts.paste_queue.get(&cmd).cloned(),
+                            if recording {
+                                hotkey::RegistrationStatus::Suspended
+                            } else {
+                                hotkey::queue_status(cmd, cx)
+                            },
+                            recording,
+                            view.clone(),
+                            self.recording_focus_handle.clone(),
+                            save_error.clone(),
+                            translator.clone(),
+                            theme,
+                            target,
+                        ),
+                    )
+                }),
+            ));
         let shortcut_section = v_flex()
             .id("settings-shortcuts-page")
             .size_full()
@@ -708,6 +744,7 @@ impl SettingsWindowView {
                 None,
                 None,
             )))
+                                    .child(queue_section)
                                     .child(self.highlight_element(
                                         theme,
                                         translator.translate("settings.shortcuts.quick_paste_1_to_9"),

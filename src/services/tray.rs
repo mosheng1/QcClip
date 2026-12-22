@@ -177,6 +177,11 @@ fn open_menu(position: MenuPosition, cx: &mut App) {
         )
         .with_icon(MenuIcon::svg("app-window.svg")),
         MenuItem::action(
+            MenuActionId::new("paste-queue"),
+            translator.translate("settings.page.paste_queue"),
+        )
+        .with_icon(MenuIcon::svg("stack-2.svg")),
+        MenuItem::action(
             MenuActionId::new(TOGGLE_CLIPBOARD_MONITOR_ACTION),
             translator.translate(
                 if crate::windows::main::MainWindowService::clipboard_listener_active(cx) {
@@ -293,6 +298,7 @@ pub(crate) fn refresh_update_menu(menu: &mut MenuModel, cx: &App) -> bool {
 fn handle_menu_action(action: MenuActionId, cx: &mut App) {
     match action.as_str() {
         TOGGLE_MAIN_WINDOW_ACTION => crate::windows::main::toggle_main_window(cx),
+        "paste-queue" => crate::windows::paste_queue::QueueWindow::open(cx),
         TOGGLE_CLIPBOARD_MONITOR_ACTION => {
             crate::windows::main::MainWindowService::toggle_clipboard_listener(cx)
         }

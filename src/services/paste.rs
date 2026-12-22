@@ -93,7 +93,7 @@ pub(crate) fn set_formatted_paste_enabled(enabled: bool) {
     FORMATTED_PASTE_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
-fn formatted_paste_enabled() -> bool {
+pub(crate) fn formatted_paste_enabled() -> bool {
     FORMATTED_PASTE_ENABLED.load(Ordering::Relaxed)
 }
 
@@ -1282,7 +1282,9 @@ fn decode_text_payload(payload: &ClipboardPayload) -> String {
 }
 
 /// 选取优先级最高的非空纯文本格式；条目没有可用纯文本时返回空。
-fn preferred_plain_text_payload(payloads: &[ClipboardPayload]) -> Option<ClipboardPayload> {
+pub(crate) fn preferred_plain_text_payload(
+    payloads: &[ClipboardPayload],
+) -> Option<ClipboardPayload> {
     payloads
         .iter()
         .filter(|payload| {

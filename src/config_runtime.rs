@@ -168,6 +168,9 @@ impl ConfigRuntime {
         if previous.general.hide_tray_icon != config.general.hide_tray_icon {
             crate::services::tray::TrayService::sync_visibility(cx);
         }
+        if previous.paste_queue != config.paste_queue {
+            crate::services::paste_queue::QueueService::changed(cx);
+        }
         if previous.shortcuts != config.shortcuts {
             crate::windows::quick_paste::QuickPasteWindowService::cancel(cx);
             if let Err(error) = crate::hotkey::cancel_toggle_main_window_recording(cx) {
@@ -420,6 +423,33 @@ pub(crate) fn set_cleanup_rules(
 
 pub(crate) fn history_config(cx: &App) -> HistoryConfig {
     cx.read_global::<ConfigRuntime, _>(|runtime, _| runtime.config.history.clone())
+}
+
+pub(crate) fn paste_queue_config(cx: &App) -> crate::config::PasteQueueConfig {
+    cx.read_global::<ConfigRuntime, _>(|runtime, _| runtime.config.paste_queue)
+}
+
+pub(crate) fn set_paste_queue_config(
+    paste_queue: crate::config::PasteQueueConfig,
+    cx: &mut App,
+) -> Result<bool, ConfigError> {
+    let (current, path, mut next) = cx.read_global::<ConfigRuntime, _>(|runtime, _| {
+        (
+            runtime.config.paste_queue,
+            runtime.path.clone(),
+            runtime.config.clone(),
+        )
+    });
+    if current == paste_queue {
+        return Ok(false);
+    }
+
+    next.paste_queue = paste_queue;
+    persist_config(&path, &next)?;
+    cx.update_global::<ConfigRuntime, _>(|runtime, _| runtime.config = next);
+    crate::services::paste_queue::QueueService::changed(cx);
+    cx.refresh_windows();
+    Ok(true)
 }
 
 pub(crate) fn quick_paste_config(cx: &App) -> QuickPasteConfig {

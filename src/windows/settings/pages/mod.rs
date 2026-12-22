@@ -10,6 +10,7 @@ mod legacy_migration;
 mod list_preview;
 mod main_window;
 mod notifications;
+mod paste_queue;
 mod personalization;
 mod quick_paste;
 mod shortcuts;

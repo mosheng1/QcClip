@@ -3741,6 +3741,12 @@ fn render_row(
                                 this.paste_item(item_id, cx);
                             } else if action.as_str() == "copy" {
                                 this.copy_item(item_id, cx);
+                            } else if action.as_str() == "add-to-queue" {
+                                crate::services::paste_queue::QueueService::add_items(
+                                    this.paste_service.clone(),
+                                    vec![item_id],
+                                    cx,
+                                );
                             } else if action.as_str() == OPEN_WITH_DEFAULT_ACTION {
                                 this.open_item_with_default(item_id, cx);
                             } else if let Some(index) = action
@@ -3855,6 +3861,12 @@ fn render_row(
                                 this.paste_item(item_id, cx);
                             } else if action.as_str() == "copy" {
                                 this.copy_item(item_id, cx);
+                            } else if action.as_str() == "add-to-queue" {
+                                crate::services::paste_queue::QueueService::add_items(
+                                    this.paste_service.clone(),
+                                    vec![item_id],
+                                    cx,
+                                );
                             } else if action.as_str() == OPEN_WITH_DEFAULT_ACTION {
                                 this.open_item_with_default(item_id, cx);
                             } else if let Some(index) = action

@@ -650,6 +650,10 @@ mod windows_input {
         simulate_shortcut(raw_input::Key::ShiftLeft, raw_input::Key::Insert);
     }
 
+    pub(crate) fn simulate_ctrl_c() {
+        simulate_shortcut(raw_input::Key::ControlLeft, raw_input::Key::KeyC);
+    }
+
     pub(crate) fn simulate_ctrl_insert() {
         simulate_shortcut(raw_input::Key::ControlLeft, raw_input::Key::Insert);
     }
@@ -1069,7 +1073,7 @@ pub(crate) use windows_input::{
 #[cfg(target_os = "windows")]
 pub(crate) use windows_input::{
     clear_trigger_key, modifier_is_physically_pressed, set_pointer_change_notifier,
-    set_trigger_key_code, simulate_ctrl_insert, simulate_ctrl_v, simulate_shift_insert,
-    trigger_key_is_physically_pressed, trigger_shortcut_is_physically_pressed,
-    update_alt_menu_guard,
+    set_trigger_key_code, simulate_ctrl_c, simulate_ctrl_insert, simulate_ctrl_v,
+    simulate_shift_insert, trigger_key_is_physically_pressed,
+    trigger_shortcut_is_physically_pressed, update_alt_menu_guard,
 };

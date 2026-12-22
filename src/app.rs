@@ -259,6 +259,7 @@ fn open_main(
     crate::platform::external_drag::ExternalDragService::install(cx);
     DialogWindowService::install(cx);
     MenuService::install(cx);
+    crate::windows::paste_queue::QueueWindow::install(cx);
     crate::windows::tooltip::TooltipService::install(cx);
     crate::windows::preview::PreviewWindowService::install(
         crate::services::image_preview::ImagePreviewService::new(_raw_blob_store.clone()),
@@ -296,6 +297,11 @@ fn open_main(
         tag_repository.clone(),
         CustomTextService::new(_database.clone(), _raw_blob_store.clone()),
         favorite_repository.clone(),
+        capture_service.clone(),
+        clipboard_write_suppressor.clone(),
+        cx,
+    );
+    crate::services::paste_queue::QueueService::install(
         capture_service.clone(),
         clipboard_write_suppressor.clone(),
         cx,

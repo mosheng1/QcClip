@@ -31,6 +31,7 @@ pub struct AppConfig {
     pub history: HistoryConfig,
     pub cleanup_rules: Vec<cleanup::Rule>,
     pub quick_paste: QuickPasteConfig,
+    pub paste_queue: PasteQueueConfig,
     pub sound: SoundConfig,
     pub appearance: AppearanceConfig,
     pub shortcuts: ShortcutsConfig,
@@ -47,6 +48,7 @@ impl Default for AppConfig {
             history: HistoryConfig::default(),
             cleanup_rules: cleanup::builtins().into(),
             quick_paste: QuickPasteConfig::default(),
+            paste_queue: PasteQueueConfig::default(),
             sound: SoundConfig::default(),
             appearance: AppearanceConfig::default(),
             shortcuts: ShortcutsConfig::default(),
@@ -336,6 +338,113 @@ impl MainWindowPage {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueueDisplay {
+    #[default]
+    #[serde(alias = "taskbar")]
+    Capsule,
+    Desktop,
+    Silent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PasteQueueConfig {
+    pub display: QueueDisplay,
+    pub reverse: bool,
+    pub record_history: bool,
+    pub show_preview: bool,
+    pub keep_completed: bool,
+    pub loop_paste: bool,
+    pub allow_duplicates: bool,
+    pub plain_text: bool,
+}
+impl PasteQueueConfig {
+    pub fn retain_completed(self) -> bool {
+        self.keep_completed || self.loop_paste
+    }
+}
+impl Default for PasteQueueConfig {
+    fn default() -> Self {
+        Self {
+            display: QueueDisplay::Capsule,
+            reverse: false,
+            record_history: false,
+            show_preview: true,
+            keep_completed: false,
+            loop_paste: false,
+            allow_duplicates: true,
+            plain_text: false,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueueCommand {
+    Collect,
+    Next,
+    Previous,
+    Repeat,
+    Clipboard,
+    Toggle,
+    Swap,
+    Reverse,
+    Reset,
+    Clear,
+}
+impl QueueCommand {
+    pub const ALL: [Self; 10] = [
+        Self::Toggle,
+        Self::Collect,
+        Self::Next,
+        Self::Previous,
+        Self::Repeat,
+        Self::Clipboard,
+        Self::Swap,
+        Self::Reverse,
+        Self::Reset,
+        Self::Clear,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Toggle => "queue.command.toggle",
+            Self::Collect => "queue.command.collect",
+            Self::Next => "queue.command.next",
+            Self::Previous => "queue.command.previous",
+            Self::Repeat => "queue.command.repeat",
+            Self::Clipboard => "queue.command.clipboard",
+            Self::Swap => "queue.command.swap",
+            Self::Reverse => "queue.command.reverse",
+            Self::Reset => "queue.command.reset",
+            Self::Clear => "queue.command.clear",
+        }
+    }
+    // 进度只在粘贴成功后更新；到达边界时先计算目标，不提前重置进度。
+    pub fn paste_target(self, position: usize, len: usize, looping: bool) -> Option<usize> {
+        match self {
+            Self::Next if position < len => Some(position),
+            Self::Next if looping && len > 0 => Some(0),
+            Self::Previous if looping && position == 1 && len > 0 => Some(len - 1),
+            Self::Previous => position.checked_sub(2),
+            Self::Repeat => position.checked_sub(1),
+            _ => None,
+        }
+    }
+    pub fn available(self, position: usize, len: usize, looping: bool) -> bool {
+        match self {
+            Self::Toggle | Self::Collect | Self::Clipboard => true,
+            Self::Next | Self::Previous | Self::Repeat => {
+                self.paste_target(position, len, looping).is_some()
+            }
+            Self::Swap => Self::Next
+                .paste_target(position, len, looping)
+                .is_some_and(|i| i + 1 < len),
+            _ => len > 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(default)]
@@ -356,6 +465,7 @@ pub struct ShortcutsConfig {
     pub plain_text_paste: Option<ShortcutBinding>,
     pub quick_paste: Option<ShortcutBinding>,
     pub add_favorite: Option<ShortcutBinding>,
+    pub paste_queue: std::collections::BTreeMap<QueueCommand, ShortcutBinding>,
     pub add_favorite_open_editor_on_empty: bool,
     pub quick_paste_1_to_9: QuickPasteShortcutConfig,
     pub select_previous_item: SessionShortcutConfig,
@@ -394,6 +504,22 @@ impl Default for ShortcutsConfig {
             plain_text_paste: None,
             quick_paste: None,
             add_favorite: None,
+            paste_queue: [
+                (QueueCommand::Collect, "c"),
+                (QueueCommand::Next, "v"),
+                (QueueCommand::Previous, "b"),
+            ]
+            .into_iter()
+            .map(|(cmd, key)| {
+                (
+                    cmd,
+                    ShortcutBinding {
+                        key: key.to_owned(),
+                        ..ShortcutBinding::toggle_main_window_default()
+                    },
+                )
+            })
+            .collect(),
             add_favorite_open_editor_on_empty: true,
             quick_paste_1_to_9: QuickPasteShortcutConfig::default(),
             select_previous_item: SessionShortcutConfig::new(None, "up"),

@@ -103,6 +103,7 @@ impl MainWindowService {
                         position,
                         foreground_window,
                     } => {
+                        crate::windows::paste_queue::QueueWindow::outside(position, cx);
                         if !crate::windows::menu::MenuService::handle_global_mouse_down(
                             sequence, position, cx,
                         ) {

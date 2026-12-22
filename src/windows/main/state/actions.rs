@@ -50,6 +50,7 @@ fn multi_selection_context_menu(
         ("paste", "clipboard-list.svg", "main.multi_selection.paste"),
         ("copy", "copy-plus.svg", "main.multi_selection.copy"),
         ("tags", "tags.svg", "main.multi_selection.add_tag"),
+        ("add-to-queue", "stack-2.svg", "queue.add"),
         ("delete", delete_icon, delete_key),
         ("clear", "cancel.svg", "main.multi_selection.deselect_all"),
     ]
@@ -470,6 +471,7 @@ impl MainWindow {
             );
             let (sender, receiver) = async_channel::unbounded();
             let main_window = this.clone();
+            let queue_ids = item_ids.clone();
             cx.update(|cx| {
                 MenuService::open_context_menu(
                     menu,
@@ -489,6 +491,13 @@ impl MainWindow {
                                     .update(cx, |this, cx| match action.as_str() {
                                         "paste" => this.paste_multi_selected_items(cx),
                                         "copy" => this.copy_multi_selected_items(cx),
+                                        "add-to-queue" => {
+                                            crate::services::paste_queue::QueueService::add_items(
+                                                this.paste_service.clone(),
+                                                queue_ids.clone(),
+                                                cx,
+                                            )
+                                        }
                                         "delete" => this.delete_multi_selected_items(window, cx),
                                         "clear" => {
                                             this.clear_multi_selection();

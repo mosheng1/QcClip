@@ -12,6 +12,7 @@ pub(crate) mod legacy_migration;
 pub(crate) mod memory_trim;
 pub mod paste;
 pub(crate) mod paste_key;
+pub(crate) mod paste_queue;
 pub(crate) mod quick_favorite;
 pub mod recovery;
 pub mod sound;

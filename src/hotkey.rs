@@ -8,8 +8,9 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Keystroke, Modif
 use gpui_component::kbd::Kbd;
 
 use crate::config::{
-    MainWindowPage, MiddleMouseShortcutConfig, QuickPasteConfig, QuickPasteShortcutConfig,
-    QuickPasteShortcutScope, SessionShortcutId, ShortcutBinding, ShortcutsConfig,
+    MainWindowPage, MiddleMouseShortcutConfig, QueueCommand, QuickPasteConfig,
+    QuickPasteShortcutConfig, QuickPasteShortcutScope, SessionShortcutId, ShortcutBinding,
+    ShortcutsConfig,
 };
 
 #[cfg(target_os = "windows")]
@@ -51,6 +52,9 @@ pub(crate) struct HotkeyRuntime {
     plain_text_paste_hotkey: Option<HotKey>,
     quick_paste_hotkey: Option<HotKey>,
     add_favorite_hotkey: Option<HotKey>,
+    queue_keys: HashMap<QueueCommand, HotKey>,
+    queue_status: HashMap<QueueCommand, RegistrationStatus>,
+    queue_progress: (usize, usize, bool),
     active_index_config: Option<QuickPasteShortcutConfig>,
     quick_paste_index_hotkeys: HashMap<u32, HotKey>,
     failed_quick_paste_index_hotkeys: HashMap<String, String>,
@@ -106,6 +110,7 @@ enum HotkeyCommand {
     PlainTextPaste,
     QuickPaste,
     AddFavorite,
+    Queue(QueueCommand),
     QuickPasteIndex(usize),
     QuickPasteNavigation(QuickPasteNavigation),
     Session(SessionShortcutId),
@@ -230,6 +235,9 @@ impl HotkeyRuntime {
             plain_text_paste_hotkey: None,
             quick_paste_hotkey: None,
             add_favorite_hotkey: None,
+            queue_keys: HashMap::new(),
+            queue_status: HashMap::new(),
+            queue_progress: (0, 0, false),
             active_index_config: None,
             quick_paste_index_hotkeys: HashMap::new(),
             failed_quick_paste_index_hotkeys: HashMap::new(),
@@ -307,6 +315,9 @@ impl HotkeyRuntime {
         }
         let (visible, inside) = crate::windows::main::MainWindowService::session_shortcut_scope(cx);
         runtime.apply_quick_paste_index(&shortcuts.quick_paste_1_to_9, visible, inside);
+        if let Err(error) = runtime.sync_queue(&shortcuts) {
+            tracing::warn!("注册队列快捷键失败：{error}");
+        }
         cx.set_global(runtime);
         #[cfg(target_os = "windows")]
         {
@@ -478,6 +489,15 @@ impl HotkeyRuntime {
                                         cx,
                                     );
                                 }
+                            }
+                        }
+                        (HotkeyCommand::Queue(cmd), state) if is_hotkey_event_active(event, cx) => {
+                            if state == HotKeyState::Pressed {
+                                set_trigger_key_for(event, cx, |r| r.queue_keys.get(&cmd).copied());
+                                crate::services::paste_queue::QueueService::run(cmd, cx);
+                            } else {
+                                #[cfg(target_os = "windows")]
+                                crate::platform::input::clear_trigger_key();
                             }
                         }
                         (HotkeyCommand::AddFavorite, HotKeyState::Pressed)
@@ -978,6 +998,53 @@ impl HotkeyRuntime {
         Ok(())
     }
 
+    fn sync_queue(&mut self, shortcuts: &ShortcutsConfig) -> Result<(), String> {
+        let mut error = None;
+        for cmd in QueueCommand::ALL {
+            let binding = shortcuts.paste_queue.get(&cmd);
+            let (position, len, looping) = self.queue_progress;
+            let active =
+                cmd.available(position, len, looping) && self.global_enabled && !self.suspended;
+            let next = binding.filter(|_| active).map(queue_key).transpose();
+            if let Some(old) = self.queue_keys.get(&cmd).copied()
+                && next.as_ref().ok().copied().flatten() != Some(old)
+            {
+                self.remove_active_command(old.id());
+                self.queue_keys.remove(&cmd);
+                if let Err(e) = self.unregister(old) {
+                    error.get_or_insert(e);
+                }
+            }
+            let result = next.and_then(|next| {
+                let Some(key) = next else {
+                    return Ok(if binding.is_some() {
+                        RegistrationStatus::Inactive
+                    } else {
+                        RegistrationStatus::Disabled
+                    });
+                };
+                if !self.queue_keys.contains_key(&cmd) {
+                    if self.has_active_command(key.id()) {
+                        return Err("队列快捷键与其他操作重复".into());
+                    }
+                    self.manager
+                        .as_ref()
+                        .ok_or("全局快捷键管理器不可用")?
+                        .register(key)
+                        .map_err(|e| format!("系统拒绝注册队列快捷键 {key}：{e}"))?;
+                    self.queue_keys.insert(cmd, key);
+                    self.set_active_command(key, HotkeyCommand::Queue(cmd));
+                }
+                Ok(RegistrationStatus::Registered)
+            });
+            let status = result.unwrap_or_else(|e| {
+                error.get_or_insert(e);
+                RegistrationStatus::Failed
+            });
+            self.queue_status.insert(cmd, status);
+        }
+        error.map_or(Ok(()), Err)
+    }
     fn apply_add_favorite(&mut self, binding: Option<&ShortcutBinding>) -> Result<(), String> {
         let mut current = self.add_favorite_hotkey;
         let result = (|| {
@@ -1410,6 +1477,12 @@ impl HotkeyRuntime {
                 first_error.get_or_insert(error);
             }
         }
+        for key in std::mem::take(&mut self.queue_keys).into_values() {
+            self.remove_active_command(key.id());
+            if let Err(e) = self.unregister(key) {
+                first_error.get_or_insert(e);
+            }
+        }
         if let Some(current) = self.add_favorite_hotkey.take() {
             self.remove_active_command(current.id());
             if let Err(error) = self.unregister(current) {
@@ -1463,6 +1536,7 @@ impl HotkeyRuntime {
             .and(plain_text_paste_result)
             .and(quick_paste_result)
             .and(add_favorite_result)
+            .and(self.sync_queue(shortcuts))
             .and(session_result)
     }
 
@@ -2630,6 +2704,58 @@ pub(crate) fn set_plain_text_paste_shortcut(
     Ok(())
 }
 
+fn queue_key(binding: &ShortcutBinding) -> Result<HotKey, String> {
+    let key = binding_to_hotkey(binding)?;
+    if (key.mods == HotkeyModifiers::CONTROL
+        && matches!(key.key, Code::Insert | Code::KeyC | Code::KeyV))
+        || (key.mods == HotkeyModifiers::SHIFT && key.key == Code::Insert)
+    {
+        return Err("队列快捷键不能占用模拟复制或粘贴组合键".into());
+    }
+    Ok(key)
+}
+pub(crate) fn queue_status(cmd: QueueCommand, cx: &App) -> RegistrationStatus {
+    let runtime = cx.global::<HotkeyRuntime>();
+    if !runtime.global_enabled {
+        return RegistrationStatus::Disabled;
+    }
+    runtime
+        .queue_status
+        .get(&cmd)
+        .copied()
+        .unwrap_or(RegistrationStatus::Inactive)
+}
+pub(crate) fn sync_queue(position: usize, len: usize, cx: &mut App) {
+    let looping = crate::config_runtime::paste_queue_config(cx).loop_paste;
+    let shortcuts = crate::config_runtime::shortcuts_config(cx);
+    cx.update_global::<HotkeyRuntime, _>(|r, _| {
+        r.queue_progress = (position, len, looping);
+        if !r.suspended
+            && r.global_enabled
+            && let Err(e) = r.sync_queue(&shortcuts)
+        {
+            tracing::warn!("更新队列快捷键失败：{e}");
+        }
+    });
+}
+pub(crate) fn set_queue_shortcut(
+    cmd: QueueCommand,
+    binding: Option<ShortcutBinding>,
+    cx: &mut App,
+) -> Result<(), String> {
+    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
+    if let Some(key) = binding {
+        shortcuts.paste_queue.insert(cmd, key);
+    } else {
+        shortcuts.paste_queue.remove(&cmd);
+    }
+    validate_shortcuts_config(&shortcuts)?;
+    crate::config_runtime::set_shortcuts_config(shortcuts, cx).map_err(|e| e.to_string())?;
+    synchronize_shortcuts(cx)?;
+    cx.refresh_windows();
+    Ok(())
+}
+
 pub(crate) fn set_add_favorite_shortcut(
     binding: Option<ShortcutBinding>,
     cx: &mut App,
@@ -2762,6 +2888,12 @@ fn configured_bindings(
     bindings.push(("全局便捷粘贴", shortcuts.quick_paste.as_ref()));
     bindings.push(("全局快捷收藏", shortcuts.add_favorite.as_ref()));
     bindings.extend(
+        shortcuts
+            .paste_queue
+            .iter()
+            .map(|(cmd, key)| (cmd.label(), Some(key))),
+    );
+    bindings.extend(
         SessionShortcutId::ALL
             .into_iter()
             .map(|id| (id.label_key(), shortcuts.session(id).binding.as_ref())),
@@ -2800,6 +2932,9 @@ pub(crate) fn paste_keys_in_use(
 fn validate_shortcuts_config(shortcuts: &ShortcutsConfig) -> Result<(), String> {
     if let Some(binding) = shortcuts.add_favorite.as_ref() {
         add_favorite_binding_to_hotkey(binding)?;
+    }
+    for key in shortcuts.paste_queue.values() {
+        queue_key(key)?;
     }
     let mut registered = HashMap::new();
     let bindings = configured_bindings(shortcuts);
@@ -3163,6 +3298,9 @@ mod tests {
             plain_text_paste_hotkey: None,
             quick_paste_hotkey: None,
             add_favorite_hotkey: None,
+            queue_keys: HashMap::new(),
+            queue_status: HashMap::new(),
+            queue_progress: (0, 0, false),
             active_index_config: None,
             quick_paste_index_hotkeys: HashMap::new(),
             failed_quick_paste_index_hotkeys: HashMap::new(),
@@ -3279,6 +3417,7 @@ mod tests {
         };
         let mut shortcuts = ShortcutsConfig {
             toggle_main_window: None,
+            paste_queue: Default::default(),
             open_symbols: Some(binding.clone()),
             open_gallery: Some(binding.clone()),
             ..Default::default()
