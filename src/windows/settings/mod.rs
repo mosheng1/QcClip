@@ -78,7 +78,7 @@ impl SettingsWindowService {
         cx.on_window_closed(|cx, _| {
             cx.defer(|cx| {
                 let open_windows = cx.windows();
-                cx.update_global::<Self, _>(|service, _| {
+                cx.update_global::<Self, _>(|service, cx| {
                     let Some(window) = service.window else {
                         return;
                     };
@@ -87,7 +87,9 @@ impl SettingsWindowService {
                         .any(|handle| handle.window_id() == window.window_id())
                     {
                         service.window = None;
-                        service.view = None;
+                        if let Some(view) = service.view.take() {
+                            view.update(cx, |view, cx| view.cancel_shortcut_recording(cx));
+                        }
                     }
                 });
             });
@@ -293,7 +295,9 @@ impl SettingsPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShortcutCategory {
     Global,
-    Temporary,
+    Window,
+    NumberedPaste,
+    Queue,
 }
 
 impl SettingsPage {
@@ -366,12 +370,14 @@ impl SettingsPage {
 
 #[derive(Clone)]
 struct SearchTarget {
+    title_key: &'static str,
     page: SettingsPage,
     title: String,
     description: String,
     ratio: f32,
 }
 
+#[derive(Clone, Copy)]
 struct SearchTargetSpec {
     page: SettingsPage,
     title_key: &'static str,
@@ -802,12 +808,6 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
         },
         SearchTargetSpec {
             page: Shortcuts,
-            title_key: "settings.shortcuts.toggle_main_window",
-            description_key: None,
-            ratio: 0.02,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
             title_key: "settings.shortcuts.double_tap.enabled",
             description_key: Some("settings.shortcuts.double_tap.description"),
             ratio: 0.03,
@@ -829,192 +829,6 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
             title_key: "settings.shortcuts.middle_mouse.threshold",
             description_key: Some("settings.shortcuts.middle_mouse.description"),
             ratio: 0.10,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.open_settings",
-            description_key: None,
-            ratio: 0.08,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: const { MainWindowPage::Clipboard.label_key() },
-            description_key: None,
-            ratio: 0.09,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: const { MainWindowPage::Favorites.label_key() },
-            description_key: None,
-            ratio: 0.10,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: const { MainWindowPage::Emoji.label_key() },
-            description_key: None,
-            ratio: 0.11,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: const { MainWindowPage::Symbols.label_key() },
-            description_key: None,
-            ratio: 0.12,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: const { MainWindowPage::Gallery.label_key() },
-            description_key: None,
-            ratio: 0.13,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.toggle_clipboard_monitor",
-            description_key: None,
-            ratio: 0.14,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.toggle_formatted_paste",
-            description_key: None,
-            ratio: 0.15,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.upload_latest",
-            description_key: None,
-            ratio: 0.16,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.pull_latest",
-            description_key: None,
-            ratio: 0.18,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.plain_text_paste",
-            description_key: None,
-            ratio: 0.20,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.quick_paste",
-            description_key: None,
-            ratio: 0.26,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.add_favorite",
-            description_key: None,
-            ratio: 0.30,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.quick_paste_1_to_9",
-            description_key: None,
-            ratio: 0.34,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.global_section",
-            description_key: Some("settings.shortcuts.global_description"),
-            ratio: 0.00,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.session_section",
-            description_key: Some("settings.shortcuts.session_description"),
-            ratio: 0.54,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.select_previous_item",
-            description_key: None,
-            ratio: 0.62,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.select_next_item",
-            description_key: None,
-            ratio: 0.66,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.previous_tab",
-            description_key: None,
-            ratio: 0.70,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.next_tab",
-            description_key: None,
-            ratio: 0.74,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.select_first_item",
-            description_key: None,
-            ratio: 0.78,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.select_last_item",
-            description_key: None,
-            ratio: 0.82,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.toggle_window_fixed",
-            description_key: None,
-            ratio: 0.86,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.focus_search",
-            description_key: None,
-            ratio: 0.90,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.execute_paste",
-            description_key: None,
-            ratio: 0.92,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.toggle_favorite",
-            description_key: None,
-            ratio: 0.94,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.toggle_pinned",
-            description_key: None,
-            ratio: 0.96,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.pin_to_screen",
-            description_key: None,
-            ratio: 0.965,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.split_words",
-            description_key: None,
-            ratio: 0.97,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.delete_item",
-            description_key: None,
-            ratio: 0.98,
-        },
-        SearchTargetSpec {
-            page: Shortcuts,
-            title_key: "settings.shortcuts.hide_window",
-            description_key: None,
-            ratio: 1.00,
         },
         SearchTargetSpec {
             page: PasteQueue,
@@ -1260,6 +1074,8 @@ fn search_targets(translator: &i18n::Translator, query: &str) -> Vec<SearchTarge
     }
     search_target_specs()
         .iter()
+        .copied()
+        .chain(ShortcutCategory::search_specs())
         .filter_map(|spec| {
             let title = translator.translate(spec.title_key);
             let description = spec
@@ -1270,6 +1086,7 @@ fn search_targets(translator: &i18n::Translator, query: &str) -> Vec<SearchTarge
             let haystack = format!("{title} {description} {page_title}").to_lowercase();
             haystack.contains(&query).then_some(SearchTarget {
                 page: spec.page,
+                title_key: spec.title_key,
                 title,
                 description,
                 ratio: spec.ratio,
@@ -1329,7 +1146,9 @@ struct SettingsWindowView {
     application_filter_request_id: u64,
     application_filter_error: Option<String>,
     selected_shortcut_category: ShortcutCategory,
-    shortcut_scroll_handle: gpui::ScrollHandle,
+    shortcut_scroll_handles: [ScrollHandle; 4],
+    recording_modifiers: gpui::Modifiers,
+    shortcut_issue: Option<(&'static str, hotkey::ShortcutError)>,
     recording_target: Option<ShortcutRecordingTarget>,
     recording_focus_handle: FocusHandle,
     adaptive_max_lines_slider: Entity<SliderState>,
@@ -1369,6 +1188,7 @@ struct SettingsWindowView {
     _history_retention_subscription: Subscription,
     _history_max_items_subscription: Subscription,
     _shortcut_recording_blur_subscription: Subscription,
+    _shortcut_activation_subscription: Subscription,
     _settings_search_subscription: Subscription,
 }
 
@@ -1846,29 +1666,16 @@ impl SettingsWindowView {
         });
         let recording_focus_handle = cx.focus_handle();
         let search_results_scroll_handle = ScrollHandle::new();
-        let shortcut_scroll_handle = ScrollHandle::new();
-        let page_scroll_handles = std::array::from_fn(|index| {
-            if index == SettingsPage::Shortcuts.index() {
-                shortcut_scroll_handle.clone()
-            } else {
-                ScrollHandle::new()
-            }
-        });
+        let page_scroll_handles = std::array::from_fn(|_| ScrollHandle::new());
+        let shortcut_activation_subscription =
+            cx.observe_window_activation(window, |view, window, cx| {
+                if !window.is_window_active() {
+                    view.cancel_shortcut_recording(cx);
+                }
+            });
         let shortcut_recording_blur_subscription =
             cx.on_blur(&recording_focus_handle, window, |view, _, cx| {
-                if view.recording_target.is_none() {
-                    return;
-                }
-                if let Err(error) = hotkey::cancel_toggle_main_window_recording(cx) {
-                    tracing::error!("快捷键录制失焦后恢复原快捷键失败：{error}");
-                    view.shortcut_error = notify_settings_error(
-                        SettingsPage::Shortcuts,
-                        Some(i18n::translator(cx).translate("settings.shortcuts.save_error")),
-                        cx,
-                    );
-                }
-                view.recording_target = None;
-                cx.notify();
+                view.cancel_shortcut_recording(cx);
             });
         let sync_form = pages::sync::SyncForm::new(window, cx);
         Self {
@@ -1922,7 +1729,9 @@ impl SettingsWindowView {
             application_filter_request_id: 0,
             application_filter_error: None,
             selected_shortcut_category: ShortcutCategory::Global,
-            shortcut_scroll_handle,
+            shortcut_scroll_handles: std::array::from_fn(|_| ScrollHandle::new()),
+            recording_modifiers: Default::default(),
+            shortcut_issue: None,
             recording_target: None,
             recording_focus_handle,
             adaptive_max_lines_slider,
@@ -1960,6 +1769,7 @@ impl SettingsWindowView {
             _history_retention_subscription: history_retention_subscription,
             _history_max_items_subscription: history_max_items_subscription,
             _shortcut_recording_blur_subscription: shortcut_recording_blur_subscription,
+            _shortcut_activation_subscription: shortcut_activation_subscription,
             _settings_search_subscription: settings_search_subscription,
         }
     }
@@ -1994,6 +1804,20 @@ impl SettingsWindowView {
             Some(description.into()),
             move |_, _, cx| {
                 view.update(cx, |view, cx| {
+                    if page == SettingsPage::Shortcuts {
+                        if view.active_page == SettingsPage::QuickPaste {
+                            view.reveal_shortcut(ShortcutRecordingTarget::QuickPaste.label(), cx);
+                            return;
+                        }
+                        let category = if view.active_page == SettingsPage::PasteQueue {
+                            ShortcutCategory::Queue
+                        } else {
+                            ShortcutCategory::Global
+                        };
+                        view.select_shortcut_category(category, cx);
+                        view.shortcut_scroll_handles[category as usize]
+                            .set_offset(Default::default());
+                    }
                     view.active_page = page;
                     view.clear_search_highlight();
                     cx.notify();
@@ -2072,21 +1896,22 @@ impl SettingsWindowView {
     }
 
     fn select_search_result(&mut self, target: SearchTarget, cx: &mut Context<Self>) {
-        if target.page == SettingsPage::Shortcuts {
-            let translator = i18n::translator(cx);
-            if [
-                "settings.shortcuts.double_tap.enabled",
-                "settings.shortcuts.double_tap.interval",
-                "settings.shortcuts.middle_mouse.enabled",
-                "settings.shortcuts.middle_mouse.threshold",
-            ]
-            .iter()
-            .any(|key| target.title == translator.translate(key))
+        let handle = if target.page == SettingsPage::Shortcuts {
+            let category = ShortcutCategory::for_key(target.title_key);
+            self.select_shortcut_category(category, cx);
+            if target
+                .title_key
+                .starts_with("settings.shortcuts.double_tap.")
+                || target
+                    .title_key
+                    .starts_with("settings.shortcuts.middle_mouse.")
             {
                 self.window_triggers_expanded = true;
-                self.selected_shortcut_category = ShortcutCategory::Global;
             }
-        }
+            self.shortcut_scroll_handles[category as usize].clone()
+        } else {
+            self.page_scroll_handles[target.page.index()].clone()
+        };
         self.active_page = target.page;
         self.search_results_visible = false;
         self.pending_search_scroll = Some((target.page, target.ratio));
@@ -2094,9 +1919,7 @@ impl SettingsWindowView {
         self.highlighted_search = Some(target.title);
         self.highlighted_search_page = Some(target.page);
         self.search_highlight_visible = false;
-        self.highlighted_search_anchor = Some(ScrollAnchor::for_handle(
-            self.page_scroll_handles[target.page.index()].clone(),
-        ));
+        self.highlighted_search_anchor = Some(ScrollAnchor::for_handle(handle));
         cx.notify();
     }
 
@@ -2278,6 +2101,9 @@ impl Focusable for SettingsWindowView {
 
 impl Render for SettingsWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.active_page != SettingsPage::Shortcuts && self.recording_target.is_some() {
+            self.cancel_shortcut_recording(cx);
+        }
         let history_config = config_runtime::history_config(cx);
         if self.active_page == SettingsPage::Capture && !self.application_filter_initialized {
             self.refresh_application_filter_apps(cx);

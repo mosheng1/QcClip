@@ -6,16 +6,16 @@
 
 use std::time::Duration;
 
+use crate::hotkey::{binding_parts, modifier_parts};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, FocusHandle, FontWeight, Global,
-    KeyDownEvent, Keystroke, ModifiersChangedEvent, Render, ScrollHandle, SharedString,
-    SpringAnimation, SpringConfig, Task, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
-    div, img, linear_color_stop, linear_gradient, px, relative, size,
+    KeyDownEvent, ModifiersChangedEvent, Render, ScrollHandle, SharedString, SpringAnimation,
+    SpringConfig, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowDecorations, WindowHandle, WindowKind, WindowOptions, div, img,
+    linear_color_stop, linear_gradient, px, relative, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::kbd::Kbd;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Colorize as _, Root, Sizable as _, ThemeColor, ThemeMode};
@@ -929,51 +929,6 @@ fn switch_row(
         )
         .child(control)
         .into_any_element()
-}
-
-/// 把快捷键拆成单独的键帽，例如 Ctrl、Shift、X。
-fn binding_parts(binding: &ShortcutBinding) -> Vec<String> {
-    let mut parts = Vec::new();
-    if binding.control {
-        parts.push("Ctrl".to_owned());
-    }
-    if binding.alt {
-        parts.push("Alt".to_owned());
-    }
-    if binding.shift {
-        parts.push("Shift".to_owned());
-    }
-    if binding.platform {
-        parts.push("Win".to_owned());
-    }
-    let key = Kbd::format(&Keystroke {
-        modifiers: gpui::Modifiers::default(),
-        key: binding.key.clone(),
-        key_char: None,
-    });
-    parts.push(if key.is_empty() {
-        binding.key.to_uppercase()
-    } else {
-        key
-    });
-    parts
-}
-
-fn modifier_parts(modifiers: gpui::Modifiers) -> Vec<String> {
-    let mut parts = Vec::new();
-    if modifiers.control {
-        parts.push("Ctrl".to_owned());
-    }
-    if modifiers.alt {
-        parts.push("Alt".to_owned());
-    }
-    if modifiers.shift {
-        parts.push("Shift".to_owned());
-    }
-    if modifiers.platform {
-        parts.push("Win".to_owned());
-    }
-    parts
 }
 
 fn keycap(label: String, theme: ThemeColor, highlighted: bool) -> AnyElement {

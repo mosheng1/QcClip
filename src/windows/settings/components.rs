@@ -57,6 +57,25 @@ pub(super) fn sheet_actions() -> gpui::Div {
         .gap_2()
 }
 
+pub(super) fn settings_dropdown_anchor(
+    bounds: Bounds<Pixels>,
+    window: &mut gpui::Window,
+    cx: &mut App,
+) -> Option<DropdownAnchor> {
+    // 设置窗口可能刚跨越 DPI 不同的显示器，先同步 GPUI 的窗口状态，
+    // 再把触发器逻辑尺寸转换为物理桌面坐标。
+    window.bounds_changed(cx);
+    let scale_factor = window.scale_factor().max(1.0);
+    let origin = platform_window::logical_to_physical_desktop(window, bounds.origin)?;
+    Some(DropdownAnchor::new(
+        origin.x,
+        origin.y,
+        f32::from(bounds.size.width) * scale_factor,
+        f32::from(bounds.size.height) * scale_factor,
+        scale_factor,
+    ))
+}
+
 pub(in crate::windows::settings) fn settings_dropdown<F>(
     id: &'static str,
     current: impl Into<SharedString>,
@@ -128,22 +147,9 @@ where
                     let Some(bounds) = trigger_bounds_for_click.get() else {
                         return;
                     };
-                    // 设置窗口可能刚跨越 DPI 不同的显示器，先同步 GPUI 的窗口状态，
-                    // 再把触发器逻辑尺寸转换为物理桌面坐标。
-                    window.bounds_changed(cx);
-                    let scale_factor = window.scale_factor().max(1.0);
-                    let Some(origin) =
-                        platform_window::logical_to_physical_desktop(window, bounds.origin)
-                    else {
+                    let Some(anchor) = settings_dropdown_anchor(bounds, window, cx) else {
                         return;
                     };
-                    let anchor = DropdownAnchor::new(
-                        origin.x,
-                        origin.y,
-                        f32::from(bounds.size.width) * scale_factor,
-                        f32::from(bounds.size.height) * scale_factor,
-                        scale_factor,
-                    );
                     let on_select = on_select_for_click.clone();
                     MenuService::open_dropdown_menu(
                         menu.clone(),

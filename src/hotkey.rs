@@ -2564,12 +2564,7 @@ pub(crate) fn set_toggle_main_window_shortcut(
 ) -> Result<(), String> {
     let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
     shortcuts.toggle_main_window = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
+    save_shortcuts(shortcuts, cx).map_err(|error| format!("设置主窗口快捷键失败：{error:?}"))
 }
 
 pub(crate) fn set_middle_mouse_config(
@@ -2601,105 +2596,6 @@ fn save_window_triggers(shortcuts: ShortcutsConfig, cx: &mut App) -> Result<(), 
             .middle_mouse
             .configure(mouse, tap, runtime.global_enabled && !runtime.suspended);
     });
-    cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_open_settings_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.open_settings = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_page_shortcut(
-    page: MainWindowPage,
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.set_page_shortcut(page, binding);
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_toggle_clipboard_monitor_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.toggle_clipboard_monitor = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_toggle_formatted_paste_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.toggle_formatted_paste = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_upload_latest_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.upload_latest = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_pull_latest_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.pull_latest = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_plain_text_paste_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.plain_text_paste = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
     cx.refresh_windows();
     Ok(())
 }
@@ -2738,38 +2634,6 @@ pub(crate) fn sync_queue(position: usize, len: usize, cx: &mut App) {
         }
     });
 }
-pub(crate) fn set_queue_shortcut(
-    cmd: QueueCommand,
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    if let Some(key) = binding {
-        shortcuts.paste_queue.insert(cmd, key);
-    } else {
-        shortcuts.paste_queue.remove(&cmd);
-    }
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx).map_err(|e| e.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_add_favorite_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.add_favorite = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
-}
-
 pub(crate) fn set_add_favorite_open_editor_on_empty(
     enabled: bool,
     cx: &mut App,
@@ -2785,51 +2649,36 @@ pub(crate) fn set_add_favorite_open_editor_on_empty(
     Ok(())
 }
 
-pub(crate) fn set_quick_paste_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.quick_paste = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    crate::windows::quick_paste::QuickPasteWindowService::cancel(cx);
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutError {
+    Conflict(&'static str, &'static str),
+    Unsupported,
+    FavoriteCopy,
+    QueueReserved,
+    Save,
+    Registration,
 }
 
-pub(crate) fn set_quick_paste_index_config(
-    config: QuickPasteShortcutConfig,
+pub(crate) fn save_shortcuts(
+    shortcuts: ShortcutsConfig,
     cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.quick_paste_1_to_9 = config;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    let config = crate::config_runtime::shortcuts_config(cx).quick_paste_1_to_9;
-    let (visible, inside) = crate::windows::main::MainWindowService::session_shortcut_scope(cx);
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.apply_quick_paste_index(&config, visible, inside);
+) -> Result<(), ShortcutError> {
+    validate_shortcuts_config(&shortcuts)?;
+    let cancel_paste =
+        shortcuts.quick_paste != crate::config_runtime::shortcuts_config(cx).quick_paste;
+    crate::config_runtime::set_shortcuts_config(shortcuts, cx).map_err(|error| {
+        tracing::error!(%error, "保存快捷键配置失败");
+        ShortcutError::Save
+    })?;
+    if cancel_paste {
+        crate::windows::quick_paste::QuickPasteWindowService::cancel(cx);
+    }
+    let result = synchronize_shortcuts(cx).map_err(|error| {
+        tracing::error!(%error, "快捷键已保存，但部分按键未能注册");
+        ShortcutError::Registration
     });
     cx.refresh_windows();
-    Ok(())
-}
-
-pub(crate) fn set_session_shortcut_binding(
-    id: SessionShortcutId,
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut shortcuts = crate::config_runtime::shortcuts_config(cx);
-    shortcuts.session_mut(id).binding = binding;
-    validate_shortcuts_config(&shortcuts)?;
-    crate::config_runtime::set_shortcuts_config(shortcuts, cx)
-        .map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
-    cx.refresh_windows();
-    Ok(())
+    result
 }
 
 pub(crate) fn set_session_shortcut_only_in_window(
@@ -2866,8 +2715,14 @@ fn configured_bindings(
     shortcuts: &ShortcutsConfig,
 ) -> Vec<(&'static str, Option<&ShortcutBinding>)> {
     let mut bindings = Vec::with_capacity(SessionShortcutId::ALL.len() + 14);
-    bindings.push(("全局显示/隐藏窗口", shortcuts.toggle_main_window.as_ref()));
-    bindings.push(("全局打开设置", shortcuts.open_settings.as_ref()));
+    bindings.push((
+        "settings.shortcuts.toggle_main_window",
+        shortcuts.toggle_main_window.as_ref(),
+    ));
+    bindings.push((
+        "settings.shortcuts.open_settings",
+        shortcuts.open_settings.as_ref(),
+    ));
     bindings.extend(
         shortcuts
             .page_shortcuts()
@@ -2875,18 +2730,33 @@ fn configured_bindings(
             .map(|(page, binding)| (page.label_key(), binding)),
     );
     bindings.push((
-        "全局切换剪贴板监听",
+        "settings.shortcuts.toggle_clipboard_monitor",
         shortcuts.toggle_clipboard_monitor.as_ref(),
     ));
     bindings.push((
-        "全局切换格式粘贴",
+        "settings.shortcuts.toggle_formatted_paste",
         shortcuts.toggle_formatted_paste.as_ref(),
     ));
-    bindings.push(("全局上传最新内容", shortcuts.upload_latest.as_ref()));
-    bindings.push(("全局拉取最新内容", shortcuts.pull_latest.as_ref()));
-    bindings.push(("全局纯文本粘贴", shortcuts.plain_text_paste.as_ref()));
-    bindings.push(("全局便捷粘贴", shortcuts.quick_paste.as_ref()));
-    bindings.push(("全局快捷收藏", shortcuts.add_favorite.as_ref()));
+    bindings.push((
+        "settings.shortcuts.upload_latest",
+        shortcuts.upload_latest.as_ref(),
+    ));
+    bindings.push((
+        "settings.shortcuts.pull_latest",
+        shortcuts.pull_latest.as_ref(),
+    ));
+    bindings.push((
+        "settings.shortcuts.plain_text_paste",
+        shortcuts.plain_text_paste.as_ref(),
+    ));
+    bindings.push((
+        "settings.shortcuts.quick_paste",
+        shortcuts.quick_paste.as_ref(),
+    ));
+    bindings.push((
+        "settings.shortcuts.add_favorite",
+        shortcuts.add_favorite.as_ref(),
+    ));
     bindings.extend(
         shortcuts
             .paste_queue
@@ -2929,32 +2799,32 @@ pub(crate) fn paste_keys_in_use(
     in_use
 }
 
-fn validate_shortcuts_config(shortcuts: &ShortcutsConfig) -> Result<(), String> {
+pub(crate) fn validate_shortcuts_config(shortcuts: &ShortcutsConfig) -> Result<(), ShortcutError> {
+    let mut registered = HashMap::new();
+    let mut check = |name: &'static str, binding: &ShortcutBinding| {
+        let key = binding_to_hotkey(binding).map_err(|_| ShortcutError::Unsupported)?;
+        if let Some(previous) = registered.insert(key.id(), name) {
+            return Err(ShortcutError::Conflict(previous, name));
+        }
+        Ok(())
+    };
+    for (name, binding) in configured_bindings(shortcuts) {
+        if let Some(binding) = binding {
+            check(name, binding)?;
+        }
+    }
     if let Some(binding) = shortcuts.add_favorite.as_ref() {
-        add_favorite_binding_to_hotkey(binding)?;
+        add_favorite_binding_to_hotkey(binding).map_err(|_| ShortcutError::FavoriteCopy)?;
     }
     for key in shortcuts.paste_queue.values() {
-        queue_key(key)?;
-    }
-    let mut registered = HashMap::new();
-    let bindings = configured_bindings(shortcuts);
-
-    for (name, binding) in bindings {
-        let Some(binding) = binding else {
-            continue;
-        };
-        let hotkey = binding_to_hotkey(binding)?;
-        if let Some(previous) = registered.insert(hotkey.id(), name) {
-            return Err(format!("快捷键与“{previous}”重复"));
-        }
+        queue_key(key).map_err(|_| ShortcutError::QueueReserved)?;
     }
     if shortcuts.quick_paste_1_to_9.enabled {
         for index in 0..9 {
-            let binding = shortcuts.quick_paste_1_to_9.binding(index);
-            let hotkey = binding_to_hotkey(&binding)?;
-            if let Some(previous) = registered.insert(hotkey.id(), "按序号粘贴 1~9") {
-                return Err(format!("快捷键与“{previous}”重复"));
-            }
+            check(
+                "settings.shortcuts.quick_paste_1_to_9",
+                &shortcuts.quick_paste_1_to_9.binding(index),
+            )?;
         }
     }
     Ok(())
@@ -2964,63 +2834,40 @@ pub(crate) fn reset_toggle_main_window_shortcut(cx: &mut App) -> Result<(), Stri
     set_toggle_main_window_shortcut(default_toggle_main_window_shortcut(), cx)
 }
 
-pub(crate) fn reset_open_settings_shortcut(cx: &mut App) -> Result<(), String> {
-    set_open_settings_shortcut(None, cx)
-}
-
-pub(crate) fn reset_toggle_clipboard_monitor_shortcut(cx: &mut App) -> Result<(), String> {
-    set_toggle_clipboard_monitor_shortcut(None, cx)
-}
-
-pub(crate) fn reset_toggle_formatted_paste_shortcut(cx: &mut App) -> Result<(), String> {
-    set_toggle_formatted_paste_shortcut(None, cx)
-}
-
-pub(crate) fn reset_upload_latest_shortcut(cx: &mut App) -> Result<(), String> {
-    set_upload_latest_shortcut(None, cx)
-}
-
-pub(crate) fn reset_pull_latest_shortcut(cx: &mut App) -> Result<(), String> {
-    set_pull_latest_shortcut(None, cx)
-}
-
-pub(crate) fn reset_plain_text_paste_shortcut(cx: &mut App) -> Result<(), String> {
-    set_plain_text_paste_shortcut(None, cx)
-}
-
-pub(crate) fn reset_quick_paste_shortcut(cx: &mut App) -> Result<(), String> {
-    set_quick_paste_shortcut(None, cx)
-}
-
-pub(crate) fn reset_add_favorite_shortcut(cx: &mut App) -> Result<(), String> {
-    set_add_favorite_shortcut(None, cx)
-}
-
-pub(crate) fn reset_session_shortcut_binding(
-    id: SessionShortcutId,
+pub(crate) fn reset_shortcuts(
+    category_config: Option<ShortcutsConfig>,
     cx: &mut App,
-) -> Result<(), String> {
-    let binding = ShortcutsConfig::default().session(id).binding.clone();
-    set_session_shortcut_binding(id, binding, cx)
-}
-
-pub(crate) fn reset_shortcuts(cx: &mut App) -> Result<(), String> {
-    crate::windows::quick_paste::QuickPasteWindowService::cancel(cx);
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "重置快捷键前恢复当前快捷键失败");
+) -> Result<(), ShortcutError> {
+    if let Some(config) = category_config {
+        validate_shortcuts_config(&config)?;
+        crate::config_runtime::set_shortcuts_config(config, cx)
+    } else {
+        crate::config_runtime::reset_shortcuts_config(cx)
     }
-    crate::config_runtime::reset_shortcuts_config(cx).map_err(|error| error.to_string())?;
-    synchronize_shortcuts(cx)?;
+    .map_err(|error| {
+        tracing::error!(%error, "重置快捷键配置失败");
+        ShortcutError::Save
+    })?;
+    crate::windows::quick_paste::QuickPasteWindowService::cancel(cx);
+    // 批量恢复时，某个默认组合键可能仍被另一项的旧绑定占用。
+    let released = cx.update_global::<HotkeyRuntime, _>(|runtime, _| runtime.unregister_all());
+    let result = released.and(synchronize_shortcuts(cx)).map_err(|error| {
+        tracing::error!(%error, "重置后部分按键未能注册");
+        ShortcutError::Registration
+    });
     cx.refresh_windows();
-    Ok(())
+    result
 }
 
 pub(crate) fn begin_toggle_main_window_recording(cx: &mut App) -> Result<(), String> {
     crate::windows::quick_paste::QuickPasteWindowService::cancel(cx);
     let result = cx.update_global::<HotkeyRuntime, _>(|runtime, _| runtime.suspend());
-    if result.is_ok() {
-        cx.refresh_windows();
+    if result.is_err()
+        && let Err(error) = synchronize_shortcuts(cx)
+    {
+        tracing::error!(%error, "进入录制失败后无法恢复快捷键");
     }
+    cx.refresh_windows();
     result
 }
 
@@ -3041,86 +2888,6 @@ pub(crate) fn reject_shortcut_recording(global_shortcut: bool, cx: &mut App) {
             runtime.status = RegistrationStatus::Failed
         });
     }
-    cx.refresh_windows();
-}
-
-pub(crate) fn reject_open_settings_recording(cx: &mut App) {
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "拒绝新快捷键后恢复原快捷键失败");
-    }
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.settings_status = RegistrationStatus::Failed
-    });
-    cx.refresh_windows();
-}
-
-pub(crate) fn reject_toggle_clipboard_monitor_recording(cx: &mut App) {
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "拒绝新快捷键后恢复原快捷键失败");
-    }
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.clipboard_monitor_status = RegistrationStatus::Failed
-    });
-    cx.refresh_windows();
-}
-
-pub(crate) fn reject_toggle_formatted_paste_recording(cx: &mut App) {
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "拒绝新快捷键后恢复原快捷键失败");
-    }
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.formatted_paste_status = RegistrationStatus::Failed
-    });
-    cx.refresh_windows();
-}
-
-pub(crate) fn reject_upload_latest_recording(cx: &mut App) {
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "拒绝新快捷键后恢复原快捷键失败");
-    }
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.upload_latest_status = RegistrationStatus::Failed
-    });
-    cx.refresh_windows();
-}
-
-pub(crate) fn reject_pull_latest_recording(cx: &mut App) {
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "拒绝新快捷键后恢复原快捷键失败");
-    }
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.pull_latest_status = RegistrationStatus::Failed
-    });
-    cx.refresh_windows();
-}
-
-pub(crate) fn reject_plain_text_paste_recording(cx: &mut App) {
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "拒绝新快捷键后恢复原快捷键失败");
-    }
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.plain_text_paste_status = RegistrationStatus::Failed
-    });
-    cx.refresh_windows();
-}
-
-pub(crate) fn reject_add_favorite_recording(cx: &mut App) {
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "拒绝新快捷键后恢复原快捷键失败");
-    }
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.add_favorite_status = RegistrationStatus::Failed
-    });
-    cx.refresh_windows();
-}
-
-pub(crate) fn reject_quick_paste_recording(cx: &mut App) {
-    if let Err(error) = cancel_toggle_main_window_recording(cx) {
-        tracing::warn!(%error, "拒绝新快捷键后恢复原快捷键失败");
-    }
-    cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
-        runtime.quick_paste_status = RegistrationStatus::Failed
-    });
     cx.refresh_windows();
 }
 
@@ -3148,6 +2915,35 @@ pub(crate) fn binding_to_keystroke(binding: &ShortcutBinding) -> Keystroke {
         key: binding.key.clone(),
         key_char: None,
     }
+}
+
+pub(crate) fn binding_parts(binding: &ShortcutBinding) -> Vec<String> {
+    let mut stroke = binding_to_keystroke(binding);
+    let mut parts = modifier_parts(std::mem::take(&mut stroke.modifiers));
+    let key = Kbd::format(&stroke);
+    parts.push(if key.is_empty() {
+        binding.key.to_uppercase()
+    } else {
+        key
+    });
+    parts
+}
+
+pub(crate) fn modifier_parts(modifiers: gpui::Modifiers) -> Vec<String> {
+    let mut parts = Vec::new();
+    if modifiers.control {
+        parts.push("Ctrl".to_owned());
+    }
+    if modifiers.alt {
+        parts.push("Alt".to_owned());
+    }
+    if modifiers.shift {
+        parts.push("Shift".to_owned());
+    }
+    if modifiers.platform {
+        parts.push("Win".to_owned());
+    }
+    parts
 }
 
 pub(crate) fn format_shortcut_binding(binding: &ShortcutBinding) -> String {
@@ -3275,12 +3071,19 @@ pub(crate) fn is_modifier_key(key: &str) -> bool {
     )
 }
 
+#[cfg(all(test, debug_assertions))]
+pub(crate) fn install_for_shortcut_test(cx: &mut App) {
+    let mut runtime = tests::runtime_for_test(None);
+    runtime.global_enabled = false;
+    cx.set_global(runtime);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::ShortcutsConfig;
 
-    fn runtime_for_test(manager: Option<GlobalHotKeyManager>) -> HotkeyRuntime {
+    pub(super) fn runtime_for_test(manager: Option<GlobalHotKeyManager>) -> HotkeyRuntime {
         HotkeyRuntime {
             #[cfg(target_os = "windows")]
             middle_mouse: middle_mouse::runtime_without_subscription(),
@@ -3422,7 +3225,13 @@ mod tests {
             open_gallery: Some(binding.clone()),
             ..Default::default()
         };
-        assert!(validate_shortcuts_config(&shortcuts).is_err());
+        assert_eq!(
+            validate_shortcuts_config(&shortcuts),
+            Err(ShortcutError::Conflict(
+                MainWindowPage::Symbols.label_key(),
+                MainWindowPage::Gallery.label_key()
+            ))
+        );
         shortcuts.open_gallery.as_mut().unwrap().key = "F19".to_owned();
         validate_shortcuts_config(&shortcuts).unwrap();
 
@@ -3460,7 +3269,7 @@ mod tests {
             let error =
                 validate_shortcuts_config(&shortcuts).expect_err("快捷收藏不能占用系统复制快捷键");
 
-            assert!(error.contains("Ctrl+Insert"), "{key}: {error}");
+            assert_eq!(error, ShortcutError::FavoriteCopy);
         }
     }
 

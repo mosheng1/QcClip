@@ -53,6 +53,11 @@ impl Drop for ApplicationFilterService {
 }
 
 impl ApplicationFilterService {
+    pub(crate) fn hotkeys_blocked(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|service| service.hotkeys_blocked)
+    }
+
     pub(crate) fn install(cx: &mut App) {
         let (sender, receiver) = async_channel::unbounded();
         let _ = FOREGROUND_SENDER.set(sender);
