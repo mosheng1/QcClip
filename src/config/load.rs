@@ -6,7 +6,6 @@ use super::{
     AppConfig, AppearanceConfig, ApplicationFilterConfig, CURRENT_SCHEMA_VERSION, ClipboardConfig,
     GeneralConfig, HistoryConfig, NotificationConfig, QuickPasteConfig, SessionShortcutConfig,
     SessionShortcutId, ShortcutsConfig, SoundConfig, SoundEffectConfig,
-    default_window_material_opacity,
 };
 
 #[derive(Debug, Error)]
@@ -356,24 +355,6 @@ fn read_notifications(
 
 fn read_appearance(object: &Map<String, Value>, warnings: &mut Vec<String>) -> AppearanceConfig {
     let default = AppearanceConfig::default();
-    let window_material = read_field(
-        object,
-        "windowMaterial",
-        "appearance.windowMaterial",
-        default.window_material,
-        warnings,
-    );
-    let window_material_opacity = if object.contains_key("windowMaterialOpacity") {
-        read_field(
-            object,
-            "windowMaterialOpacity",
-            "appearance.windowMaterialOpacity",
-            default_window_material_opacity(window_material),
-            warnings,
-        )
-    } else {
-        default_window_material_opacity(window_material)
-    };
     AppearanceConfig {
         mode: read_field(object, "mode", "appearance.mode", default.mode, warnings),
         ui_scale_percent: read_field(
@@ -439,8 +420,20 @@ fn read_appearance(object: &Map<String, Value>, warnings: &mut Vec<String>) -> A
             default.gallery_gif_autoplay,
             warnings,
         ),
-        window_material,
-        window_material_opacity,
+        window_material: read_field(
+            object,
+            "windowMaterial",
+            "appearance.windowMaterial",
+            default.window_material,
+            warnings,
+        ),
+        window_material_opacity: read_field(
+            object,
+            "windowMaterialOpacity",
+            "appearance.windowMaterialOpacity",
+            default.window_material_opacity,
+            warnings,
+        ),
         background_image_path: read_field(
             object,
             "backgroundImagePath",

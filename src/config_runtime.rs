@@ -15,7 +15,6 @@ use crate::{
         HistoryConfig, InterfaceLanguage, NotificationConfig, NotificationKind,
         NotificationPosition, PasteKeyMode, PreviewInformationConfig, QuickPasteConfig,
         ShortcutBinding, ShortcutsConfig, SoundConfig, TrayClickAction, WindowMaterial,
-        default_window_material_opacity,
     },
     i18n::{self, Locale},
     platform::os_version::{self, WindowsVersion},
@@ -884,14 +883,7 @@ pub(crate) fn set_appearance_config(
     {
         appearance.mode = crate::config::AppearanceMode::BackgroundImage;
     }
-    let mut appearance = appearance.normalized();
-    if material_changed
-        && current.window_material_opacity
-            == default_window_material_opacity(current.window_material)
-    {
-        appearance.window_material_opacity =
-            default_window_material_opacity(appearance.window_material);
-    }
+    let appearance = appearance.normalized();
     if current == appearance {
         return Ok(false);
     }

@@ -1870,10 +1870,7 @@ pub const ADAPTIVE_MAX_LINES_MAX: u8 = 15;
 
 /// 窗口表面不透明度的可调范围，取值即窗口表面的实际不透明度。
 pub const WINDOW_MATERIAL_OPACITY_MIN: f32 = 0.1;
-/// 透明材质默认窗口表面不透明度；其他启用材质使用 `WINDOW_MATERIAL_ACTIVE_OPACITY_DEFAULT`。
-pub const WINDOW_MATERIAL_OPACITY_DEFAULT: f32 = 0.35;
-/// 亚克力、模糊和自定义背景图共用的默认窗口表面不透明度。
-pub const WINDOW_MATERIAL_ACTIVE_OPACITY_DEFAULT: f32 = 0.15;
+pub const WINDOW_MATERIAL_OPACITY_DEFAULT: f32 = 0.55;
 pub const WINDOW_MATERIAL_OPACITY_MAX: f32 = 1.0;
 
 /// 背景图模糊半径下限，0 表示不模糊。
@@ -1991,7 +1988,7 @@ impl Default for AppearanceConfig {
             animations: AnimationConfig::default(),
             gallery_gif_autoplay: false,
             window_material: WindowMaterial::default(),
-            window_material_opacity: default_window_material_opacity(WindowMaterial::default()),
+            window_material_opacity: WINDOW_MATERIAL_OPACITY_DEFAULT,
             background_image_path: None,
             background_image_blur: BACKGROUND_IMAGE_BLUR_DEFAULT,
             window_material_brightness: None,
@@ -2008,18 +2005,6 @@ impl Default for AppearanceConfig {
             preview_information: PreviewInformationConfig::default(),
             preview_scale_percent: 100,
         }
-    }
-}
-
-/// 返回材质首次启用时使用的默认不透明度。
-///
-/// 亚克力、模糊和自定义背景图的默认值相同，避免切换材质时重复维护分支。
-pub const fn default_window_material_opacity(material: WindowMaterial) -> f32 {
-    match material {
-        WindowMaterial::Acrylic | WindowMaterial::Blur | WindowMaterial::CustomImage => {
-            WINDOW_MATERIAL_ACTIVE_OPACITY_DEFAULT
-        }
-        WindowMaterial::Disabled | WindowMaterial::Transparent => WINDOW_MATERIAL_OPACITY_DEFAULT,
     }
 }
 
@@ -2304,7 +2289,7 @@ impl AppearanceConfig {
             self.window_material_opacity
                 .clamp(WINDOW_MATERIAL_OPACITY_MIN, WINDOW_MATERIAL_OPACITY_MAX)
         } else {
-            default_window_material_opacity(self.window_material)
+            WINDOW_MATERIAL_OPACITY_DEFAULT
         };
         if self.light_theme.trim().is_empty() {
             self.light_theme = default.light_theme;
