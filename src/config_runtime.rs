@@ -914,7 +914,8 @@ fn apply_appearance_change(previous: &AppearanceConfig, current: &AppearanceConf
             crate::window_material::refresh_background_image(cx);
         }
         crate::ui::theme::apply_appearance_from_config(cx);
-    } else if previous.preview_information != current.preview_information
+    } else if previous.adaptive_html_text_color != current.adaptive_html_text_color
+        || previous.preview_information != current.preview_information
         || previous.preview_scale_percent != current.preview_scale_percent
         || previous.editor_zoom_percent != current.editor_zoom_percent
     {

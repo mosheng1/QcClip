@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::ui::theme::contrast;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Hsla, ObjectFit, Pixels, RenderImage,
@@ -70,6 +71,7 @@ pub fn render_with_images(
         images,
         None,
         INTERNAL_PREVIEW_LINE_COUNT as usize,
+        None,
     )
 }
 
@@ -82,6 +84,7 @@ pub fn render_with_images_and_max_lines(
     images: &HashMap<PathBuf, Arc<RenderImage>>,
     max_image_width: Option<Pixels>,
     max_preview_lines: usize,
+    colors: Option<HtmlColors>,
 ) -> AnyElement {
     let source = crate::domain::html::fragment(source);
     let parsed = parsed_html(source);
@@ -90,6 +93,7 @@ pub fn render_with_images_and_max_lines(
         line_height,
         images,
         max_image_width,
+        colors,
         max_preview_lines: max_preview_lines.max(1),
         max_nodes: if max_preview_lines <= INTERNAL_PREVIEW_LINE_COUNT as usize {
             MAX_LIST_RENDER_NODES
@@ -423,10 +427,54 @@ fn hex_digit(value: u8) -> Option<u8> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct HtmlColors {
+    pub background: Hsla,
+    pub foreground: Hsla,
+}
+
+impl HtmlColors {
+    fn readable_color(self, color: Hsla, background: Hsla) -> Hsla {
+        const MIN_CONTRAST: f32 = 4.5;
+        let visible = background.blend(color);
+        if contrast(visible, background) >= MIN_CONTRAST {
+            return visible;
+        }
+        let foreground = background.blend(self.foreground);
+        if color.s == 0.0 && contrast(foreground, background) >= MIN_CONTRAST {
+            return foreground;
+        }
+
+        let mut readable = if contrast(gpui::black(), background) >= MIN_CONTRAST {
+            gpui::black()
+        } else {
+            gpui::white()
+        };
+        // 彩色文字尽量保留原色相，只调整到足以辨认的亮度。
+        if color.s > 0.0 {
+            let mut low_contrast = color.l;
+            for _ in 0..8 {
+                let candidate = Hsla {
+                    l: (low_contrast + readable.l) / 2.0,
+                    a: 1.0,
+                    ..color
+                };
+                if contrast(candidate, background) >= MIN_CONTRAST {
+                    readable = candidate;
+                } else {
+                    low_contrast = candidate.l;
+                }
+            }
+        }
+        readable
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct HtmlStyle {
     color: Option<Hsla>,
     background_color: Option<Hsla>,
+    layered_background: Option<Hsla>,
     font_weight: Option<FontWeight>,
     font_style: Option<FontStyle>,
     underline: bool,
@@ -441,7 +489,10 @@ impl HtmlStyle {
             return parent;
         };
         let tag = name.local.to_string();
-        let mut style = parent;
+        let mut style = Self {
+            background_color: None,
+            ..parent
+        };
 
         match tag.as_str() {
             "strong" | "b" => style.font_weight = Some(FontWeight::BOLD),
@@ -450,7 +501,7 @@ impl HtmlStyle {
             "u" => style.underline = true,
             "a" => style.link = true,
             "code" | "kbd" | "samp" => {
-                if style.background_color.is_none() {
+                if parent.background_color.is_none() {
                     style.background_color = Some(code_background());
                 }
             }
@@ -469,13 +520,45 @@ impl HtmlStyle {
         if let Some(css) = attr_value(attrs, "style") {
             apply_css_declarations(&mut style, &css);
         }
+        if let Some(top) = style.background_color {
+            // 便签可随时更换底色，先合并 HTML 自身的背景层，绘制时再叠到窗口上。
+            style.layered_background = parent
+                .layered_background
+                .or(parent.background_color)
+                .filter(|_| top.a < 1.0)
+                .map(|base| {
+                    let alpha = top.a + base.a * (1.0 - top.a);
+                    if alpha == 0.0 {
+                        return base;
+                    }
+                    base.blend(top.alpha(top.a / alpha)).alpha(alpha)
+                });
+        } else {
+            style.background_color = parent.background_color;
+        }
         style
     }
 
-    fn highlight(self) -> HighlightStyle {
-        let color = self.color.or_else(|| self.link.then(link_color));
+    fn for_display(mut self, colors: Option<HtmlColors>) -> Self {
+        let Some(colors) = colors else { return self };
+        // 窗口材质的透明度只影响底板，不能传给合成后的文字。
+        let surface = colors.background.alpha(1.0);
+        self.background_color = self
+            .layered_background
+            .or(self.background_color)
+            .filter(|bg| bg.a > 0.0)
+            .map(|bg| surface.blend(bg));
+        let background = self.background_color.unwrap_or(surface);
+        self.color =
+            Some(colors.readable_color(self.color.unwrap_or(colors.foreground), background));
+        self
+    }
+
+    fn highlight(mut self, colors: Option<HtmlColors>) -> HighlightStyle {
+        self.color = self.color.or_else(|| self.link.then(link_color));
+        self = self.for_display(colors);
         HighlightStyle {
-            color,
+            color: self.color,
             font_weight: self.font_weight,
             font_style: self.font_style,
             background_color: self.background_color,
@@ -495,7 +578,7 @@ impl HtmlStyle {
 #[derive(Clone, Default)]
 struct InlineContent {
     text: String,
-    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    highlights: Vec<(Range<usize>, HtmlStyle)>,
 }
 
 impl InlineContent {
@@ -571,8 +654,7 @@ impl InlineContent {
 
     fn push_highlight(&mut self, start: usize, style: HtmlStyle) {
         if start < self.text.len() {
-            self.highlights
-                .push((start..self.text.len(), style.highlight()));
+            self.highlights.push((start..self.text.len(), style));
         }
     }
 }
@@ -593,6 +675,7 @@ enum FlowChunk {
 }
 
 struct HtmlRenderer<'a> {
+    colors: Option<HtmlColors>,
     font_size: Pixels,
     line_height: Pixels,
     images: &'a HashMap<PathBuf, Arc<RenderImage>>,
@@ -909,7 +992,12 @@ impl<'a> HtmlRenderer<'a> {
 
         let mut text = StyledText::new(content.text);
         if !content.highlights.is_empty() {
-            text = text.with_highlights(content.highlights);
+            text = text.with_highlights(
+                content
+                    .highlights
+                    .into_iter()
+                    .map(|(range, style)| (range, style.highlight(self.colors))),
+            );
         }
         let element = div()
             .w_full()
@@ -949,7 +1037,7 @@ impl<'a> HtmlRenderer<'a> {
         }
 
         let element = div().w_full().flex().flex_col().children(items);
-        apply_block_style(element, style).into_any_element()
+        apply_block_style(element, style.for_display(self.colors)).into_any_element()
     }
 
     fn render_table(&mut self, node: &Handle, style: HtmlStyle, depth: usize) -> AnyElement {
@@ -1125,6 +1213,7 @@ impl HtmlDocument {
         &self,
         index: usize,
         images: &HashMap<PathBuf, Arc<RenderImage>>,
+        colors: Option<HtmlColors>,
     ) -> AnyElement {
         let Some(item) = self.items.get(index) else {
             return div().into_any_element();
@@ -1132,6 +1221,7 @@ impl HtmlDocument {
         let mut renderer = HtmlRenderer {
             font_size: self.font_size,
             line_height: self.line_height,
+            colors,
             images,
             max_image_width: None,
             max_preview_lines: 40,
@@ -1177,7 +1267,7 @@ impl HtmlDocument {
                     .items_start()
                     .child(div().w(px(20.0)).flex_none().child(marker.clone()))
                     .child(div().flex_1().min_w_0().flex_col().children(children));
-                apply_block_style(row, *list_style).into_any_element()
+                apply_block_style(row, list_style.for_display(colors)).into_any_element()
             }
             HtmlItem::TableRow {
                 node,
@@ -1511,12 +1601,7 @@ fn apply_css_declarations(style: &mut HtmlStyle, source: &str) {
                     style.color = Some(color);
                 }
             }
-            "background-color" => {
-                if let Some(color) = parse_color(value) {
-                    style.background_color = Some(color);
-                }
-            }
-            "background" if !value.contains(' ') => {
+            "background-color" | "background" => {
                 if let Some(color) = parse_color(value) {
                     style.background_color = Some(color);
                 }
@@ -1634,6 +1719,60 @@ mod tests {
         let empty = HtmlDocument::parse("<div></div>", px(14.0), px(22.0), "plain text");
         assert_eq!(empty.len(), 1);
         assert!(HtmlDocument::parse("<div></div>", px(14.0), px(22.0), "").is_empty());
+    }
+
+    #[test]
+    fn html_text_adapts_to_each_background_without_changing_original_styles() {
+        let dark = HtmlColors {
+            background: gpui::black(),
+            foreground: gpui::white(),
+        };
+        let light = HtmlColors {
+            background: gpui::white(),
+            foreground: gpui::black(),
+        };
+        let document = HtmlDocument::parse(
+            r#"<span style="color:black">甲<span style="background:white">乙<span
+                style="background:rgba(0, 0, 0, 0.2)">丙</span></span></span><mark>丁</mark><font color="white">戊</font>"#,
+            px(14.0),
+            px(22.0),
+            "",
+        );
+        let HtmlItem::Text { content, .. } = &document.items[0] else {
+            panic!("应为行内文本")
+        };
+        let color = |index: usize, colors| content.highlights[index].1.highlight(colors).color;
+        assert_eq!(color(0, Some(dark)), Some(gpui::white()));
+        assert_eq!(color(1, Some(dark)), Some(gpui::black()));
+        assert_eq!(color(2, Some(dark)), Some(gpui::black()));
+        assert_eq!(color(3, Some(dark)), Some(gpui::black()));
+        assert_eq!(color(4, Some(light)), Some(gpui::black()));
+        assert_eq!(color(0, None), Some(gpui::black()));
+        assert_eq!(color(3, None), None);
+    }
+
+    #[test]
+    fn low_contrast_links_keep_their_hue_on_translucent_surfaces() {
+        let colors = HtmlColors {
+            background: gpui::black().alpha(0.06),
+            foreground: gpui::white(),
+        };
+        let link = HtmlStyle {
+            link: true,
+            ..Default::default()
+        };
+        let adjusted = link.highlight(Some(colors)).color.unwrap();
+        assert_eq!(adjusted.h, link_color().h);
+        assert!(contrast(adjusted, gpui::black()) >= 4.5);
+        let readable = gpui::red().alpha(0.95);
+        let text = HtmlStyle {
+            color: Some(readable),
+            ..Default::default()
+        };
+        assert_eq!(
+            text.highlight(Some(colors)).color,
+            Some(gpui::black().blend(readable))
+        );
     }
 
     #[test]

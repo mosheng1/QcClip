@@ -1279,6 +1279,12 @@ impl StickyNote {
                     return placeholder(translator.translate("sticky.empty"), paper);
                 }
                 let count = document.len();
+                let colors = crate::config_runtime::appearance_config(cx)
+                    .adaptive_html_text_color
+                    .then_some(html_preview::HtmlColors {
+                        background: paper.background,
+                        foreground: paper.foreground,
+                    });
                 div()
                     .id("sticky-html")
                     .size_full()
@@ -1293,7 +1299,7 @@ impl StickyNote {
                                     .px(px(14.0))
                                     .when(index == 0, |this| this.pt(px(10.0)))
                                     .when(index + 1 == count, |this| this.pb(px(10.0)))
-                                    .child(document.render_item(index, &images))
+                                    .child(document.render_item(index, &images, colors))
                                     .into_any_element()
                             }),
                         )

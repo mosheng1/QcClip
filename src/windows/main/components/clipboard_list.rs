@@ -2275,6 +2275,12 @@ fn render_item_surface<T>(
                     } else {
                         content_metrics.preview_line_count
                     },
+                    appearance
+                        .adaptive_html_text_color
+                        .then_some(html_preview::HtmlColors {
+                            background: theme.background,
+                            foreground: theme.foreground,
+                        }),
                 ));
     } else if let Some(color_preview) = display_preview
         && color_preview.text.trim() == color_preview.text

@@ -386,7 +386,7 @@ fn theme_colors_equal(left: ThemeColor, right: ThemeColor) -> bool {
 }
 
 mod background_image;
-pub(crate) use background_image::BackgroundPalette;
+pub(crate) use background_image::{BackgroundPalette, contrast};
 
 const THEME_TRANSITION_DURATION: Duration = Duration::from_millis(240);
 const THEME_TRANSITION_FRAME: Duration = Duration::from_millis(16);

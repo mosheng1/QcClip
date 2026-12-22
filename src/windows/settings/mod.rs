@@ -668,6 +668,12 @@ fn search_target_specs() -> &'static [SearchTargetSpec] {
         },
         SearchTargetSpec {
             page: ListPreview,
+            title_key: "settings.personalization.adaptive_html_text_color",
+            description_key: Some("settings.personalization.adaptive_html_text_color_description"),
+            ratio: 0.54,
+        },
+        SearchTargetSpec {
+            page: ListPreview,
             title_key: "settings.clipboard.heat_scrollbar",
             description_key: Some("settings.clipboard.heat_scrollbar_description"),
             ratio: 0.58,

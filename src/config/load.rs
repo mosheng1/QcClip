@@ -515,6 +515,13 @@ fn read_appearance(object: &Map<String, Value>, warnings: &mut Vec<String>) -> A
             default.show_surrounding_whitespace,
             warnings,
         ),
+        adaptive_html_text_color: read_field(
+            object,
+            "adaptiveHtmlTextColor",
+            "appearance.adaptiveHtmlTextColor",
+            default.adaptive_html_text_color,
+            warnings,
+        ),
         pinned_item_border: read_field(
             object,
             "pinnedItemBorder",
@@ -1348,6 +1355,21 @@ mod tests {
             .expect("无法读取无效配置");
         assert!(!invalid.config.history.cleanup_on_startup);
         assert_eq!(invalid.warnings.len(), 1);
+    }
+
+    #[test]
+    fn adaptive_html_text_color_defaults_to_enabled_and_can_be_disabled() {
+        let mut config = from_str("{}").unwrap().config;
+        assert!(config.appearance.adaptive_html_text_color);
+        config.appearance.adaptive_html_text_color = false;
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(
+            !from_str(&saved)
+                .unwrap()
+                .config
+                .appearance
+                .adaptive_html_text_color
+        );
     }
 
     #[test]

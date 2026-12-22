@@ -97,6 +97,8 @@
   "main.note.clear": "Clear note",
   "main.note.save": "Save",
   "main.note.save_error": "Could not save the note. Please try again.",
+  "settings.personalization.adaptive_html_text_color": "Adaptive HTML text color",
+  "settings.personalization.adaptive_html_text_color_description": "Adjust HTML text only when contrast is low in lists, previews, and sticky notes. Original backgrounds and pasted content are preserved.",
   "settings.personalization.show_surrounding_whitespace": "Show leading and trailing whitespace",
   "settings.personalization.show_surrounding_whitespace_description": "Show leading and trailing spaces, tabs, and blank lines in History and Favorites. Preview windows and pasted text always use the original formatting.",
   "settings.personalization.only_show_notes": "Show notes only",

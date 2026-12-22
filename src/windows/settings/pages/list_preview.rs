@@ -236,6 +236,25 @@ impl SettingsWindowView {
                         )
                     }
                 });
+        let adaptive_html_text_color_switch = Switch::new("settings-adaptive-html-text-color")
+            .large()
+            .checked(appearance.adaptive_html_text_color)
+            .accessibility_label(
+                translator.translate("settings.personalization.adaptive_html_text_color"),
+            )
+            .on_click({
+                let view = view.clone();
+                let save_error = appearance_save_error.clone();
+                move |checked, _, cx| {
+                    persist_appearance_change(
+                        view.clone(),
+                        "HTML 文字颜色自适应",
+                        move |appearance| appearance.adaptive_html_text_color = *checked,
+                        save_error.clone(),
+                        cx,
+                    )
+                }
+            });
         let gallery_gif_autoplay_switch = Switch::new("settings-gallery-gif-autoplay")
             .large()
             .checked(appearance.gallery_gif_autoplay)
@@ -560,6 +579,20 @@ impl SettingsWindowView {
             .child(
                 self.setting_row(
                     theme,
+                    translator.translate("settings.personalization.adaptive_html_text_color"),
+                    Some(
+                        translator
+                            .translate(
+                                "settings.personalization.adaptive_html_text_color_description",
+                            )
+                            .into(),
+                    ),
+                    adaptive_html_text_color_switch,
+                ),
+            )
+            .child(
+                self.setting_row(
+                    theme,
                     translator.translate("settings.clipboard.heat_scrollbar"),
                     Some(
                         translator
@@ -718,6 +751,7 @@ fn reset_list_preview_appearance_fields(appearance: &mut AppearanceConfig) {
     appearance.adaptive_max_lines = default.adaptive_max_lines;
     appearance.only_show_notes = default.only_show_notes;
     appearance.show_surrounding_whitespace = default.show_surrounding_whitespace;
+    appearance.adaptive_html_text_color = default.adaptive_html_text_color;
     appearance.item_display = default.item_display;
     appearance.pinned_item_border = default.pinned_item_border;
     appearance.pasted_item_border = default.pasted_item_border;

@@ -123,7 +123,7 @@ impl BackgroundPalette {
     }
 }
 
-fn contrast(a: Hsla, b: Hsla) -> f32 {
+pub(crate) fn contrast(a: Hsla, b: Hsla) -> f32 {
     let luminance = |color: Hsla| {
         let color = Rgba::from(color);
         let linear = |value: f32| {

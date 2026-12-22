@@ -1303,6 +1303,12 @@ impl PreviewWindow {
             }
             Some(PreviewMode::Html) => {
                 let html = preview.html_content.as_deref().unwrap_or_default();
+                let colors = crate::config_runtime::appearance_config(cx)
+                    .adaptive_html_text_color
+                    .then_some(html_preview::HtmlColors {
+                        background: theme.background,
+                        foreground: theme.foreground,
+                    });
                 div()
                     .flex_none()
                     .max_h(px(max_height))
@@ -1333,6 +1339,7 @@ impl PreviewWindow {
                                     (max_height / f32::from(self.text_line_height))
                                         .ceil()
                                         .max(1.0) as usize,
+                                    colors,
                                 )),
                             ),
                     )

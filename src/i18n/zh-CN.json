@@ -97,6 +97,8 @@
   "main.note.clear": "清空备注",
   "main.note.save": "保存",
   "main.note.save_error": "保存备注失败，请重试。",
+  "settings.personalization.adaptive_html_text_color": "HTML 文字颜色自适应",
+  "settings.personalization.adaptive_html_text_color_description": "在列表、预览和便签中，仅调整与背景对比度不足的 HTML 文字颜色。保留原文底色，不影响粘贴。",
   "settings.personalization.show_surrounding_whitespace": "显示文本首尾空白",
   "settings.personalization.show_surrounding_whitespace_description": "在历史和收藏列表中显示文本开头和结尾的空格、制表符和空行。预览窗口和粘贴内容始终使用原文。",
   "settings.personalization.only_show_notes": "仅显示备注",
