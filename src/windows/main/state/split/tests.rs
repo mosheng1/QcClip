@@ -606,6 +606,53 @@ fn split_resize_clamps_and_layout_changes_finish_the_original_orientation(
 }
 
 #[gpui::test]
+fn list_image_uses_fallback_and_only_marks_total_failure(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let pane = fixture.panes(cx)[0].clone();
+    let keys = pane.update(cx, |pane, cx| {
+        let keys = [0, 1, 2].map(|index| {
+            let item = pane
+                .loaded_items
+                .get_mut(&pane.list_order_ids[index])
+                .unwrap();
+            let mut png = item.preview_options[0].clone();
+            png.content_kind = ContentKind::Image;
+            png.format_kind = FormatKind::Image;
+            png.format_key = "registered:PNG".into();
+            png.image_source = Some(ImagePreviewSource::Inline {
+                bytes: if index == 0 {
+                    std::fs::read("assets/icon32.png").unwrap().into()
+                } else {
+                    Arc::from([])
+                },
+            });
+            let mut file = png.clone();
+            file.format_kind = FormatKind::FileList;
+            file.format_key = "CF_HDROP".into();
+            file.image_source = Some(ImagePreviewSource::Inline {
+                bytes: if index == 1 {
+                    Arc::from(&b"assets/icon32.png\0\0"[..])
+                } else {
+                    Arc::from(&b"missing.png\0\0"[..])
+                },
+            });
+            let key = ImagePreviewKey::new(item.item_id, &png.format_namespace, &png.format_key);
+            item.preview_options = vec![png, file];
+            key
+        });
+        pane.trim_image_cache(0..3, None);
+        pane.ensure_images_for_range(0..3, (32, 32), ClipboardDisplayPriority::ImageTextHtml, cx);
+        keys
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.loaded_images[&keys[0]].source_path.is_none());
+        assert!(pane.loaded_images[&keys[1]].source_path.is_some());
+        assert_eq!(pane.image_load_failures, HashSet::from([keys[2].clone()]));
+    });
+}
+
+#[gpui::test]
 fn filling_a_sparse_page_preserves_cached_rows_and_shortcut_positions(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -398,55 +398,63 @@ impl MainWindow {
         display_priority: ClipboardDisplayPriority,
         cx: &mut Context<Self>,
     ) {
-        let requests = range
-            .flat_map(|index| {
-                self.list_order_ids
-                    .get(index)
-                    .and_then(|history_id| self.loaded_items.get(history_id))
-                    .into_iter()
-                    .flat_map(|item| {
-                        select_user_visible_previews_with_priority(
-                            &item.preview_options,
-                            &display_priority_roles(display_priority),
-                        )
-                        .into_iter()
-                        .filter_map(|preview| {
-                            if preview.content_kind != ContentKind::Image {
-                                return None;
-                            }
-                            preview.image_source.map(|source| {
-                                (
-                                    ImagePreviewKey::new(
-                                        item.item_id,
-                                        &preview.format_namespace,
-                                        &preview.format_key,
-                                    ),
-                                    source,
-                                    preview.format_kind,
-                                    preview.format_key,
-                                    preview.image_dimensions,
-                                )
-                            })
-                        })
-                    })
-            })
-            .collect::<Vec<_>>();
-        for (key, source, format_kind, format_key, dimensions_hint) in requests {
+        for index in range {
+            let Some(item) = self
+                .list_order_ids
+                .get(index)
+                .and_then(|id| self.loaded_items.get(id))
+            else {
+                continue;
+            };
+            let Some(preview) = select_user_visible_previews_with_priority(
+                &item.preview_options,
+                &display_priority_roles(display_priority),
+            )
+            .into_iter()
+            .find(|p| p.content_kind == ContentKind::Image && p.image_source.is_some()) else {
+                continue;
+            };
+            // 备选成功时也用首选格式的键，列表渲染才能取到同一张图。
+            let key =
+                ImagePreviewKey::new(item.item_id, &preview.format_namespace, &preview.format_key);
             if self.loaded_images.contains_key(&key)
                 || self.image_load_failures.contains(&key)
                 || !self.image_loading.insert(key.clone())
             {
                 continue;
             }
+            // 查询保留了被界面合并的图片格式，优先使用已保存的数据，最后尝试文件路径。
+            let mut candidates = item
+                .preview_options
+                .iter()
+                .filter(|p| p.content_kind == ContentKind::Image && p.image_source.is_some())
+                .cloned()
+                .collect::<Vec<_>>();
+            candidates.sort_by_key(|p| {
+                (
+                    p.format_namespace != key.format_namespace || p.format_key != key.format_key,
+                    p.format_kind == FormatKind::FileList,
+                )
+            });
             let service = self.image_preview_service.clone();
             let task = cx.background_spawn(async move {
-                service.load_with_dimensions_hint(
-                    &source,
-                    format_kind,
-                    &format_key,
-                    max_size,
-                    dimensions_hint,
-                )
+                let mut errors = Vec::new();
+                for candidate in candidates {
+                    let Some(source) = candidate.image_source else {
+                        continue;
+                    };
+                    match service.load_with_dimensions_hint(
+                        &source,
+                        candidate.format_kind,
+                        &candidate.format_key,
+                        max_size,
+                        candidate.image_dimensions,
+                    ) {
+                        Ok(loaded) => return Ok(loaded),
+                        Err(error) => errors.push(format!("{}: {error}", candidate.format_key)),
+                    }
+                }
+                Err(errors.join("；"))
             });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
@@ -463,8 +471,7 @@ impl MainWindow {
                             }
                             Ok(_) => {}
                             Err(error) => {
-                                tracing::warn!(item_id = key.item_id, format_key = %key.format_key,
-                                    %error, "加载列表图片预览失败");
+                                tracing::warn!(item_id = key.item_id, %error, "列表图片预览所有候选均加载失败");
                                 this.image_load_failures.insert(key);
                             }
                         }
