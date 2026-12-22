@@ -1618,6 +1618,7 @@ impl Render for QuickPasteWindowView {
                 }))
         };
         let content = div()
+            .font_family(gpui_component::Theme::global(cx).font_family.clone())
             .w(px(self.width))
             .h(px(total_height))
             .flex()

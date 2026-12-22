@@ -99,9 +99,12 @@ impl DropdownMenuView {
             &self.scroll_handle,
             1.0,
         )
-        .when_some(self.menu.font_family.clone(), |this, family| {
-            this.font_family(family)
-        })
+        .font_family(
+            self.menu
+                .font_family
+                .clone()
+                .unwrap_or_else(|| cx.theme().font_family.clone()),
+        )
         .into_any_element()
         .layout_as_root(
             size(AvailableSpace::MinContent, AvailableSpace::MinContent),

@@ -289,6 +289,7 @@ impl MenuWindowView {
             self.level,
             &self.scroll_handle,
         )
+        .font_family(cx.theme().font_family.clone())
         .into_any_element()
         .layout_as_root(
             size(AvailableSpace::MinContent, AvailableSpace::MinContent),

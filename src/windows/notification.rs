@@ -334,6 +334,7 @@ struct NotificationWindow {
     phase_started: Instant,
     expires_at: Instant,
     target_bounds: Option<PhysicalBounds>,
+    measured_font: gpui::SharedString,
 }
 
 impl NotificationWindow {
@@ -353,6 +354,7 @@ impl NotificationWindow {
             phase: WindowPhase::Entering,
             phase_started: now,
             target_bounds: None,
+            measured_font: gpui::SharedString::default(),
         }
     }
 
@@ -589,6 +591,8 @@ impl NotificationWindow {
             .flex_col()
             .overflow_hidden()
             .when(!custom_image_background, |card| card.bg(theme.background))
+            .font_family(cx.theme().font_family.clone())
+            .text_size(ui_rem(13.0))
             .text_color(theme.foreground)
             .child(progress_bar)
             .child(content)
@@ -698,19 +702,33 @@ impl NotificationWindow {
 impl Render for NotificationWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rem_size = crate::ui::scale::standalone_rem_size(16.0, cx);
-        if window.rem_size() != rem_size {
+        if window.rem_size() != rem_size || self.measured_font != cx.theme().font_family {
             self.target_bounds = None;
         }
         window.set_rem_size(rem_size);
         // 尺寸测量必须在布局阶段执行，下一帧回调只负责动画。
         if self.target_bounds.is_none() {
             let measured = self.measure_content(window, cx);
-            self.target_bounds = Some(notification_bounds(
+            self.measured_font = cx.theme().font_family.clone();
+            let target = notification_bounds(
                 self.request.position,
                 self.area,
                 f32::from(measured.width) * self.scale_factor,
                 f32::from(measured.height) * self.scale_factor,
-            ));
+            );
+            self.target_bounds = Some(target);
+            if self.phase == WindowPhase::Visible
+                && !self.popup.resize_to_physical_bounds(
+                    window,
+                    cx,
+                    target.x,
+                    target.y,
+                    target.width,
+                    target.height,
+                )
+            {
+                tracing::warn!("调整全局通知窗口位置失败");
+            }
         }
         self.schedule_next_frame(window, cx);
         let background = crate::window_material::background_element(window, cx);
@@ -718,7 +736,6 @@ impl Render for NotificationWindow {
         div()
             .relative()
             .size_full()
-            .text_size(ui_rem(13.0))
             .child(background)
             .child(card)
             .child(crate::window_material::window_frame())
