@@ -12,6 +12,7 @@ pub(crate) struct CleanupPreview {
     pub pinned: usize,
     pub favorites: usize,
     pub tagged: usize,
+    pub noted: usize,
 }
 
 impl CleanupPreview {
@@ -162,7 +163,9 @@ fn matching(
                     }
                 }
             }
-            Field::Text => {
+            Field::Note if c.op == Op::IsEmpty => "n.item_id IS NULL".to_owned(),
+            Field::Note if c.op == Op::IsNotEmpty => "n.item_id IS NOT NULL".to_owned(),
+            Field::Text | Field::Note => {
                 let matcher = c.matcher().map_err(|_| HistoryCleanupError::InvalidRule)?;
                 let function = format!("cleanup_match_{index}");
                 db.create_scalar_function(
@@ -176,15 +179,20 @@ fn matching(
                             .is_ok_and(|text| matcher.is_match(text)))
                     },
                 )?;
-                // 不包含：至少有一个文本格式，且所有文本格式都没有命中。
-                let text = "FROM clipboard_formats f WHERE f.item_id=i.id AND f.format_kind IN ('text','html') AND f.preview_content_kind IN ('text','link','mixed')";
-                let hit = format!(
-                    "EXISTS (SELECT 1 {text} AND {function}(CASE WHEN f.preview_shared=1 THEN i.preview_text ELSE f.preview_text END))"
-                );
-                if c.op == Op::Excludes {
-                    format!("(EXISTS (SELECT 1 {text}) AND NOT {hit})")
+                if c.field == Field::Note {
+                    let negate = if c.op == Op::Excludes { "NOT" } else { "" };
+                    format!("(n.item_id IS NOT NULL AND {negate} {function}(n.note_text))")
                 } else {
-                    hit
+                    // 不包含：至少有一个文本格式，且所有文本格式都没有命中。
+                    let text = "FROM clipboard_formats f WHERE f.item_id=i.id AND f.format_kind IN ('text','html') AND f.preview_content_kind IN ('text','link','mixed')";
+                    let hit = format!(
+                        "EXISTS (SELECT 1 {text} AND {function}(CASE WHEN f.preview_shared=1 THEN i.preview_text ELSE f.preview_text END))"
+                    );
+                    if c.op == Op::Excludes {
+                        format!("(EXISTS (SELECT 1 {text}) AND NOT {hit})")
+                    } else {
+                        hit
+                    }
                 }
             }
         };
@@ -206,9 +214,11 @@ fn matching(
         "SELECT h.id, h.uuid, i.content_hash, h.capture_count, h.last_seen_at,
                 COALESCE(substr(i.preview_text,1,120),''), COALESCE({SOURCE},''), i.content_kind,
                 h.is_pinned, EXISTS(SELECT 1 FROM favorites f WHERE f.item_id=i.id), {TAGGED}, i.id,
-                EXISTS(SELECT 1 FROM clipboard_formats m WHERE m.item_id=i.id AND m.preview_content_kind='image')
+                EXISTS(SELECT 1 FROM clipboard_formats m WHERE m.item_id=i.id AND m.preview_content_kind='image'),
+                n.item_id IS NOT NULL
          FROM clipboard_history h JOIN clipboard_items i ON i.id=h.item_id
          LEFT JOIN sync_sources s ON s.item_id=i.id
+         LEFT JOIN clipboard_item_notes n ON n.item_id=i.id
          WHERE {filter} ORDER BY h.last_seen_at DESC, h.id DESC"
     ))?;
     let mut query = stmt.query(params_from_iter(args))?;
@@ -219,17 +229,20 @@ fn matching(
         pinned: 0,
         favorites: 0,
         tagged: 0,
+        noted: 0,
     };
     while let Some(row) = query.next()? {
         let pinned = rule.keep_pinned && row.get(8)?;
         let favorite = rule.keep_favorites && row.get(9)?;
         let tagged = rule.keep_tagged && row.get(10)?;
-        if pinned || favorite || tagged {
+        let noted = rule.keep_noted && row.get(13)?;
+        if pinned || favorite || tagged || noted {
             // 各保护项可重叠，总数按历史记录去重。
             preview.protected += 1;
             preview.pinned += usize::from(pinned);
             preview.favorites += usize::from(favorite);
             preview.tagged += usize::from(tagged);
+            preview.noted += usize::from(noted);
             continue;
         }
         preview.rows.push(CleanupRow {

@@ -1,9 +1,10 @@
 use super::*;
 
-const FIELDS: [Field; 6] = [
+const FIELDS: [Field; 7] = [
     Field::Kind,
     Field::Time,
     Field::Text,
+    Field::Note,
     Field::Source,
     Field::Pastes,
     Field::Tag,
@@ -29,6 +30,7 @@ fn field_key(field: Field) -> &'static str {
         Field::Kind => "cleanup.kind",
         Field::Time => "cleanup.time",
         Field::Text => "cleanup.text",
+        Field::Note => "cleanup.note",
         Field::Source => "cleanup.source",
         Field::Pastes => "cleanup.pastes",
         Field::Tag => "cleanup.tag",
@@ -46,6 +48,8 @@ fn op_key(op: Op) -> &'static str {
         Op::In => "cleanup.in",
         Op::NotIn => "cleanup.not_in",
         Op::Untagged => "cleanup.untagged",
+        Op::IsEmpty => "cleanup.is_empty",
+        Op::IsNotEmpty => "cleanup.is_not_empty",
         Op::Older => "cleanup.older",
         Op::Recent => "cleanup.recent",
         Op::Contains => "cleanup.contains",
@@ -68,7 +72,7 @@ fn value_label(c: &Condition, cx: &App) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Field::Time => format!("{} {}", c.values.join(""), tr(cx, unit_key(c.unit))),
-        Field::Tag if c.op == Op::Untagged => String::new(),
+        _ if !c.op.needs_value() => String::new(),
         _ => c.values.join(", "),
     }
 }
@@ -80,6 +84,7 @@ pub(super) fn summary(rule: &Rule, cx: &App) -> String {
             (rule.keep_pinned, "cleanup.keep_pinned"),
             (rule.keep_favorites, "cleanup.keep_favorites"),
             (rule.keep_tagged, "cleanup.keep_tagged"),
+            (rule.keep_noted, "cleanup.keep_noted"),
         ] {
             if enabled {
                 labels.push(tr(cx, key));
@@ -220,7 +225,12 @@ impl Draft {
             return rule;
         }
         for (c, state) in rule.conditions.iter_mut().zip(&self.inputs) {
-            if matches!(c.field, Field::Text | Field::Pastes | Field::Time) {
+            if matches!(c.op, Op::IsEmpty | Op::IsNotEmpty) {
+                c.values.clear();
+            } else if matches!(
+                c.field,
+                Field::Text | Field::Note | Field::Pastes | Field::Time
+            ) {
                 c.values = vec![state.read(cx).value().to_string()];
             }
         }
@@ -302,6 +312,7 @@ impl Draft {
             ("cleanup.keep_pinned", self.rule.keep_pinned),
             ("cleanup.keep_favorites", self.rule.keep_favorites),
             ("cleanup.keep_tagged", self.rule.keep_tagged),
+            ("cleanup.keep_noted", self.rule.keep_noted),
             ("cleanup.pin", self.rule.show_in_menu),
         ] {
             form = form.child(
@@ -318,6 +329,7 @@ impl Draft {
                                     "cleanup.keep_pinned" => d.rule.keep_pinned = *value,
                                     "cleanup.keep_favorites" => d.rule.keep_favorites = *value,
                                     "cleanup.keep_tagged" => d.rule.keep_tagged = *value,
+                                    "cleanup.keep_noted" => d.rule.keep_noted = *value,
                                     _ => d.rule.show_in_menu = *value,
                                 }
                             }
@@ -460,7 +472,7 @@ impl Draft {
                     extra = Some(picker);
                 }
             }
-            Field::Text => {
+            Field::Text | Field::Note if c.op.needs_value() => {
                 let value = self.inputs[i].read(cx).value();
                 let mut part = v_flex().gap_2().child(Input::new(&self.inputs[i]));
                 let mut options = h_flex().justify_between().child(
@@ -623,6 +635,11 @@ fn cleanup_rule_draft_preview_and_save(cx: &mut gpui::TestAppContext) {
                     conditions: vec![
                         Condition::new(Field::Pastes),
                         Condition {
+                            op: Op::IsEmpty,
+                            values: vec![],
+                            ..Condition::new(Field::Note)
+                        },
+                        Condition {
                             values: vec!["text".into()],
                             ..Condition::new(Field::Kind)
                         },
@@ -655,5 +672,6 @@ fn cleanup_rule_draft_preview_and_save(cx: &mut gpui::TestAppContext) {
     assert_eq!(rules.len(), 3);
     let saved = rules.iter().find(|r| !r.is_builtin()).unwrap();
     assert_eq!(saved.name, "临时文本");
-    assert_eq!(saved.conditions.len(), 2);
+    assert_eq!(saved.conditions.len(), 3);
+    assert_eq!(saved.conditions[1].op, Op::IsEmpty);
 }

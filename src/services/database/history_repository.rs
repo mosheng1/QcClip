@@ -1814,6 +1814,48 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_rule_matches_notes_and_rechecks_note_protection() {
+        use crate::config::cleanup::{Condition, Field, Op, Rule};
+        let services = TestServices::new();
+        let annotated = services.store(MockClipboardSource::text("普通正文").capture());
+        let plain = services.store(MockClipboardSource::text("TODO 只在正文").capture());
+        let repo = &services.repository;
+        let items = repo.item_ids_for_history_ids(&[annotated, plain]).unwrap();
+        let notes = repo.note_repository();
+        notes.save(items[&annotated], "Todo 备忘").unwrap();
+        let mut rule = Rule {
+            name: "按备注清理".into(),
+            conditions: vec![Condition {
+                values: vec!["TODO".into()],
+                ignore_case: true,
+                ..Condition::new(Field::Note)
+            }],
+            ..Rule::default()
+        };
+        let preview = repo.preview_cleanup(&rule).unwrap();
+        assert_eq!(preview.rows.len(), 1);
+        assert_eq!(preview.rows[0].item_id, items[&annotated]);
+        rule.conditions[0].op = Op::Excludes;
+        assert!(repo.preview_cleanup(&rule).unwrap().rows.is_empty());
+        rule.conditions[0].op = Op::IsEmpty;
+        rule.conditions[0].values.clear();
+        let empty = repo.preview_cleanup(&rule).unwrap();
+        assert_eq!(empty.rows.len(), 1);
+        assert_eq!(empty.rows[0].item_id, items[&plain]);
+
+        rule.all_history = true;
+        rule.conditions.clear();
+        rule.keep_noted = true;
+        let protected = repo.preview_cleanup(&rule).unwrap();
+        assert_eq!(
+            (protected.rows.len(), protected.protected, protected.noted),
+            (1, 1, 1)
+        );
+        notes.save(items[&plain], "预览后添加").unwrap();
+        assert_eq!(repo.apply_cleanup(&protected).unwrap(), 0);
+    }
+
+    #[test]
     fn cleanup_rule_rechecks_protection_and_only_deletes_previewed_copies() {
         use crate::config::cleanup::{Condition, Field, Op, Rule};
         let services = TestServices::new();

@@ -12,6 +12,8 @@ pub struct Rule {
     pub keep_pinned: bool,
     pub keep_favorites: bool,
     pub keep_tagged: bool,
+    #[serde(default)]
+    pub keep_noted: bool,
     pub show_in_menu: bool,
 }
 
@@ -26,6 +28,7 @@ impl Default for Rule {
             keep_pinned: true,
             keep_favorites: true,
             keep_tagged: false,
+            keep_noted: false,
             show_in_menu: true,
         }
     }
@@ -37,6 +40,7 @@ pub enum Field {
     Kind,
     Time,
     Text,
+    Note,
     Source,
     Pastes,
     Tag,
@@ -48,6 +52,8 @@ pub enum Op {
     In,
     NotIn,
     Untagged,
+    IsEmpty,
+    IsNotEmpty,
     Older,
     Recent,
     Contains,
@@ -68,6 +74,12 @@ pub enum Unit {
     Days,
 }
 
+impl Op {
+    pub fn needs_value(self) -> bool {
+        !matches!(self, Self::Untagged | Self::IsEmpty | Self::IsNotEmpty)
+    }
+}
+
 impl Field {
     pub fn operators(self) -> &'static [Op] {
         use Op::*;
@@ -76,6 +88,9 @@ impl Field {
             Self::Tag => &[In, NotIn, Untagged],
             Self::Time => &[Older, Recent],
             Self::Text => &[Contains, Excludes, Equal, Starts, Ends, Regex],
+            Self::Note => &[
+                Contains, Excludes, Equal, Starts, Ends, Regex, IsEmpty, IsNotEmpty,
+            ],
             Self::Pastes => &[Equal, Greater, Less],
         }
     }
@@ -99,7 +114,7 @@ impl Condition {
             values: match field {
                 Field::Time => vec!["7".into()],
                 Field::Pastes => vec!["0".into()],
-                Field::Text => vec![String::new()],
+                Field::Text | Field::Note => vec![String::new()],
                 _ => vec![],
             },
             unit: Unit::Days,
@@ -125,7 +140,7 @@ impl Condition {
         if !self.field.operators().contains(&self.op) {
             return false;
         }
-        if self.op == Op::Untagged {
+        if !self.op.needs_value() {
             return true;
         }
         if self.values.is_empty() || self.values.iter().any(String::is_empty) {
@@ -144,7 +159,7 @@ impl Condition {
                         .parse::<u32>()
                         .is_ok_and(|n| self.field == Field::Pastes || n > 0)
             }
-            Field::Text => single && self.matcher().is_ok(),
+            Field::Text | Field::Note => single && self.matcher().is_ok(),
         }
     }
 }
@@ -166,6 +181,7 @@ pub fn builtins() -> [Rule; 2] {
         keep_pinned,
         keep_favorites: false,
         keep_tagged: false,
+        keep_noted: false,
         show_in_menu: true,
     })
 }

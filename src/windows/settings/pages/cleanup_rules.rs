@@ -142,6 +142,7 @@ fn protection(preview: &CleanupPreview, cx: &App) -> String {
             preview.favorites,
         ),
         (preview.rule.keep_tagged, "cleanup.tagged", preview.tagged),
+        (preview.rule.keep_noted, "cleanup.noted", preview.noted),
     ] {
         if enabled {
             labels.push(count(cx, key, n));
