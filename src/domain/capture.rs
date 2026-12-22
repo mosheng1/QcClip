@@ -298,6 +298,8 @@ impl RawFormat {
 pub struct SourceApplication {
     pub name: Option<String>,
     pub path: Option<String>,
+    /// 识别出宿主后仅供应用过滤匹配原始剪贴板所有者，不入库。
+    pub owner_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

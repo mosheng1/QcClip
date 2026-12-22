@@ -289,17 +289,22 @@ fn source_matches_application(
     source: &SourceApplication,
     filter: &ApplicationFilterApplication,
 ) -> bool {
-    if let Some(source_path) = source.path.as_deref().filter(|path| !path.is_empty()) {
-        if !filter.process_path.is_empty() {
-            return source_path.eq_ignore_ascii_case(&filter.process_path);
-        }
-        if Path::new(source_path)
+    let mut paths = source
+        .path
+        .iter()
+        .chain(&source.owner_path)
+        .filter(|path| !path.is_empty())
+        .peekable();
+    if !filter.process_path.is_empty() && paths.peek().is_some() {
+        return paths.any(|path| path.eq_ignore_ascii_case(&filter.process_path));
+    }
+    if paths.any(|path| {
+        Path::new(path)
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.eq_ignore_ascii_case(&filter.process_name))
-        {
-            return true;
-        }
+    }) {
+        return true;
     }
 
     let Some(source_name) = source.name.as_deref().filter(|name| !name.is_empty()) else {
@@ -520,8 +525,9 @@ mod tests {
             assert!(same_application(&application, &filter));
             assert!(source_matches_application(
                 &SourceApplication {
-                    name: Some("msedgewebview2".to_owned()),
-                    path: Some(path.clone()),
+                    name: Some("sas-launcher".to_owned()),
+                    path: Some(r"C:\Apps\sas-launcher.exe".to_owned()),
+                    owner_path: Some(path.clone()),
                 },
                 &filter,
             ));
@@ -529,6 +535,7 @@ mod tests {
                 &SourceApplication {
                     name: None,
                     path: Some(path),
+                    owner_path: None,
                 },
                 &filter,
             ));
@@ -543,6 +550,7 @@ mod tests {
                 &SourceApplication {
                     name: Some(name.to_owned()),
                     path: None,
+                    owner_path: None,
                 },
                 &filter,
             ));
@@ -567,8 +575,9 @@ mod tests {
             assert_eq!(
                 source_matches_application(
                     &SourceApplication {
-                        name: Some("msedgewebview2".to_owned()),
-                        path: Some(source_path.to_owned()),
+                        name: Some("sas-launcher".to_owned()),
+                        path: Some(r"C:\Apps\sas-launcher.exe".to_owned()),
+                        owner_path: Some(source_path.to_owned()),
                     },
                     &filter,
                 ),
@@ -607,6 +616,7 @@ mod tests {
             SourceApplication {
                 name: Some("msedge".to_owned()),
                 path: Some(r"C:\Browser\msedge.exe".to_owned()),
+                owner_path: None,
             },
         ] {
             assert!(!source_matches_application(&source, &filter));

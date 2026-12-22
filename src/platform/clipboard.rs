@@ -314,8 +314,9 @@ mod windows_clipboard {
     };
     use thiserror::Error;
     use windows::{
+        Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation},
         Win32::{
-            Foundation::{CloseHandle, E_ACCESSDENIED, GlobalFree, HANDLE, HGLOBAL, HWND},
+            Foundation::{E_ACCESSDENIED, FILETIME, GlobalFree, HANDLE, HGLOBAL, HWND},
             System::{
                 DataExchange::{
                     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -324,8 +325,8 @@ mod windows_clipboard {
                 },
                 Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
                 Threading::{
-                    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                    QueryFullProcessImageNameW,
+                    GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
+                    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
                 },
             },
             UI::{
@@ -336,7 +337,7 @@ mod windows_clipboard {
                 },
             },
         },
-        core::{PCWSTR, PWSTR, w},
+        core::{Owned, PCWSTR, PWSTR, w},
     };
 
     use super::transient::{ClipboardEvent, ClipboardObservation, filter_events};
@@ -1142,15 +1143,48 @@ mod windows_clipboard {
     }
 
     fn source_application() -> SourceApplication {
-        let path = source_path_with_fallback(source_process_path(), foreground_process_path());
-        source_application_from_path(path)
+        // SAFETY: 只查询当前剪贴板所有者，窗口句柄由系统管理。
+        let owner = unsafe { GetClipboardOwner() }
+            .ok()
+            .and_then(process_from_window);
+        let source = owner.and_then(|mut process| {
+            let path = process_path(*process)?;
+            Some(source_from_owner(path, || {
+                process = parent_process(*process)?;
+                process_path(*process)
+            }))
+        });
+        source_with_fallback(source, foreground_process_path)
     }
 
-    fn source_path_with_fallback(
-        owner_path: Option<String>,
-        foreground_path: Option<String>,
-    ) -> Option<String> {
-        owner_path.or(foreground_path)
+    fn source_with_fallback(
+        owner: Option<SourceApplication>,
+        foreground_path: impl FnOnce() -> Option<String>,
+    ) -> SourceApplication {
+        owner.unwrap_or_else(|| source_application_from_path(foreground_path()))
+    }
+
+    fn source_from_owner(
+        owner: String,
+        mut parent_path: impl FnMut() -> Option<String>,
+    ) -> SourceApplication {
+        let is_webview = |path: &str| {
+            Path::new(path)
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("msedgewebview2.exe"))
+        };
+        if is_webview(&owner) {
+            // 只穿过 WebView2 运行时，避免后台复制被归给无关的前台窗口。
+            for _ in 0..8 {
+                let Some(path) = parent_path() else { break };
+                if !is_webview(&path) {
+                    let mut source = source_application_from_path(Some(path));
+                    source.owner_path = Some(owner);
+                    return source;
+                }
+            }
+        }
+        source_application_from_path(Some(owner))
     }
 
     fn source_application_from_path(path: Option<String>) -> SourceApplication {
@@ -1160,42 +1194,85 @@ mod windows_clipboard {
                 .and_then(|name| name.to_str())
                 .map(str::to_owned)
         });
-        SourceApplication { name, path }
-    }
-
-    fn source_process_path() -> Option<String> {
-        let owner = unsafe { GetClipboardOwner() }.ok()?;
-        process_path_from_window(owner)
+        SourceApplication {
+            name,
+            path,
+            owner_path: None,
+        }
     }
 
     fn foreground_process_path() -> Option<String> {
+        // SAFETY: 只查询前台窗口，句柄由系统管理。
         let foreground = unsafe { GetForegroundWindow() };
-        if foreground.is_invalid() || foreground.0 as usize == 0 {
-            return None;
-        }
-        process_path_from_window(foreground)
+        process_path(*process_from_window(foreground)?)
     }
 
-    fn process_path_from_window(window: HWND) -> Option<String> {
+    fn process_from_window(window: HWND) -> Option<Owned<HANDLE>> {
         let mut process_id = 0_u32;
-        unsafe { GetWindowThreadProcessId(window, Some(&mut process_id)) };
-        if process_id == 0 {
+        // SAFETY: process_id 是有效的可写变量，窗口失效时不打开进程。
+        if unsafe { GetWindowThreadProcessId(window, Some(&mut process_id)) } == 0 {
             return None;
         }
-        let process =
-            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }.ok()?;
+        open_process(process_id)
+    }
+
+    fn open_process(process_id: u32) -> Option<Owned<HANDLE>> {
+        // SAFETY: 仅申请查询权限，成功返回的独占句柄交由 Owned 关闭。
+        unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id)
+                .ok()
+                .map(|handle| Owned::new(handle))
+        }
+    }
+
+    fn parent_process(process: HANDLE) -> Option<Owned<HANDLE>> {
+        let mut info = PROCESS_BASIC_INFORMATION::default();
+        // SAFETY: 缓冲区类型和长度对应 ProcessBasicInformation，无需返回长度。
+        unsafe {
+            NtQueryInformationProcess(
+                process,
+                ProcessBasicInformation,
+                ptr::from_mut(&mut info).cast(),
+                mem::size_of_val(&info) as u32,
+                ptr::null_mut(),
+            )
+        }
+        .ok()
+        .ok()?;
+        let parent = open_process(u32::try_from(info.InheritedFromUniqueProcessId).ok()?)?;
+        // 宿主退出后，原父进程 ID 可能已被其他程序复用。
+        (process_start_time(*parent)? <= process_start_time(process)?).then_some(parent)
+    }
+
+    fn process_start_time(process: HANDLE) -> Option<(u32, u32)> {
+        let mut created = FILETIME::default();
+        // SAFETY: 四个输出参数均指向独立且有效的 FILETIME。
+        unsafe {
+            GetProcessTimes(
+                process,
+                &mut created,
+                &mut FILETIME::default(),
+                &mut FILETIME::default(),
+                &mut FILETIME::default(),
+            )
+        }
+        .ok()?;
+        Some((created.dwHighDateTime, created.dwLowDateTime))
+    }
+
+    fn process_path(process: HANDLE) -> Option<String> {
         let mut buffer = vec![0_u16; 32_768];
         let mut length = buffer.len() as u32;
-        let result = unsafe {
+        // SAFETY: length 以 UTF-16 码元计，初始值为缓冲区容量。
+        unsafe {
             QueryFullProcessImageNameW(
                 process,
                 PROCESS_NAME_WIN32,
                 PWSTR(buffer.as_mut_ptr()),
                 &mut length,
             )
-        };
-        let _ = unsafe { CloseHandle(HANDLE(process.0)) };
-        result.ok()?;
+        }
+        .ok()?;
         Some(String::from_utf16_lossy(&buffer[..length as usize]))
     }
 
@@ -1657,22 +1734,33 @@ mod windows_clipboard {
         }
 
         #[test]
+        fn webview_clipboard_uses_host_and_retains_owner_for_filtering() {
+            let owner = r"C:\EdgeWebView\MSEDGEWEBVIEW2.EXE";
+            let host = r"C:\Apps\sas-launcher.exe";
+            let mut parents = [owner, host, r"C:\Windows\explorer.exe"].into_iter();
+            let source = source_from_owner(owner.to_owned(), || parents.next().map(str::to_owned));
+            assert_eq!(source.name.as_deref(), Some("sas-launcher"));
+            assert_eq!(source.path.as_deref(), Some(host));
+            assert_eq!(source.owner_path.as_deref(), Some(owner));
+
+            let unresolved = source_from_owner(owner.to_owned(), || None);
+            assert_eq!(unresolved.path.as_deref(), Some(owner));
+        }
+
+        #[test]
         fn source_path_falls_back_to_foreground_application() {
-            let path = source_path_with_fallback(None, Some(r"C:\前台程序.exe".to_owned()));
-            let source = source_application_from_path(path);
+            let source = source_with_fallback(None, || Some(r"C:\前台程序.exe".to_owned()));
             assert_eq!(source.name.as_deref(), Some("前台程序"));
             assert_eq!(source.path.as_deref(), Some(r"C:\前台程序.exe"));
         }
 
         #[test]
         fn clipboard_owner_path_takes_precedence_over_foreground_path() {
-            assert_eq!(
-                source_path_with_fallback(
-                    Some(r"C:\所有者程序.exe".to_owned()),
-                    Some(r"C:\前台程序.exe".to_owned()),
-                ),
-                Some(r"C:\所有者程序.exe".to_owned())
-            );
+            let owner = source_from_owner(r"C:\所有者程序.exe".to_owned(), || {
+                panic!("普通应用不应查询父进程")
+            });
+            let source = source_with_fallback(Some(owner), || Some(r"C:\前台程序.exe".to_owned()));
+            assert_eq!(source.path.as_deref(), Some(r"C:\所有者程序.exe"));
         }
 
         #[test]

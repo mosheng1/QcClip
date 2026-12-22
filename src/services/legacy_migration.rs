@@ -991,6 +991,7 @@ fn convert_record(
         source_application: SourceApplication {
             name: record.source_app.clone(),
             path: None,
+            owner_path: None,
         },
     })
 }

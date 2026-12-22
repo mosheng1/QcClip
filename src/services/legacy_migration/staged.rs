@@ -148,6 +148,7 @@ impl StagedMigration {
             source_application: SourceApplication {
                 name: legacy.source_app.clone(),
                 path: None,
+                owner_path: None,
             },
         };
         let hashed = hash_clipboard(&captured)?;

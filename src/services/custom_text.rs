@@ -761,6 +761,7 @@ fn current_source_application() -> SourceApplication {
     SourceApplication {
         name,
         path: path.map(|path| path.to_string_lossy().into_owned()),
+        owner_path: None,
     }
 }
 
