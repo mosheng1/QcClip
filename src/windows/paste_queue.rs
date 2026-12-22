@@ -629,9 +629,11 @@ impl Panel {
                         .id(("value", i))
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .h_full()
+                        .flex()
+                        .items_center()
                         .cursor_pointer()
-                        .child(label)
+                        .child(div().w_full().truncate().child(label))
                         .on_click(move |_, _, cx| QueueService::paste(i, cx)),
                 )
                 .when(next, |r| {
