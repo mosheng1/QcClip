@@ -1903,6 +1903,17 @@ fn image_meta_byte_length(
     })
 }
 
+fn list_display_text(text: &str) -> String {
+    // GPUI 按 LF 分行；只等长替换独立的 CR，保留 CRLF 和搜索高亮的字节偏移。
+    let mut display = text.to_owned();
+    for (index, _) in text.match_indices('\r') {
+        if !text[index + 1..].starts_with('\n') {
+            display.replace_range(index..index + 1, "\n");
+        }
+    }
+    display
+}
+
 fn fit_search_excerpt(
     hit: &mut Arc<SearchExcerpt>,
     lines: usize,
@@ -2184,7 +2195,7 @@ fn render_item_surface<T>(
         .overflow_hidden()
         .text_color(cx.theme().foreground);
     let highlighted = |excerpt: &SearchExcerpt| {
-        gpui::StyledText::new(excerpt.text.clone()).with_highlights(
+        gpui::StyledText::new(list_display_text(&excerpt.text)).with_highlights(
             excerpt.highlights.iter().cloned().map(|range| {
                 (
                     range,
@@ -2212,7 +2223,7 @@ fn render_item_surface<T>(
                 .text_size(metrics.preview_font_size)
                 .line_height(metrics.preview_line_height)
                 .line_clamp(metrics.preview_line_count)
-                .child(item.note_text.clone()),
+                .child(list_display_text(&item.note_text)),
         );
     } else if let Some(file_list) = file_list {
         if show_note_header && metrics.height != ListItemHeight::Adaptive {
@@ -2331,10 +2342,10 @@ fn render_item_surface<T>(
                         {
                             context_menu::format_label(preview, &translator)
                         } else {
-                            preview.text.clone()
+                            list_display_text(&preview.text)
                         }
                     })
-                    .unwrap_or_else(|| item.preview_text.clone()),
+                    .unwrap_or_else(|| list_display_text(&item.preview_text)),
             );
     }
 
@@ -4664,6 +4675,19 @@ pub(in crate::windows::main) mod tests {
         );
 
         assert_eq!(lines, 2);
+    }
+
+    #[gpui::test]
+    fn list_preview_counts_standalone_cr_as_a_line_break(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, _| {
+            let text = "第一行\n第二行\r\n第三行\r第四行";
+            assert_eq!(
+                super::list_display_text(text),
+                "第一行\n第二行\r\n第三行\n第四行"
+            );
+            let lines = super::measure_text_lines(text, px(420.), px(16.), 8, window);
+            assert_eq!(lines, 4);
+        });
     }
 
     #[test]

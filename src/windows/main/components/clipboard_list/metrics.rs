@@ -333,12 +333,13 @@ pub(super) fn measure_text_lines(
     max_lines: usize,
     window: &Window,
 ) -> usize {
+    let text: SharedString = list_display_text(text).into();
     let text_style = window.text_style();
     let runs = [text_style.to_run(text.len())];
     window
         .text_system()
         .shape_text(
-            text.to_owned().into(),
+            text.clone(),
             font_size,
             &runs,
             Some(available_width),
@@ -350,7 +351,7 @@ pub(super) fn measure_text_lines(
                 max_lines,
             )
         })
-        .unwrap_or_else(|_| estimate_text_lines(text, available_width, font_size, max_lines))
+        .unwrap_or_else(|_| estimate_text_lines(&text, available_width, font_size, max_lines))
 }
 
 pub(super) fn shaped_line_count(
