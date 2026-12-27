@@ -1174,6 +1174,8 @@ fn merge_config_fields(
             serde_json::Value::Object(previous),
             serde_json::Value::Object(next),
         ) => {
+            // 仅删除已移除的已知键，保留当前版本无法识别的字段。
+            original.retain(|key, _| !previous.contains_key(key) || next.contains_key(key));
             for (key, value) in next {
                 match (original.get_mut(key), previous.get(key)) {
                     (Some(original), Some(previous)) => {
@@ -1294,6 +1296,22 @@ mod tests {
             persist_config(&path, &config).expect("标签选择模式保存失败");
             assert_eq!(load_config(&path), config);
         }
+    }
+
+    #[test]
+    fn removed_queue_shortcuts_stay_removed_after_reload() {
+        let directory = tempdir().expect("无法创建临时目录");
+        let path = directory.path().join("config.json");
+        let mut config = AppConfig::default();
+        persist_config(&path, &config).expect("无法保存默认配置");
+
+        let queue = &mut config.shortcuts.paste_queue;
+        queue.remove(&crate::config::QueueCommand::Collect).unwrap();
+        persist_config(&path, &config).expect("无法保存队列快捷键");
+        assert_eq!(
+            load_config(&path).shortcuts.paste_queue,
+            config.shortcuts.paste_queue
+        );
     }
 
     #[test]
