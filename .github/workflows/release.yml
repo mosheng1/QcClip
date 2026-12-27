@@ -96,8 +96,6 @@ jobs:
           arch: ${{ matrix.msvc-arch }}
 
       - name: 构建安装包和便携 ZIP
-        env:
-          QCCLIP_RELEASE_GUI: '1'
         run: ./scripts/package.ps1 -Arch $env:BUILD_ARCH -PackageType both
 
       - name: 验证发布程序不显示终端

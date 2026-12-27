@@ -306,13 +306,15 @@ impl MainWindow {
         &mut self,
         cache_range: Range<usize>,
         display_priority: ClipboardDisplayPriority,
+        simultaneous_display: SimultaneousDisplay,
         mut window: Option<&mut Window>,
     ) {
         // 列表增量重排期间先保留缓存，避免新页面到达前重复加载图片。
         if self.loaded_items.is_empty() && !self.loaded_html_images.is_empty() {
             return;
         }
-        let allowed_paths = self.html_image_paths_for_range(cache_range, display_priority);
+        let allowed_paths =
+            self.html_image_paths_for_range(cache_range, display_priority, simultaneous_display);
         let stale_paths = self
             .loaded_html_images
             .keys()
@@ -335,6 +337,7 @@ impl MainWindow {
         &self,
         range: Range<usize>,
         display_priority: ClipboardDisplayPriority,
+        simultaneous_display: SimultaneousDisplay,
     ) -> HashSet<PathBuf> {
         range
             .flat_map(|index| {
@@ -342,13 +345,13 @@ impl MainWindow {
                     .get(index)
                     .and_then(|history_id| self.loaded_items.get(history_id))
                     .into_iter()
-                    .filter_map(|item| {
-                        select_user_visible_previews_with_priority(
-                            &item.preview_options,
-                            &display_priority_roles(display_priority),
-                        )
-                        .into_iter()
-                        .next()
+                    .flat_map(|item| {
+                        simultaneous_display
+                            .select(
+                                &item.preview_options,
+                                &display_priority_roles(display_priority),
+                            )
+                            .into_iter()
                     })
                     .filter_map(|preview| preview.html_content)
                     .flat_map(|html| html_preview::local_image_paths(&html))
@@ -398,6 +401,8 @@ impl MainWindow {
         display_priority: ClipboardDisplayPriority,
         cx: &mut Context<Self>,
     ) {
+        let simultaneous_display =
+            SimultaneousDisplay::from_config(&crate::config_runtime::clipboard_config(cx));
         for index in range {
             let Some(item) = self
                 .list_order_ids
@@ -406,12 +411,14 @@ impl MainWindow {
             else {
                 continue;
             };
-            let Some(preview) = select_user_visible_previews_with_priority(
-                &item.preview_options,
-                &display_priority_roles(display_priority),
-            )
-            .into_iter()
-            .find(|p| p.content_kind == ContentKind::Image && p.image_source.is_some()) else {
+            let Some(preview) = simultaneous_display
+                .select(
+                    &item.preview_options,
+                    &display_priority_roles(display_priority),
+                )
+                .into_iter()
+                .find(|p| p.content_kind == ContentKind::Image && p.image_source.is_some())
+            else {
                 continue;
             };
             // 备选成功时也用首选格式的键，列表渲染才能取到同一张图。

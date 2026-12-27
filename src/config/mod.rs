@@ -1104,6 +1104,8 @@ pub struct ClipboardConfig {
     pub display_priority: ClipboardDisplayPriority,
     pub preview_priority: ClipboardPreviewPriority,
     pub preview_types: Vec<ClipboardPreviewType>,
+    /// 主窗口列表是否在按展示优先级展示的预览旁同时展示纯文本。
+    pub simultaneous_display_text: bool,
     pub preview_trigger: PreviewTrigger,
     pub hover_preview_delay_ms: u16,
     pub heat_scrollbar_enabled: bool,
@@ -1447,6 +1449,7 @@ impl Default for ClipboardConfig {
             display_priority: ClipboardDisplayPriority::default(),
             preview_priority: ClipboardPreviewPriority::default(),
             preview_types: ClipboardPreviewType::ALL.to_vec(),
+            simultaneous_display_text: false,
             preview_trigger: PreviewTrigger::default(),
             hover_preview_delay_ms: Self::HOVER_PREVIEW_DELAY_DEFAULT_MS,
             heat_scrollbar_enabled: true,
@@ -2335,10 +2338,16 @@ mod tests {
     use super::{
         ADAPTIVE_MAX_LINES_DEFAULT, ADAPTIVE_MAX_LINES_MAX, AppConfig, AppearanceConfig,
         AppearanceMode, CardItemGap, ClipboardDisplayPriority, ClipboardMouseBehavior,
-        ClipboardWindowPosition, InterfaceLanguage, ListItemHeight, ListItemStyle,
-        QuickPasteConfig, SoundPreset, TitlebarPosition, WINDOW_MATERIAL_OPACITY_DEFAULT,
-        WINDOW_MATERIAL_OPACITY_MAX, WindowMaterial,
+        ClipboardWindowPosition, InterfaceLanguage, ListItemHeight, ListItemStyle, SoundPreset,
+        TitlebarPosition, WINDOW_MATERIAL_OPACITY_DEFAULT, WINDOW_MATERIAL_OPACITY_MAX,
+        WindowMaterial,
     };
+
+    #[test]
+    fn simultaneous_display_text_defaults_to_disabled() {
+        let clipboard = super::ClipboardConfig::default().normalized();
+        assert!(!clipboard.simultaneous_display_text);
+    }
 
     #[test]
     fn screen_edge_positions_disable_edge_hide_without_changing_other_positions() {

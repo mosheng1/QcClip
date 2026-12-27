@@ -636,7 +636,7 @@ impl MainWindow {
                 record_gallery_image_use(&image_library, &path);
                 Ok::<_, crate::services::paste::PasteError>(())
             });
-            cx.spawn(async move |cx| {
+            cx.spawn(async move |_cx| {
                 if let Err(error) = task.await {
                     tracing::error!("粘贴图库图片失败：{error}");
                 }

@@ -511,15 +511,6 @@ pub(crate) fn shortcuts_config(cx: &App) -> ShortcutsConfig {
     cx.read_global::<ConfigRuntime, _>(|runtime, _| runtime.config.shortcuts.clone())
 }
 
-pub(crate) fn set_toggle_main_window_shortcut(
-    binding: Option<ShortcutBinding>,
-    cx: &mut App,
-) -> Result<bool, ConfigError> {
-    let mut shortcuts = shortcuts_config(cx);
-    shortcuts.toggle_main_window = binding;
-    set_shortcuts_config(shortcuts, cx)
-}
-
 pub(crate) fn set_shortcuts_config(
     shortcuts: ShortcutsConfig,
     cx: &mut App,

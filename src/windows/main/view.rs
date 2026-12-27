@@ -148,6 +148,7 @@ impl Render for MainWindow {
                     && appearance.item_display.info_visibility
                         == crate::config::ItemRegionVisibility::Always,
                 display_priority: clipboard.display_priority,
+                simultaneous_display: super::state::SimultaneousDisplay::from_config(&clipboard),
                 query_generation: self.query_generation,
             },
             !horizontal,
@@ -566,6 +567,7 @@ impl MainWindow {
                     && appearance.item_display.info_visibility
                         == crate::config::ItemRegionVisibility::Always,
                 display_priority: clipboard.display_priority,
+                simultaneous_display: super::state::SimultaneousDisplay::from_config(&clipboard),
                 query_generation: self.query_generation,
             },
             !clipboard.window_position.uses_horizontal_list(),

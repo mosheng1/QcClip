@@ -54,7 +54,7 @@ use crate::{
     ui::{hover_icon, html as html_preview, icon},
     windows::main::state::{
         FileListKey, ListDropTarget, ListItemLoadAnimation, ListLayoutCache, ListLayoutCacheKey,
-        ListReorderAnimation, ListStatus, MainWindow, display_priority_roles,
+        ListReorderAnimation, ListStatus, MainWindow, SimultaneousDisplay, display_priority_roles,
     },
     windows::main::{
         MainWindowService,
@@ -94,6 +94,7 @@ const PREVIEW_FONT_SCALE: f32 = 0.875;
 const PREVIEW_LINE_HEIGHT_SCALE: f32 = 1.25;
 const META_ROW_HEIGHT_SCALE: f32 = 1.25;
 const ROW_VERTICAL_PADDING_SCALE: f32 = 0.5;
+const SIMULTANEOUS_PREVIEW_GAP_PX: f32 = 3.0;
 const MAX_ROW_BORDER_WIDTH: f32 = 2.0;
 const CARD_HORIZONTAL_INSET: f32 = 8.0;
 const CARD_RADIUS: f32 = 8.0;
@@ -125,7 +126,7 @@ struct ListItemDrag {
     item: ClipboardListItem,
     metrics: ListItemMetrics,
     list_item_style: ListItemStyle,
-    display_preview: Option<FormatPreview>,
+    display_previews: Vec<FormatPreview>,
     image: Option<LoadedImagePreview>,
     source_app_icon: Option<Arc<RenderImage>>,
     file_list: Option<Entity<FileListView>>,
@@ -172,7 +173,7 @@ struct ClipboardRowContent {
     list_item_style: ListItemStyle,
     display_priority: ClipboardDisplayPriority,
     preview_priority: ClipboardDisplayPriority,
-    display_preview: Option<FormatPreview>,
+    display_previews: Vec<FormatPreview>,
     html_images: HashMap<PathBuf, Arc<RenderImage>>,
     image: Option<LoadedImagePreview>,
     source_app_icon: Option<Arc<RenderImage>>,
@@ -208,7 +209,7 @@ impl Render for ClipboardRowView {
                     content.list_item_style,
                     content.display_priority,
                     content.preview_priority,
-                    content.display_preview.clone(),
+                    content.display_previews.clone(),
                     &content.html_images,
                     content.image.clone(),
                     content.source_app_icon.clone(),
@@ -402,6 +403,7 @@ pub fn render(
     let clipboard = crate::config_runtime::clipboard_config(cx);
     let display_priority = clipboard.display_priority;
     let preview_priority = clipboard.preview_priority.resolve(display_priority);
+    let simultaneous_display = SimultaneousDisplay::from_config(&clipboard);
     match list_status {
         ListStatus::Ready => render_rows(
             active_tab,
@@ -426,6 +428,7 @@ pub fn render(
             appearance.card_item_gap,
             display_priority,
             preview_priority,
+            simultaneous_display,
             toolbar_bottom,
             toolbar_dragging,
             window,
@@ -614,6 +617,7 @@ fn render_rows(
     card_item_gap: CardItemGap,
     display_priority: ClipboardDisplayPriority,
     preview_priority: ClipboardDisplayPriority,
+    simultaneous_display: SimultaneousDisplay,
     toolbar_bottom: Pixels,
     toolbar_dragging: bool,
     window: &mut Window,
@@ -679,6 +683,7 @@ fn render_rows(
         show_info_row: metrics.show_meta && metrics.info_row_progress > 0.0,
         show_horizontal_header,
         display_priority,
+        simultaneous_display,
         query_generation,
         // 标签行会改变条目高度，固定预览行数也需在内容更新后重新计算布局。
         layout_generation: list_layout_generation,
@@ -705,12 +710,18 @@ fn render_rows(
         let measured_row_height = history_id
             .and_then(|history_id| loaded_items.get(&history_id))
             .map(|item| {
-                let file_count = file_list_view_for_item(item, display_priority, file_list_views)
-                    .map(|view| view.read(cx).path_count());
+                let file_count = file_list_view_for_item(
+                    item,
+                    display_priority,
+                    simultaneous_display,
+                    file_list_views,
+                )
+                .map(|view| view.read(cx).path_count());
                 metrics
                     .for_item(
                         item,
                         display_priority,
+                        simultaneous_display,
                         html_images,
                         file_count,
                         preview_width,
@@ -778,12 +789,17 @@ fn render_rows(
             let base = loaded_items
                 .get(history_id)
                 .map(|item| {
-                    let file_count =
-                        file_list_view_for_item(item, display_priority, file_list_views)
-                            .map(|view| view.read(cx).path_count());
+                    let file_count = file_list_view_for_item(
+                        item,
+                        display_priority,
+                        simultaneous_display,
+                        file_list_views,
+                    )
+                    .map(|view| view.read(cx).path_count());
                     metrics.for_item(
                         item,
                         display_priority,
+                        simultaneous_display,
                         html_images,
                         file_count,
                         preview_width,
@@ -826,25 +842,22 @@ fn render_rows(
                             let item_history_id = item.history_id;
                             let is_drag_placeholder = this.is_list_drag_source(item.history_id);
                             let preferred_roles = display_priority_roles(display_priority);
-                            let display_preview = select_user_visible_previews_with_priority(
-                                &item.preview_options,
-                                &preferred_roles,
-                            )
-                            .into_iter()
-                            .next();
-                            let image = display_preview.as_ref().and_then(|preview| {
-                                if preview.content_kind != ContentKind::Image {
-                                    return None;
-                                }
-                                preview.image_source.as_ref().and_then(|_| {
+                            let display_previews = simultaneous_display
+                                .select(&item.preview_options, &preferred_roles);
+                            let image = display_previews
+                                .iter()
+                                .find(|preview| {
+                                    preview.content_kind == ContentKind::Image
+                                        && preview.image_source.is_some()
+                                })
+                                .and_then(|preview| {
                                     this.image_for(
                                         item.item_id,
                                         &preview.format_namespace,
                                         &preview.format_key,
                                     )
-                                })
-                            });
-                            let file_list = display_preview.as_ref().and_then(|preview| {
+                                });
+                            let file_list = display_previews.first().and_then(|preview| {
                                 if preview.format_kind != FormatKind::FileList
                                     || preview.content_kind != ContentKind::FileList
                                 {
@@ -869,6 +882,7 @@ fn render_rows(
                                 .for_item(
                                     &item,
                                     display_priority,
+                                    simultaneous_display,
                                     &this.loaded_html_images,
                                     file_count,
                                     available_preview_width(
@@ -912,7 +926,7 @@ fn render_rows(
                                         list_item_style,
                                         display_priority,
                                         preview_priority,
-                                        display_preview,
+                                        display_previews,
                                         html_images: this.loaded_html_images.clone(),
                                         image,
                                         source_app_icon,
@@ -975,7 +989,12 @@ fn render_rows(
                         .min(this.total_item_count);
                 this.trim_loaded_items(retained.clone());
                 this.trim_image_cache(retained.clone(), Some(window));
-                this.trim_html_image_cache(cache_range.clone(), display_priority, Some(window));
+                this.trim_html_image_cache(
+                    cache_range.clone(),
+                    display_priority,
+                    simultaneous_display,
+                    Some(window),
+                );
                 this.trim_application_icon_cache(retained.clone(), Some(window));
                 this.trim_file_list_cache(retained, window, cx);
                 this.ensure_images_for_range(
@@ -1903,17 +1922,6 @@ fn image_meta_byte_length(
     })
 }
 
-fn list_display_text(text: &str) -> String {
-    // GPUI 按 LF 分行；只等长替换独立的 CR，保留 CRLF 和搜索高亮的字节偏移。
-    let mut display = text.to_owned();
-    for (index, _) in text.match_indices('\r') {
-        if !text[index + 1..].starts_with('\n') {
-            display.replace_range(index..index + 1, "\n");
-        }
-    }
-    display
-}
-
 fn fit_search_excerpt(
     hit: &mut Arc<SearchExcerpt>,
     lines: usize,
@@ -2026,7 +2034,7 @@ fn render_item_surface<T>(
     selection_number: Option<usize>,
     metrics: ListItemMetrics,
     list_item_style: ListItemStyle,
-    display_preview: Option<&FormatPreview>,
+    display_previews: &[FormatPreview],
     html_images: &HashMap<PathBuf, Arc<RenderImage>>,
     image: Option<LoadedImagePreview>,
     source_app_icon: Option<Arc<RenderImage>>,
@@ -2042,6 +2050,7 @@ fn render_item_surface<T>(
     let translator = i18n::translator(cx);
     let appearance = config_runtime::appearance_config(cx);
     let display = appearance.item_display;
+    let display_preview = display_previews.first();
     let row_hover_group = format!("clipboard-row-hover-{}", item.history_id);
     let excerpt = item.search_excerpt.as_deref();
     let note_only = metrics.shows_only_note(&item.note_text) && excerpt.is_none_or(|e| e.note);
@@ -2195,7 +2204,7 @@ fn render_item_surface<T>(
         .overflow_hidden()
         .text_color(cx.theme().foreground);
     let highlighted = |excerpt: &SearchExcerpt| {
-        gpui::StyledText::new(list_display_text(&excerpt.text)).with_highlights(
+        gpui::StyledText::new(excerpt.text.clone()).with_highlights(
             excerpt.highlights.iter().cloned().map(|range| {
                 (
                     range,
@@ -2208,7 +2217,122 @@ fn render_item_surface<T>(
             }),
         )
     };
-    if let Some(hit) = excerpt.filter(|hit| show_preview_excerpt(hit, note_only, display_preview)) {
+    let render_pane = |preview: &FormatPreview, image: Option<LoadedImagePreview>| -> gpui::Div {
+        if let Some(loaded) = image {
+            return div()
+                .flex_none()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .when(metrics.horizontal, |view| {
+                    view.flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .bg(theme.background)
+                })
+                .child(
+                    img(loaded.image)
+                        .h(content_metrics.preview_height)
+                        .w_auto()
+                        .max_w_full()
+                        .max_h(content_metrics.preview_height)
+                        .min_w_0()
+                        .min_h_0()
+                        .object_fit(ObjectFit::Contain),
+                );
+        }
+        let pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .overflow_hidden();
+        if preview.role() == FormatRole::Html
+            && let Some(html) = preview.html_content.as_deref()
+        {
+            let html_background = if drag_preview {
+                gpui::transparent_black()
+            } else {
+                theme.background
+            };
+            return pane
+                .bg(html_background)
+                .child(html_preview::render_with_images_and_max_lines(
+                    html,
+                    metrics.preview_font_size,
+                    metrics.preview_line_height,
+                    translator.translate("main.format.image_html"),
+                    html_images,
+                    None,
+                    // 自适应行高按固定的图片上限估算高度，渲染时必须使用同一上限。
+                    if metrics.height == ListItemHeight::Adaptive {
+                        ADAPTIVE_IMAGE_PREVIEW_LINES
+                    } else {
+                        content_metrics.preview_line_count
+                    },
+                    appearance
+                        .adaptive_html_text_color
+                        .then_some(html_preview::HtmlColors {
+                            background: theme.background,
+                            foreground: theme.foreground,
+                        }),
+                ));
+        }
+        if preview.role() == FormatRole::PlainText
+            && preview.text.trim() == preview.text
+            && let Some(color) = preview_color(Some(preview))
+        {
+            return pane.child(
+                div()
+                    .w_full()
+                    .h(metrics.preview_line_height)
+                    .flex()
+                    .items_center()
+                    .gap(metrics.rem_size * 0.375)
+                    .child(color_swatch(
+                        color,
+                        metrics.preview_line_height,
+                        theme.border,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(metrics.preview_font_size)
+                            .line_height(metrics.preview_line_height)
+                            .text_color(if show_note_header {
+                                theme.muted_foreground
+                            } else {
+                                theme.foreground
+                            })
+                            .child(preview.text.clone()),
+                    ),
+            );
+        }
+        pane.text_size(metrics.preview_font_size)
+            .line_height(metrics.preview_line_height)
+            .line_clamp(content_metrics.preview_line_count)
+            .text_color(if show_note_header {
+                theme.muted_foreground
+            } else {
+                theme.foreground
+            })
+            .child(
+                if preview.format_kind == FormatKind::FileList && preview.text.starts_with("files:")
+                {
+                    context_menu::format_label(preview, &translator)
+                } else {
+                    preview.text.clone()
+                },
+            )
+    };
+    if display_previews.len() <= 1
+        && let Some(hit) =
+            excerpt.filter(|hit| show_preview_excerpt(hit, note_only, display_preview))
+    {
         preview = preview
             .text_size(metrics.preview_font_size)
             .line_height(metrics.preview_line_height)
@@ -2223,7 +2347,7 @@ fn render_item_surface<T>(
                 .text_size(metrics.preview_font_size)
                 .line_height(metrics.preview_line_height)
                 .line_clamp(metrics.preview_line_count)
-                .child(list_display_text(&item.note_text)),
+                .child(item.note_text.clone()),
         );
     } else if let Some(file_list) = file_list {
         if show_note_header && metrics.height != ListItemHeight::Adaptive {
@@ -2236,6 +2360,28 @@ fn render_item_surface<T>(
         } else {
             preview = preview.child(file_list);
         }
+    } else if display_previews.len() > 1 {
+        let gap = px(SIMULTANEOUS_PREVIEW_GAP_PX);
+        let image_preview_index = display_previews.iter().position(|preview| {
+            preview.content_kind == ContentKind::Image && preview.image_source.is_some()
+        });
+        let mut panes = div()
+            .w_full()
+            .h(content_metrics.preview_height)
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(gap)
+            .overflow_hidden();
+        for (index, preview) in display_previews.iter().enumerate() {
+            let pane_image = (image_preview_index == Some(index))
+                .then(|| image.clone())
+                .flatten();
+            panes = panes.child(render_pane(preview, pane_image));
+        }
+        preview = preview.child(panes);
     } else if let Some(loaded) = image {
         preview = preview.child(
             div()
@@ -2342,10 +2488,10 @@ fn render_item_surface<T>(
                         {
                             context_menu::format_label(preview, &translator)
                         } else {
-                            list_display_text(&preview.text)
+                            preview.text.clone()
                         }
                     })
-                    .unwrap_or_else(|| list_display_text(&item.preview_text)),
+                    .unwrap_or_else(|| item.preview_text.clone()),
             );
     }
 
@@ -2811,7 +2957,7 @@ fn render_drag_preview(
         drag.selection_number,
         drag.metrics,
         drag.list_item_style,
-        drag.display_preview.as_ref(),
+        &drag.display_previews,
         html_images,
         drag.image.clone(),
         drag.source_app_icon.clone(),
@@ -3235,7 +3381,7 @@ fn render_row(
     list_item_style: ListItemStyle,
     display_priority: ClipboardDisplayPriority,
     preview_priority: ClipboardDisplayPriority,
-    display_preview: Option<FormatPreview>,
+    display_previews: Vec<FormatPreview>,
     html_images: &HashMap<PathBuf, Arc<RenderImage>>,
     image: Option<LoadedImagePreview>,
     source_app_icon: Option<Arc<RenderImage>>,
@@ -3258,7 +3404,7 @@ fn render_row(
     let drag_image = image.clone();
     let drag_source_app_icon = source_app_icon.clone();
     let drag_file_list = file_list.clone();
-    let drag_display_preview = display_preview.clone();
+    let drag_display_previews = display_previews.clone();
     let row_id = item.history_id;
     let hover_group = format!("clipboard-item-hover-{row_id}");
     let row_group = if list_item_style == ListItemStyle::Card {
@@ -3269,8 +3415,9 @@ fn render_row(
     let main_window = cx.entity();
     let hover_actions =
         render_hover_actions(&item, active_tab, hover_allowed, multi_selection_active, cx);
-    if let Some(hit) = &mut item.search_excerpt
-        && (hit.note || show_preview_excerpt(hit, false, display_preview.as_ref()))
+    if display_previews.len() <= 1
+        && let Some(hit) = &mut item.search_excerpt
+        && (hit.note || show_preview_excerpt(hit, false, display_previews.first()))
     {
         let has_header = !item.note_text.is_empty() && !metrics.shows_only_note(&item.note_text);
         let lines = if hit.note && has_header {
@@ -3299,7 +3446,7 @@ fn render_row(
         selection_number,
         metrics,
         list_item_style,
-        display_preview.as_ref(),
+        &display_previews,
         html_images,
         image,
         source_app_icon,
@@ -3403,7 +3550,7 @@ fn render_row(
             item: item.clone(),
             metrics,
             list_item_style,
-            display_preview: drag_display_preview,
+            display_previews: drag_display_previews,
             image: drag_image,
             source_app_icon: drag_source_app_icon,
             file_list: drag_file_list,
@@ -4675,19 +4822,6 @@ pub(in crate::windows::main) mod tests {
         );
 
         assert_eq!(lines, 2);
-    }
-
-    #[gpui::test]
-    fn list_preview_counts_standalone_cr_as_a_line_break(cx: &mut gpui::TestAppContext) {
-        cx.add_empty_window().update(|window, _| {
-            let text = "第一行\n第二行\r\n第三行\r第四行";
-            assert_eq!(
-                super::list_display_text(text),
-                "第一行\n第二行\r\n第三行\n第四行"
-            );
-            let lines = super::measure_text_lines(text, px(420.), px(16.), 8, window);
-            assert_eq!(lines, 4);
-        });
     }
 
     #[test]

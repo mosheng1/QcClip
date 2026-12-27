@@ -288,6 +288,34 @@ impl ListItemMetrics {
             .unwrap_or(DEFAULT_ADAPTIVE_PREVIEW_LINES.min(self.adaptive_max_lines));
         self.with_preview_line_count(preview_line_count)
     }
+
+    fn for_previews(
+        self,
+        previews: &[FormatPreview],
+        html_images: &HashMap<PathBuf, Arc<RenderImage>>,
+        available_width: Pixels,
+        window: &Window,
+    ) -> Self {
+        if self.height != ListItemHeight::Adaptive {
+            return self;
+        }
+        let gap = px(SIMULTANEOUS_PREVIEW_GAP_PX);
+        let count = previews.len().max(1) as f32;
+        let pane_width =
+            px(((f32::from(available_width) - f32::from(gap) * (count - 1.0)) / count).max(1.0));
+        let mut previews = previews.iter();
+        let Some(first) = previews.next() else {
+            return self;
+        };
+        let mut best = self.for_preview(Some(first), html_images, None, pane_width, window);
+        for preview in previews {
+            let candidate = self.for_preview(Some(preview), html_images, None, pane_width, window);
+            if candidate.preview_height > best.preview_height {
+                best = candidate;
+            }
+        }
+        best
+    }
 }
 
 pub(super) fn estimate_text_lines(
@@ -333,13 +361,12 @@ pub(super) fn measure_text_lines(
     max_lines: usize,
     window: &Window,
 ) -> usize {
-    let text: SharedString = list_display_text(text).into();
     let text_style = window.text_style();
     let runs = [text_style.to_run(text.len())];
     window
         .text_system()
         .shape_text(
-            text.clone(),
+            text.to_owned().into(),
             font_size,
             &runs,
             Some(available_width),
@@ -351,7 +378,7 @@ pub(super) fn measure_text_lines(
                 max_lines,
             )
         })
-        .unwrap_or_else(|_| estimate_text_lines(&text, available_width, font_size, max_lines))
+        .unwrap_or_else(|_| estimate_text_lines(text, available_width, font_size, max_lines))
 }
 
 pub(super) fn shaped_line_count(
@@ -395,16 +422,25 @@ pub(super) fn available_preview_width_with_card_inset(
         .max(1.0))
 }
 
-pub(super) fn item_preview(
+pub(super) fn item_previews(
     item: &ClipboardListItem,
     display_priority: ClipboardDisplayPriority,
-) -> Option<FormatPreview> {
-    select_user_visible_previews_with_priority(
+    simultaneous_display: SimultaneousDisplay,
+) -> Vec<FormatPreview> {
+    simultaneous_display.select(
         &item.preview_options,
         &display_priority_roles(display_priority),
     )
-    .into_iter()
-    .next()
+}
+
+pub(super) fn item_preview(
+    item: &ClipboardListItem,
+    display_priority: ClipboardDisplayPriority,
+    simultaneous_display: SimultaneousDisplay,
+) -> Option<FormatPreview> {
+    item_previews(item, display_priority, simultaneous_display)
+        .into_iter()
+        .next()
 }
 
 pub(super) fn resolve_row_height(
@@ -516,6 +552,7 @@ impl ListItemMetrics {
         self,
         item: &ClipboardListItem,
         display_priority: ClipboardDisplayPriority,
+        simultaneous_display: SimultaneousDisplay,
         html_images: &HashMap<PathBuf, Arc<RenderImage>>,
         file_count: Option<usize>,
         available_width: Pixels,
@@ -524,6 +561,7 @@ impl ListItemMetrics {
         self.for_item_preview(
             item,
             display_priority,
+            simultaneous_display,
             html_images,
             file_count,
             available_width,
@@ -553,6 +591,7 @@ impl ListItemMetrics {
         self,
         item: &ClipboardListItem,
         display_priority: ClipboardDisplayPriority,
+        simultaneous_display: SimultaneousDisplay,
         html_images: &HashMap<PathBuf, Arc<RenderImage>>,
         file_count: Option<usize>,
         available_width: Pixels,
@@ -561,13 +600,15 @@ impl ListItemMetrics {
         if self.horizontal {
             return self;
         }
-        let preview = item_preview(item, display_priority);
+        let previews = item_previews(item, display_priority, simultaneous_display);
+        let preview = previews.first();
         let note_only = self.shows_only_note(&item.note_text);
         let has_header = !item.note_text.is_empty() && !note_only;
-        if let Some(hit) = item
-            .search_excerpt
-            .as_ref()
-            .filter(|hit| super::show_preview_excerpt(hit, note_only, preview.as_ref()))
+        if previews.len() <= 1
+            && let Some(hit) = item
+                .search_excerpt
+                .as_ref()
+                .filter(|hit| super::show_preview_excerpt(hit, note_only, preview))
         {
             // 搜索摘要和原文开头可能完全不同，用预设上限排版，不能沿用原文行数。
             let header_lines = usize::from(has_header);
@@ -606,13 +647,11 @@ impl ListItemMetrics {
                 window,
             ));
         }
-        let metrics = self.for_preview(
-            preview.as_ref(),
-            html_images,
-            file_count,
-            available_width,
-            window,
-        );
+        let metrics = if previews.len() > 1 {
+            self.for_previews(&previews, html_images, available_width, window)
+        } else {
+            self.for_preview(preview, html_images, file_count, available_width, window)
+        };
         if has_header && self.height == ListItemHeight::Adaptive {
             metrics.with_preview_height(
                 metrics.preview_height + metrics.preview_line_height,
@@ -920,6 +959,7 @@ mod note_tests {
                 base.for_item(
                     item,
                     ClipboardDisplayPriority::default(),
+                    SimultaneousDisplay::default(),
                     &HashMap::new(),
                     None,
                     px(420.0),
@@ -996,9 +1036,10 @@ mod note_tests {
 pub(super) fn file_list_view_for_item<'a>(
     item: &ClipboardListItem,
     display_priority: ClipboardDisplayPriority,
+    simultaneous_display: SimultaneousDisplay,
     file_list_views: &'a HashMap<FileListKey, Entity<FileListView>>,
 ) -> Option<&'a Entity<FileListView>> {
-    let preview = item_preview(item, display_priority)?;
+    let preview = item_preview(item, display_priority, simultaneous_display)?;
     if preview.format_kind != FormatKind::FileList
         || preview.content_kind != ContentKind::FileList
         || preview.image_source.is_none()

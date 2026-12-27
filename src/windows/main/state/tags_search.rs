@@ -570,6 +570,7 @@ impl MainWindow {
                     cx.notify();
                 }
                 InputEvent::Blur => {
+                    this.search_auto_focused = false;
                     if let Err(error) = crate::services::focus::restore_previous_focus_for(window) {
                         tracing::error!("输入框失去焦点时恢复窗口焦点失败：{error}");
                     }
@@ -669,7 +670,9 @@ impl MainWindow {
         if clipboard.auto_clear_search {
             self.clear_search_input(window, cx);
         }
+        self.search_auto_focused = false;
         if clipboard.auto_focus_search {
+            self.search_auto_focused = true;
             self.focus_search_input(window, cx);
         }
         cx.notify();
@@ -688,6 +691,7 @@ impl MainWindow {
         } else if self.search_expanded && input_focused {
             window.blur(cx);
         } else {
+            self.search_auto_focused = false;
             self.focus_search_input(window, cx);
             return;
         }

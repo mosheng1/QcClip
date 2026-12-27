@@ -1,7 +1,6 @@
-#![cfg_attr(
-    all(target_os = "windows", qcclip_release_gui),
-    windows_subsystem = "windows"
-)]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+// gpui 和 rustc 各自嵌入了 Windows 清单，MinGW ld 合并时的多条清单告警无害。
+#![allow(linker_messages)]
 
 extern crate gpui_kit as gpui;
 

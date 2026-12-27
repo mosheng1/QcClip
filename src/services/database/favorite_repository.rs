@@ -426,6 +426,7 @@ impl FavoriteRepository {
         Ok(item_ids)
     }
 
+    #[cfg(test)]
     pub fn query(&self, query: &HistoryQuery) -> Result<Vec<HistoryListRecord>, HistoryQueryError> {
         self.query_internal(query, None, None)
     }
@@ -1375,7 +1376,7 @@ mod tests {
             .expect_err("不存在的标签不应写入内容");
         assert!(matches!(
             missing_tag,
-            super::super::TagItemWriteError::Sql(_)
+            super::super::tag_repository::TagItemWriteError::Sql(_)
         ));
         let connection = database.connect().expect("无法连接数据库");
         assert_eq!(

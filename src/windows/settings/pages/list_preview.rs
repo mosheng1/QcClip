@@ -309,6 +309,25 @@ impl SettingsWindowView {
             },
             cx,
         );
+        let simultaneous_display_switch =
+            Switch::new("settings-clipboard-simultaneous-display-text")
+                .large()
+                .checked(clipboard.simultaneous_display_text)
+                .accessibility_label(
+                    translator.translate("settings.clipboard.simultaneous_display"),
+                )
+                .on_click({
+                    let view = view.clone();
+                    let save_error = clipboard_save_error.clone();
+                    move |checked, _, cx| {
+                        persist_clipboard_change(
+                            view.clone(),
+                            move |clipboard| clipboard.simultaneous_display_text = *checked,
+                            save_error.clone(),
+                            cx,
+                        );
+                    }
+                });
         let preview_priority_items = ClipboardPreviewPriority::ALL
             .into_iter()
             .map(|priority| {
@@ -579,6 +598,18 @@ impl SettingsWindowView {
             .child(
                 self.setting_row(
                     theme,
+                    translator.translate("settings.clipboard.simultaneous_display"),
+                    Some(
+                        translator
+                            .translate("settings.clipboard.simultaneous_display_description")
+                            .into(),
+                    ),
+                    simultaneous_display_switch,
+                ),
+            )
+            .child(
+                self.setting_row(
+                    theme,
                     translator.translate("settings.personalization.adaptive_html_text_color"),
                     Some(
                         translator
@@ -734,6 +765,7 @@ impl SettingsWindowView {
 fn reset_list_preview_clipboard_fields(clipboard: &mut ClipboardConfig) {
     let default = ClipboardConfig::default();
     clipboard.display_priority = default.display_priority;
+    clipboard.simultaneous_display_text = default.simultaneous_display_text;
     clipboard.heat_scrollbar_enabled = default.heat_scrollbar_enabled;
     clipboard.preview_trigger = default.preview_trigger;
     clipboard.hover_preview_delay_ms = default.hover_preview_delay_ms;

@@ -1031,6 +1031,8 @@
   "settings.clipboard.window_position.screen_bottom_center": "屏幕下边缘",
   "settings.clipboard.display_priority": "展示优先级",
   "settings.clipboard.display_priority_description": "当一份内容包含多种格式时，按此顺序选择列表预览格式。",
+  "settings.clipboard.simultaneous_display": "同时展示文本",
+  "settings.clipboard.simultaneous_display_description": "在主窗口列表中同时展示纯文本与其他格式，并按展示优先级从左到右排列。",
   "settings.clipboard.preview_priority": "预览优先级",
   "settings.clipboard.preview_priority_description": "条目包含多种格式时，按此顺序选择预览格式。",
   "settings.clipboard.preview_types": "预览类型",

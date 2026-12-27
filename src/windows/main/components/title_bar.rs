@@ -123,6 +123,7 @@ pub fn render(
                     .hover(|this| this.bg(theme.secondary_hover))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.search_auto_focused = false;
                         search_input_for_clear.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                             input.focus(window, cx);
@@ -172,6 +173,9 @@ pub fn render(
             .capture_any_mouse_down(
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.window_drag_start = None;
+                    if event.button == MouseButton::Left {
+                        this.search_auto_focused = false;
+                    }
                     if event.button != MouseButton::Left || window.is_window_active() {
                         return;
                     }

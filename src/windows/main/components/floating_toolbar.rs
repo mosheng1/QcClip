@@ -47,7 +47,7 @@ fn spring<T: gpui::SpringTarget>(target: T) -> SpringAnimation<T> {
 /// 没有可显示的功能按钮时工具栏整体隐藏。
 pub fn render(
     bottom: Pixels,
-    is_dragging: bool,
+    _is_dragging: bool,
     show_new_favorite: bool,
     scroll_handle: &VirtualListScrollHandle,
     cx: &mut Context<MainWindow>,

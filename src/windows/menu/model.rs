@@ -181,6 +181,7 @@ impl DropdownItem {
         self
     }
 
+    #[cfg(test)]
     pub fn disabled(mut self) -> Self {
         self.enabled = false;
         self

@@ -1,5 +1,10 @@
 /// 提取 CF_HTML 中真正用于展示的 HTML 片段。
 pub fn fragment(input: &str) -> &str {
+    // 部分应用（如 WPS）写入的偏移量会偏移一个字节，标记能精确圈定片段，优先使用。
+    if let Some(fragment) = marker_fragment(input) {
+        return fragment;
+    }
+
     let header_end = cf_html_header_end(input);
 
     if let Some(header_end) = header_end {
@@ -8,12 +13,8 @@ pub fn fragment(input: &str) -> &str {
         if let (Some(start), Some(end)) = (start, end)
             && let Some(fragment) = slice_by_offsets(input, start, end)
         {
-            return marker_fragment(fragment).unwrap_or(fragment);
+            return fragment;
         }
-    }
-
-    if let Some(fragment) = marker_fragment(input) {
-        return fragment;
     }
 
     // 偏移头损坏时仍去除头部，尽量让后续 HTML 解析有机会恢复内容。
@@ -370,6 +371,40 @@ mod tests {
             fragment("<html><!--StartFragment--><b>内容</b><!--EndFragment--></html>"),
             "<b>内容</b>"
         );
+    }
+
+    #[test]
+    fn cf_html_offsets_are_used_without_markers() {
+        let body = "<html><body><p>彩色文本</p></body></html>";
+        let start_html = 105;
+        let start_fragment = start_html + body.find("<p>").unwrap();
+        let end_fragment = start_html + body.find("</p>").unwrap() + "</p>".len();
+        let header = format!(
+            "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n",
+            end_html = start_html + body.len(),
+        );
+        assert_eq!(header.len(), start_html);
+        let input = format!("{header}{body}");
+
+        assert_eq!(fragment(&input), "<p>彩色文本</p>");
+    }
+
+    #[test]
+    fn cf_html_markers_win_over_misaligned_offsets() {
+        let body = "<html><body>\r\n<!--StartFragment-->\r\n<table border=0 cellpadding=0></table>\r\n<!--EndFragment-->\r\n</body></html>";
+        let start_html = 105;
+        let start_fragment = start_html + body.find("<table").unwrap() + 1;
+        let end_fragment = start_html + body.find("<!--EndFragment-->").unwrap();
+        let header = format!(
+            "Version:1.0\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n",
+            end_html = start_html + body.len(),
+        );
+        assert_eq!(header.len(), start_html);
+        let input = format!("{header}{body}");
+
+        let extracted = fragment(&input);
+        assert!(extracted.contains("<table border=0 cellpadding=0></table>"));
+        assert!(!extracted.contains("StartFragment"));
     }
 
     #[test]

@@ -639,6 +639,13 @@ fn read_clipboard(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Cl
             default.preview_types,
             warnings,
         ),
+        simultaneous_display_text: read_field(
+            object,
+            "simultaneousDisplayText",
+            "clipboard.simultaneousDisplayText",
+            default.simultaneous_display_text,
+            warnings,
+        ),
         preview_trigger: if object.contains_key("previewTrigger") {
             read_field(
                 object,

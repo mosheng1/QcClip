@@ -1,5 +1,6 @@
+#[cfg(test)]
+use std::collections::HashSet;
 use std::{
-    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -83,6 +84,7 @@ pub struct PendingBlob {
     compression: BlobCompression,
 }
 
+#[cfg(test)]
 impl PendingBlob {
     pub fn sha256(&self) -> &[u8; 32] {
         &self.sha256
@@ -93,6 +95,7 @@ impl PendingBlob {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReconcileReport {
     pub pending_files_removed: usize,
@@ -367,6 +370,7 @@ impl RawBlobStore {
         self.verify_file(&path, blob.byte_length, &blob.sha256, blob.compression())
     }
 
+    #[cfg(test)]
     pub fn reconcile(&self, referenced_blobs: &[RawBlob]) -> Result<ReconcileReport, RawBlobError> {
         let _operation =
             data_runtime::begin_operation().map_err(|_| RawBlobError::DataSwitching)?;

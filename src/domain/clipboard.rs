@@ -134,6 +134,29 @@ pub fn select_user_visible_previews_with_priority(
     )
 }
 
+/// 主窗口列表要展示的预览：默认只展示优先级最高的一个；
+/// 开启同时展示文本后，若主预览不是纯文本则追加纯文本预览。
+pub fn select_list_display_previews(
+    previews: &[FormatPreview],
+    preferred_roles: &[FormatRole],
+    simultaneous_display_text: bool,
+) -> Vec<FormatPreview> {
+    let visible = select_user_visible_previews_with_priority(previews, preferred_roles);
+    let Some(primary) = visible.first().cloned() else {
+        return Vec::new();
+    };
+    if simultaneous_display_text
+        && primary.role() != FormatRole::PlainText
+        && let Some(text) = visible
+            .iter()
+            .find(|preview| preview.role() == FormatRole::PlainText)
+            .cloned()
+    {
+        return vec![primary, text];
+    }
+    vec![primary]
+}
+
 pub fn select_user_visible_previews_with_priority_and_allowed_roles(
     previews: &[FormatPreview],
     preferred_roles: &[FormatRole],
@@ -274,6 +297,7 @@ fn preview_priority(preview: &FormatPreview) -> u8 {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum CaptureState {
     Pending,
@@ -281,6 +305,7 @@ pub enum CaptureState {
     Corrupt,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum OriginKind {
     Captured,
@@ -290,6 +315,7 @@ pub enum OriginKind {
     Synced,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClipboardItem {
     pub id: ClipboardItemId,
@@ -307,6 +333,7 @@ pub struct ClipboardItem {
     pub total_bytes: u64,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClipboardHistory {
     pub id: HistoryItemId,
@@ -367,6 +394,7 @@ pub struct ClipboardListItem {
 }
 
 impl ClipboardListItem {
+    #[cfg(test)]
     pub fn from_models(item: &ClipboardItem, history: &ClipboardHistory) -> Self {
         Self {
             search_excerpt: None,
@@ -554,6 +582,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["CF_DIBV5"]
         );
+    }
+
+    #[test]
+    fn simultaneous_display_only_adds_plain_text_preview() {
+        let previews = vec![
+            preview("CF_UNICODETEXT", FormatKind::Text, 0, true),
+            preview("registered:HTML Format", FormatKind::Html, 1, true),
+            preview("CF_DIBV5", FormatKind::Image, 2, true),
+        ];
+        let preferred = [FormatRole::Image, FormatRole::PlainText, FormatRole::Html];
+
+        let single = select_list_display_previews(&previews, &preferred, false);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].format_key, "CF_DIBV5");
+
+        let selected = select_list_display_previews(&previews, &preferred, true);
+        assert_eq!(
+            selected
+                .iter()
+                .map(|preview| preview.format_key.as_str())
+                .collect::<Vec<_>>(),
+            ["CF_DIBV5", "CF_UNICODETEXT"]
+        );
+
+        let text_first = [FormatRole::PlainText, FormatRole::Image, FormatRole::Html];
+        let already_text = select_list_display_previews(&previews, &text_first, true);
+        assert_eq!(already_text.len(), 1);
+        assert_eq!(already_text[0].format_key, "CF_UNICODETEXT");
     }
 
     #[test]

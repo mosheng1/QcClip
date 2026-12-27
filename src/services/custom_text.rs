@@ -510,6 +510,7 @@ impl CustomTextService {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn create_manual_text(&self, text: &str) -> Result<HistoryItemId, CustomTextError> {
         self.create_manual_text_with_tags(text, &[])
     }
@@ -522,6 +523,7 @@ impl CustomTextService {
         self.create_manual_text_with_favorite_and_tags(text, false, tag_ids)
     }
 
+    #[cfg(test)]
     pub fn create_manual_text_and_favorite(
         &self,
         text: &str,

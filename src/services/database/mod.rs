@@ -13,7 +13,7 @@ mod tag_repository;
 #[cfg(test)]
 pub(crate) use connection::DatabaseConnection;
 pub use connection::{Database, DatabaseError};
-pub use favorite_repository::{FavoriteDeleteError, FavoriteReorderError, FavoriteRepository};
+pub use favorite_repository::{FavoriteReorderError, FavoriteRepository};
 pub(crate) use history_repository::CleanupPreview;
 pub use history_repository::{
     HistoryCleanupError, HistoryCleanupReport, HistoryDeleteError, HistoryReorderError,
@@ -26,6 +26,5 @@ pub(crate) use models::{CURRENT_SCHEMA_VERSION, DATABASE_WRITE_VERSION};
 pub use note_repository::NoteRepository;
 pub use query::HistoryQueryError;
 pub use tag_repository::{
-    TagCreateError, TagDeleteError, TagItemDeleteError, TagItemWriteError, TagQueryError,
-    TagReorderError, TagRepository, TagUpdateError,
+    TagCreateError, TagDeleteError, TagQueryError, TagRepository, TagUpdateError,
 };

@@ -10,11 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+use super::config::PairingCode;
 use super::{
     Result,
     config::{
-        CHUNK_BYTES, Config, ConfigStore, EVENT_TTL, MAX_INCOMING_BYTES, MAX_INCOMING_EVENTS,
-        PairingCode, Peer,
+        CHUNK_BYTES, Config, ConfigStore, EVENT_TTL, MAX_INCOMING_BYTES, MAX_INCOMING_EVENTS, Peer,
     },
     dav_cache,
     diagnostics::{self, Failure},
@@ -1089,6 +1090,7 @@ impl Runtime {
         self.notify();
         Ok(())
     }
+    #[cfg(test)]
     pub fn pair(&self, code: PairingCode, address: String) -> Result<()> {
         self.change(
             |config| {

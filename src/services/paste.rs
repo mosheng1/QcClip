@@ -160,6 +160,7 @@ enum MergeSource {
 }
 
 impl PasteService {
+    #[cfg(test)]
     pub fn new(database: Database, blob_store: RawBlobStore) -> Self {
         Self::with_clipboard_write_suppressor(
             database,

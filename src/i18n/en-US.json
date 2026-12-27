@@ -1031,6 +1031,8 @@
   "settings.clipboard.window_position.screen_bottom_center": "Bottom edge of screen",
   "settings.clipboard.display_priority": "Display priority",
   "settings.clipboard.display_priority_description": "When content has multiple formats, the first available format in this order is used for the list preview.",
+  "settings.clipboard.simultaneous_display": "Show text simultaneously",
+  "settings.clipboard.simultaneous_display_description": "Show plain text together with other formats in main window list items, ordered left to right by display priority.",
   "settings.clipboard.preview_priority": "Preview priority",
   "settings.clipboard.preview_priority_description": "When an item has multiple formats, the first available format in this order is used for the preview.",
   "settings.clipboard.preview_types": "Preview types",

@@ -178,7 +178,7 @@ cargo packager --release --target x86_64-pc-windows-msvc --formats nsis --out-di
 
 `.github/workflows/release.yml` 在推送标签时触发。标签必须与 `Cargo.toml` 的应用版本一致，例如版本 `1.0.0-beta.1` 对应 `v1.0.0-beta.1` 或 `1.0.0-beta.1`；版本不一致时会停止构建。`Cargo.lock` 中的主包版本也需同步，否则 `--locked` 构建会失败。
 
-工作流使用 Windows 2022 构建机，分别构建 x64 和 ARM64（`aarch64-pc-windows-msvc`），复用 `scripts/package.ps1` 生成各架构的 NSIS 安装包和便携 ZIP。发布构建使用 fat LTO、优化等级 3、panic abort、符号裁剪，并关闭调试信息、增量编译和溢出检查。仅工作流的应用打包步骤设置 `QCCLIP_RELEASE_GUI=1`，启用 Windows GUI 子系统以隐藏终端窗口；未设置该开关的本地 debug、release 构建及普通打包均保留终端。Cargo 会跟踪该开关，切换后自动重新构建。
+工作流使用 Windows 2022 构建机，分别构建 x64 和 ARM64（`aarch64-pc-windows-msvc`），复用 `scripts/package.ps1` 生成各架构的 NSIS 安装包和便携 ZIP。发布构建使用 fat LTO、优化等级 3、panic abort、符号裁剪，并关闭调试信息、增量编译和溢出检查。Windows 构建始终启用 GUI 子系统以隐藏终端窗口，日志仍写入日志文件。
 
 两个架构均构建成功，并通过 GUI 子系统和产物完整性校验后，工作流将四个文件汇总上传到当前仓库的草稿 Release。重复运行只更新同标签的草稿，不覆盖已经发布的 Release。工作流使用自带的 `GITHUB_TOKEN`，无需另配私有仓库令牌；仓库或组织策略需允许该令牌写入 Contents。
 

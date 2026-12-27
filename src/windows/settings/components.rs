@@ -659,21 +659,3 @@ fn setting_row_with_min_height(
         )
         .into_any_element()
 }
-
-pub(super) fn settings_placeholder_page(
-    page: super::SettingsPage,
-    cx: &mut Context<SettingsWindowView>,
-) -> AnyElement {
-    let theme = cx.theme().colors;
-    v_flex()
-        .size_full()
-        .child(
-            div()
-                .text_size(ui_rem(20.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.foreground)
-                .child(crate::i18n::translator(cx).translate(page.title_key())),
-        )
-        .child(div().flex_1().min_h_0())
-        .into_any_element()
-}

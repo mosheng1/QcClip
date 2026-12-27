@@ -1933,8 +1933,8 @@ pub(crate) use capture_selection as capture_queue_selection;
 pub(crate) use windows_clipboard::capture_queue_selection;
 #[cfg(target_os = "windows")]
 pub use windows_clipboard::{
-    ClipboardMonitor, SystemClipboardError, WindowsClipboardSource, capture_selection,
-    copy_to_clipboard, paste_into_active_window,
+    ClipboardMonitor, WindowsClipboardSource, capture_selection, copy_to_clipboard,
+    paste_into_active_window,
 };
 
 #[cfg(not(target_os = "windows"))]

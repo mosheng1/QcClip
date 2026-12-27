@@ -376,13 +376,15 @@ impl MainWindowService {
             return;
         };
         if visible {
+            let search_auto_focused = main_view.read_with(cx, |view, _| view.search_auto_focused);
             let main_view = main_view
                 .read_with(cx, |view, cx| view.active_list_entity(cx))
                 .unwrap_or(main_view);
             if main_view.read_with(cx, |view, _| !view.multi_selected_item_ids.is_empty()) {
                 return;
             }
-            let into_main_input = crate::services::focus::input_window_is_foreground();
+            let into_main_input =
+                !search_auto_focused && crate::services::focus::input_window_is_foreground();
             let started = main_view.update(cx, |view, cx| {
                 view.paste_selected_item_as_plain_text(into_main_input, cx)
             });
@@ -402,10 +404,12 @@ impl MainWindowService {
             .try_global::<Self>()
             .and_then(|service| service.main_view.clone());
         if let Some(main_view) = main_view {
+            let search_auto_focused = main_view.read_with(cx, |view, _| view.search_auto_focused);
             let main_view = main_view
                 .read_with(cx, |view, cx| view.active_list_entity(cx))
                 .unwrap_or(main_view);
             let into_main_input = Self::is_logically_visible(cx)
+                && !search_auto_focused
                 && crate::services::focus::input_window_is_foreground();
             main_view.update(cx, |view, cx| {
                 if view.multi_selected_item_ids.is_empty() {

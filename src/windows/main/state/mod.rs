@@ -37,11 +37,11 @@ use gpui_component::{
 use super::tabs::{FilterId, FilterSelection, SymbolCategoryId, TabBarHover, TabId};
 use super::{MainWindowService, components::emoji_picker::EmojiRowsCache, file_list::FileListView};
 use crate::{
-    config::{CardItemGap, ClipboardDisplayPriority, ListItemStyle},
+    config::{CardItemGap, ClipboardConfig, ClipboardDisplayPriority, ListItemStyle},
     domain::capture::{FormatKind, FormatRole},
     domain::clipboard::{
-        ApplicationIconSource, ClipboardItemId, ClipboardListItem, ContentKind, HistoryItemId,
-        ImageDimensions, ImagePreviewSource, Tag, select_user_visible_previews_with_priority,
+        ApplicationIconSource, ClipboardItemId, ClipboardListItem, ContentKind, FormatPreview,
+        HistoryItemId, ImageDimensions, ImagePreviewSource, Tag, select_list_display_previews,
     },
     emoji::EmojiCategoryId,
     i18n::{self, Locale},
@@ -107,6 +107,27 @@ pub(crate) fn display_priority_roles(priority: ClipboardDisplayPriority) -> [For
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SimultaneousDisplay {
+    pub(crate) text: bool,
+}
+
+impl SimultaneousDisplay {
+    pub(crate) fn from_config(clipboard: &ClipboardConfig) -> Self {
+        Self {
+            text: clipboard.simultaneous_display_text,
+        }
+    }
+
+    pub(crate) fn select(
+        self,
+        previews: &[FormatPreview],
+        preferred_roles: &[FormatRole],
+    ) -> Vec<FormatPreview> {
+        select_list_display_previews(previews, preferred_roles, self.text)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AdaptiveHeightCacheKey {
     pub(crate) viewport_width: Pixels,
@@ -119,6 +140,7 @@ pub(crate) struct AdaptiveHeightCacheKey {
     pub(crate) only_show_notes: bool,
     pub(crate) show_info_row: bool,
     pub(crate) display_priority: ClipboardDisplayPriority,
+    pub(crate) simultaneous_display: SimultaneousDisplay,
     pub(crate) query_generation: u64,
 }
 
@@ -137,6 +159,7 @@ pub(crate) struct ListLayoutCacheKey {
     pub(crate) show_info_row: bool,
     pub(crate) show_horizontal_header: bool,
     pub(crate) display_priority: ClipboardDisplayPriority,
+    pub(crate) simultaneous_display: SimultaneousDisplay,
     pub(crate) query_generation: u64,
     pub(crate) layout_generation: u64,
     pub(crate) total_item_count: usize,
@@ -243,6 +266,8 @@ pub struct MainWindow {
     pub(crate) window_drag_start: Option<Point<Pixels>>,
     pub(crate) search_query: String,
     pub(crate) search_expanded: bool,
+    /// 搜索框由窗口显示自动聚焦，而非用户手动聚焦；这类聚焦不代表粘贴目标。
+    pub(crate) search_auto_focused: bool,
     pub(crate) search_input: Option<Entity<InputState>>,
     pub(super) search_input_locale: Option<Locale>,
     pub(super) search_input_vertical: Option<bool>,
@@ -508,6 +533,7 @@ impl MainWindow {
             window_drag_start: None,
             search_query: String::new(),
             search_expanded: false,
+            search_auto_focused: false,
             search_input: None,
             search_input_locale: None,
             search_input_vertical: None,

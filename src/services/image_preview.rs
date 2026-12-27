@@ -112,6 +112,7 @@ impl ImagePreviewService {
         decode_image(&bytes, format_key, max_size)
     }
 
+    #[cfg(test)]
     pub fn load_with_dimensions(
         &self,
         source: &ImagePreviewSource,
