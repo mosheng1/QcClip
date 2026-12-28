@@ -3049,6 +3049,14 @@ impl Interactivity {
                     .as_ref()
                     .and_then(|element| element.hover_state.as_ref())
                     .cloned();
+                // 滚动时鼠标可能静止，绘制阶段命中变化后需让下一帧布局使用新的悬停状态。
+                if let Some(state) = &hover_state {
+                    let hovered = group_hitbox_id.is_hovered(window);
+                    if state.borrow().group != hovered {
+                        state.borrow_mut().group = hovered;
+                        window.request_animation_frame();
+                    }
+                }
                 let current_view = window.current_view();
 
                 window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
@@ -4640,6 +4648,7 @@ mod tests {
     use std::{cell::Cell, rc::Weak};
 
     struct GroupHoverTestView {
+        top: Rc<Cell<Pixels>>,
         render_count: Rc<Cell<usize>>,
         anonymous_paint_count: Rc<Cell<usize>>,
         stateful_width: Rc<Cell<Pixels>>,
@@ -4653,7 +4662,7 @@ mod tests {
             div().size_full().child(
                 div()
                     .ml(px(20.))
-                    .mt(px(20.))
+                    .mt(self.top.get())
                     .size(px(50.))
                     .relative()
                     .group("hover-group")
@@ -4689,14 +4698,17 @@ mod tests {
 
     #[gpui::test]
     fn group_hover_styles_update_only_on_transitions(cx: &mut TestAppContext) {
+        let top = Rc::new(Cell::new(px(20.)));
         let render_count = Rc::new(Cell::new(0));
         let anonymous_paint_count = Rc::new(Cell::new(0));
         let stateful_width = Rc::new(Cell::new(px(0.)));
         let window = cx.add_window({
+            let top = top.clone();
             let render_count = render_count.clone();
             let anonymous_paint_count = anonymous_paint_count.clone();
             let stateful_width = stateful_width.clone();
             move |_, _| GroupHoverTestView {
+                top,
                 render_count,
                 anonymous_paint_count,
                 stateful_width,
@@ -4736,6 +4748,20 @@ mod tests {
         assert_eq!(render_count.get(), initial_render_count + 2);
         assert_eq!(anonymous_paint_count.get(), 1);
         assert_eq!(stateful_width.get(), px(10.));
+
+        // 鼠标保持不动，模拟滚动使分组移入和移出指针下方。
+        move_mouse(cx, point(px(25.), px(10.)));
+        for (offset, width) in [(px(0.), px(20.)), (px(20.), px(10.))] {
+            top.set(offset);
+            cx.update_window(window, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert!(window.simulate_next_frame(cx) > 0);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            assert_eq!(stateful_width.get(), width);
+        }
     }
 
     struct HoverListenerLayoutTestView {
