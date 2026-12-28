@@ -261,9 +261,13 @@ impl WindowsWindowInner {
                 Some(0)
             }
             WM_GPUI_REQUEST_FRAME => {
-                // SAFETY: 本消息对应的帧请求已经出队，允许下一次垂直同步再次投递。
-                let _ = unsafe { RemovePropW(handle, FRAME_REQUEST_PENDING_PROP) };
-                self.draw_window(handle, false)
+                // 绘制期间保留标记，避免慢帧让下一条预览绘制消息持续抢在鼠标输入前面。
+                let result = self.draw_window(handle, false);
+                if !self.destroyed.get() {
+                    // SAFETY: 仅清除当前窗口的帧请求标记，窗口销毁时已单独清理。
+                    let _ = unsafe { RemovePropW(handle, FRAME_REQUEST_PENDING_PROP) };
+                }
+                result
             }
             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
