@@ -223,6 +223,8 @@
   "main.search.placeholder": "搜索剪贴板内容...",
   "main.search.regex": "正则表达式搜索",
   "main.search.regex_invalid": "正则表达式无效",
+  "main.search.ignore_case": "忽略大小写（点击切换为区分大小写）",
+  "main.search.case_sensitive": "区分大小写（点击切换为忽略大小写）",
   "main.search.scope": "搜索范围",
   "main.search.scope.content": "正文",
   "main.search.scope.app_name": "应用名称",

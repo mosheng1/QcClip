@@ -153,6 +153,8 @@ pub struct HistoryQuery {
     pub search: Option<String>,
     /// 是否把搜索词作为正则表达式解析。
     pub search_regex: bool,
+    /// 搜索时是否忽略英文大小写。
+    pub search_ignore_case: bool,
     pub search_scope: SearchScope,
     pub content_filters: HashSet<HistoryContentFilter>,
     pub paste_filter: Option<PasteFilter>,
@@ -179,6 +181,7 @@ impl Default for HistoryQuery {
         Self {
             search: None,
             search_regex: false,
+            search_ignore_case: true,
             search_scope: SearchScope::default(),
             content_filters: HashSet::new(),
             paste_filter: None,
@@ -260,7 +263,7 @@ pub(super) fn append_search_filter(
     }
     // 仅在搜索连接上按需映射数据库页，减少长预览跨页读取的开销。
     connection.execute_batch("PRAGMA mmap_size = 2147483648")?;
-    let matcher = search_matcher(search, query.search_regex)?;
+    let matcher = search_matcher(search, query.search_regex, query.search_ignore_case)?;
     connection.create_scalar_function(
         "search_contains",
         1,
@@ -319,10 +322,11 @@ pub(super) fn append_search_filter(
     Ok(())
 }
 
-/// 字面量模式仅忽略 ASCII 大小写并按字节匹配（与 SQLite LIKE 一致）；正则模式使用线性时间引擎。
+/// 字面量模式按字节匹配（与 SQLite LIKE 一致）；正则模式使用线性时间引擎。
 pub(crate) fn build_search_matcher(
     search: &str,
     regex: bool,
+    ignore_case: bool,
 ) -> Result<regex::bytes::Regex, String> {
     let escaped;
     let pattern = if regex {
@@ -333,14 +337,18 @@ pub(crate) fn build_search_matcher(
     };
     let mut builder = regex::bytes::RegexBuilder::new(pattern);
     builder
-        .case_insensitive(true)
+        .case_insensitive(ignore_case)
         .unicode(regex)
         .build()
         .map_err(|error| error.to_string())
 }
 
-fn search_matcher(search: &str, regex: bool) -> Result<regex::bytes::Regex, HistoryQueryError> {
-    build_search_matcher(search, regex).map_err(HistoryQueryError::InvalidRegex)
+fn search_matcher(
+    search: &str,
+    regex: bool,
+    ignore_case: bool,
+) -> Result<regex::bytes::Regex, HistoryQueryError> {
+    build_search_matcher(search, regex, ignore_case).map_err(HistoryQueryError::InvalidRegex)
 }
 
 // 短文本保留全文，超出预览上限时才从首次命中处向前回溯。高亮使用 UTF-8 字节偏移。
@@ -426,7 +434,7 @@ pub(super) fn load_search_excerpts(
         return Ok(());
     };
     let limit = limit.min(300);
-    let matcher = search_matcher(term, query.search_regex)?;
+    let matcher = search_matcher(term, query.search_regex, query.search_ignore_case)?;
     let scope = query.search_scope;
     let mut statement = scope
         .content
@@ -1066,7 +1074,7 @@ mod tests {
 
     #[test]
     fn search_excerpt_uses_character_context_and_byte_highlights() {
-        let matcher = search_matcher("目标abc", false).unwrap();
+        let matcher = search_matcher("目标abc", false, true).unwrap();
         let path = r"C:\Users\示例\wechat_files\wxid_目标AbC\msg\video";
         let short = excerpt(path.as_bytes(), &matcher, 300, false).unwrap();
         assert_eq!(short.text, path);
@@ -1097,14 +1105,24 @@ mod tests {
 
     #[test]
     fn regex_search_matcher_and_scope_conditions() {
-        let regex = search_matcher(r"https?://[\w.-]+", true).unwrap();
+        let regex = search_matcher(r"https?://[\w.-]+", true, true).unwrap();
         assert!(regex.is_match("访问 https://pan.example.cn/s/abc".as_bytes()));
         assert!(!regex.is_match("普通文字".as_bytes()));
-        assert!(search_matcher("[", true).is_err());
-        assert!(search_matcher("[", false).is_ok());
+        assert!(search_matcher("[", true, true).is_err());
+        assert!(search_matcher("[", false, true).is_ok());
 
-        let literal = search_matcher("[abc]", false).unwrap();
+        let literal = search_matcher("[abc]", false, true).unwrap();
         assert!(literal.is_match(b"x[abc]y"));
+
+        let insensitive = search_matcher("ABC", false, true).unwrap();
+        assert!(insensitive.is_match(b"abc"));
+        let sensitive = search_matcher("ABC", false, false).unwrap();
+        assert!(!sensitive.is_match(b"abc"));
+        assert!(sensitive.is_match(b"ABC"));
+        let regex_sensitive = search_matcher("(?i)ERROR|WARN", true, false).unwrap();
+        assert!(regex_sensitive.is_match(b"error"));
+        let regex_case = search_matcher("ERROR|WARN", true, false).unwrap();
+        assert!(!regex_case.is_match(b"error"));
 
         let mut conditions = Vec::new();
         let parameters: Vec<rusqlite::types::Value> = Vec::new();

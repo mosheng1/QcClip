@@ -1006,6 +1006,9 @@ pub(crate) fn set_clipboard_config(
     if current.preview_trigger != preview_trigger || current.preview_types != preview_types {
         crate::windows::main::MainWindowService::cancel_hover_preview(cx);
     }
+    if current.search_ignore_case != clipboard.search_ignore_case {
+        crate::windows::main::MainWindowService::refresh_history(cx);
+    }
     cx.refresh_windows();
     Ok(true)
 }

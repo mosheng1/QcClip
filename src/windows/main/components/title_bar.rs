@@ -188,6 +188,20 @@ pub fn render(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
         let options_translator = i18n::translator(cx);
+        let case_tooltip = if main.search_ignore_case {
+            options_translator.translate("main.search.ignore_case")
+        } else {
+            options_translator.translate("main.search.case_sensitive")
+        };
+        let case_button = titlebar_button(
+            "case-sensitive",
+            case_tooltip,
+            !main.search_ignore_case,
+            theme,
+        )
+        .size(ui_rem(22.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_search_ignore_case(cx)));
         let regex_tooltip = match &main.search_error {
             Some(error) => format!(
                 "{}：{error}",
@@ -231,6 +245,7 @@ pub fn render(
             .flex()
             .items_center()
             .gap_1()
+            .child(case_button)
             .child(regex_button)
             .child(scope_button);
         if is_vertical {

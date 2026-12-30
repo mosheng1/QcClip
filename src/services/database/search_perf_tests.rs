@@ -205,7 +205,7 @@ fn search_performance() {
 #[test]
 fn regex_engine_is_linear_on_pathological_pattern() {
     let payload = format!("{}X", "a".repeat(20_000));
-    let matcher = build_search_matcher(r"(a+)+$", true).expect("正则应合法");
+    let matcher = build_search_matcher(r"(a+)+$", true, true).expect("正则应合法");
     let start = Instant::now();
     assert!(!matcher.is_match(payload.as_bytes()));
     let elapsed = start.elapsed();

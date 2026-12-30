@@ -2985,12 +2985,12 @@ mod tests {
     }
 
     #[test]
-    fn regex_search_respects_selected_scopes() {
+    fn regex_search_respects_selected_scopes_and_case_option() {
         use crate::services::database::query::{SearchScope, SearchScopeField};
 
         let services = TestServices::new();
-        let content_id =
-            services.store(MockClipboardSource::text("访问 https://pan.example.cn/s/abc").capture());
+        let content_id = services
+            .store(MockClipboardSource::text("访问 https://pan.example.cn/s/abc").capture());
         let app_id = services.store(MockClipboardSource::text("无关正文").capture());
         let db = services.database.connect_write().unwrap();
         db.execute(
@@ -3045,6 +3045,40 @@ mod tests {
         assert_eq!(
             services.repository.ordered_ids(&in_note).unwrap(),
             [content_id]
+        );
+
+        let case_insensitive = HistoryQuery {
+            search: Some("rustrover".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            services.repository.ordered_ids(&case_insensitive).unwrap(),
+            [app_id]
+        );
+        let case_sensitive = HistoryQuery {
+            search: Some("rustrover".to_owned()),
+            search_ignore_case: false,
+            ..Default::default()
+        };
+        assert!(
+            services
+                .repository
+                .ordered_ids(&case_sensitive)
+                .unwrap()
+                .is_empty()
+        );
+        let regex_case_sensitive = HistoryQuery {
+            search: Some("rustrover|chrome".to_owned()),
+            search_regex: true,
+            search_ignore_case: false,
+            ..Default::default()
+        };
+        assert!(
+            services
+                .repository
+                .ordered_ids(&regex_case_sensitive)
+                .unwrap()
+                .is_empty()
         );
 
         let invalid = HistoryQuery {

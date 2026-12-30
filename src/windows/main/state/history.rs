@@ -224,6 +224,7 @@ impl MainWindow {
 
     pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
         self.search_debounce_task = None;
+        self.search_ignore_case = crate::config_runtime::clipboard_config(cx).search_ignore_case;
         // 正则语法无效时保留上一批结果，避免列表被清空或回退成未筛选的全量列表。
         if self.search_error.is_some() && self.search_regex {
             cx.notify();

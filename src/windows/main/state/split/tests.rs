@@ -135,6 +135,22 @@ fn draw_window(window: gpui::AnyWindowHandle, cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn toggling_search_ignore_case_does_not_reenter_main_window_update(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.open_window(cx);
+    let initial = cx.read(|cx| crate::config_runtime::clipboard_config(cx).search_ignore_case);
+    fixture.main.update(cx, |main, cx| {
+        main.toggle_search_ignore_case(cx);
+        assert_eq!(main.search_ignore_case, !initial);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| crate::config_runtime::clipboard_config(cx).search_ignore_case),
+        !initial
+    );
+}
+
+#[gpui::test]
 fn space_preview_target_survives_cached_row_draws(cx: &mut gpui::TestAppContext) {
     let fixture = Fixture::new(cx);
     cx.update(|cx| {

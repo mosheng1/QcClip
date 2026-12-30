@@ -225,6 +225,7 @@ impl MainWindow {
             pane.update(cx, |pane, cx| {
                 pane.search_query = self.search_query.clone();
                 pane.search_regex = self.search_regex;
+                pane.search_ignore_case = self.search_ignore_case;
                 pane.search_scope = self.search_scope;
                 pane.filters = self.filters.clone();
                 pane.selected_tag_ids = self.selected_tag_ids.clone();
@@ -246,6 +247,7 @@ impl MainWindow {
                 {
                     pane.search_query = self.search_query.clone();
                     pane.search_regex = self.search_regex;
+                    pane.search_ignore_case = self.search_ignore_case;
                     pane.search_scope = self.search_scope;
                     pane.filters = self.filters.clone();
                     pane.selected_tag_ids = self.selected_tag_ids.clone();

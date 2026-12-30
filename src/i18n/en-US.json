@@ -223,6 +223,8 @@
   "main.search.placeholder": "Search clipboard content...",
   "main.search.regex": "Regular Expression Search",
   "main.search.regex_invalid": "Invalid regular expression",
+  "main.search.ignore_case": "Ignore case (click to match case)",
+  "main.search.case_sensitive": "Match case (click to ignore case)",
   "main.search.scope": "Search Scope",
   "main.search.scope.content": "Content",
   "main.search.scope.app_name": "Application Name",

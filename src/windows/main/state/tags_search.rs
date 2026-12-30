@@ -682,6 +682,21 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn toggle_search_ignore_case(&mut self, cx: &mut Context<Self>) {
+        let mut clipboard = crate::config_runtime::clipboard_config(cx);
+        clipboard.search_ignore_case = !clipboard.search_ignore_case;
+        let ignore_case = clipboard.search_ignore_case;
+        // set_clipboard_config 会通过 MainWindowService::refresh_history 重新更新 MainWindow；
+        // 点击按钮时正处在 MainWindow 的更新中，必须推迟到当前更新结束后执行，避免重入 panic。
+        cx.defer(move |cx| {
+            if let Err(error) = crate::config_runtime::set_clipboard_config(clipboard, cx) {
+                tracing::error!("保存搜索大小写设置失败：{error}");
+            }
+        });
+        self.search_ignore_case = ignore_case;
+        cx.notify();
+    }
+
     pub(crate) fn toggle_search_scope(&mut self, field: SearchScopeField, cx: &mut Context<Self>) {
         let next = self.search_scope.toggle(field);
         if !next.any() {
@@ -700,7 +715,8 @@ impl MainWindow {
         if term.is_empty() {
             return None;
         }
-        crate::services::database::query::build_search_matcher(term, true).err()
+        crate::services::database::query::build_search_matcher(term, true, self.search_ignore_case)
+            .err()
     }
 
     pub(crate) fn toggle_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
