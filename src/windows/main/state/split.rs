@@ -224,6 +224,8 @@ impl MainWindow {
         for pane in panes {
             pane.update(cx, |pane, cx| {
                 pane.search_query = self.search_query.clone();
+                pane.search_regex = self.search_regex;
+                pane.search_scope = self.search_scope;
                 pane.filters = self.filters.clone();
                 pane.selected_tag_ids = self.selected_tag_ids.clone();
                 pane.tags_match_all = self.tags_match_all;
@@ -243,6 +245,8 @@ impl MainWindow {
                     && pane.history_query() != self.history_query()
                 {
                     pane.search_query = self.search_query.clone();
+                    pane.search_regex = self.search_regex;
+                    pane.search_scope = self.search_scope;
                     pane.filters = self.filters.clone();
                     pane.selected_tag_ids = self.selected_tag_ids.clone();
                     pane.tags_match_all = self.tags_match_all;

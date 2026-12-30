@@ -2985,6 +2985,82 @@ mod tests {
     }
 
     #[test]
+    fn regex_search_respects_selected_scopes() {
+        use crate::services::database::query::{SearchScope, SearchScopeField};
+
+        let services = TestServices::new();
+        let content_id =
+            services.store(MockClipboardSource::text("访问 https://pan.example.cn/s/abc").capture());
+        let app_id = services.store(MockClipboardSource::text("无关正文").capture());
+        let db = services.database.connect_write().unwrap();
+        db.execute(
+            "UPDATE clipboard_history SET last_source_app_name = 'RustRover' WHERE id = ?1",
+            [app_id],
+        )
+        .unwrap();
+
+        let regex = HistoryQuery {
+            search: Some(r"https?://[\w.-]+/s/[0-9a-z]+".to_owned()),
+            search_regex: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            services.repository.ordered_ids(&regex).unwrap(),
+            [content_id]
+        );
+
+        let app_scope = SearchScope {
+            content: false,
+            app_name: true,
+            device_name: false,
+            note: false,
+        };
+        let in_app = HistoryQuery {
+            search: Some("RustRover|Chrome".to_owned()),
+            search_regex: true,
+            search_scope: app_scope,
+            ..Default::default()
+        };
+        assert_eq!(services.repository.ordered_ids(&in_app).unwrap(), [app_id]);
+
+        let note_scope = SearchScope {
+            content: false,
+            app_name: false,
+            device_name: false,
+            note: true,
+        };
+        db.execute(
+            "INSERT INTO clipboard_item_notes (uuid, item_id, note_text, created_at, updated_at)
+             SELECT 'test-note-1', item_id, '备注 token=A1B2C3', 1, 1
+             FROM clipboard_history WHERE id = ?1",
+            [content_id],
+        )
+        .unwrap();
+        let in_note = HistoryQuery {
+            search: Some(r"token=[A-Z0-9]{6}".to_owned()),
+            search_regex: true,
+            search_scope: note_scope,
+            ..Default::default()
+        };
+        assert_eq!(
+            services.repository.ordered_ids(&in_note).unwrap(),
+            [content_id]
+        );
+
+        let invalid = HistoryQuery {
+            search: Some("[".to_owned()),
+            search_regex: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            services.repository.ordered_ids(&invalid),
+            Err(HistoryQueryError::InvalidRegex(_))
+        ));
+        let mut toggled = SearchScope::default();
+        assert!(toggled.toggle(SearchScopeField::Note).any());
+    }
+
+    #[test]
     fn empty_result_is_not_database_error_and_can_exclude_pinned_items() {
         let services = TestServices::new();
         let history_id = services.store(MockClipboardSource::text("置顶内容").capture());

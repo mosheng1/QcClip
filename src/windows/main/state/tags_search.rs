@@ -675,6 +675,34 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn toggle_search_regex(&mut self, cx: &mut Context<Self>) {
+        self.search_regex = !self.search_regex;
+        self.search_error = self.regex_error();
+        self.schedule_search_refresh(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_search_scope(&mut self, field: SearchScopeField, cx: &mut Context<Self>) {
+        let next = self.search_scope.toggle(field);
+        if !next.any() {
+            return;
+        }
+        self.search_scope = next;
+        self.schedule_search_refresh(cx);
+        cx.notify();
+    }
+
+    fn regex_error(&self) -> Option<String> {
+        if !self.search_regex {
+            return None;
+        }
+        let term = self.search_query.trim();
+        if term.is_empty() {
+            return None;
+        }
+        crate::services::database::query::build_search_matcher(term, true).err()
+    }
+
     pub(crate) fn toggle_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input_focused = self
             .search_input
@@ -810,6 +838,7 @@ impl MainWindow {
     }
 
     pub(super) fn schedule_search_refresh(&mut self, cx: &mut Context<Self>) {
+        self.search_error = self.regex_error();
         self.list_query_task = None;
         self.list_search_task = None;
         if let Some(panes) = &self.split_panes {
