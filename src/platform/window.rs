@@ -1510,6 +1510,49 @@ fn has_ime_composition_for_hwnd(hwnd: windows::Win32::Foundation::HWND) -> Resul
     }
 }
 
+/// 进程内输入法组字窗口是否可见。
+///
+/// 走 TSF 的输入法（例如搜狗拼音）在自绘组字串与候选窗时既不发送
+/// `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION`，组字串也不会写入 IMM 上下文，
+/// 组字被取消（退格清空）或上屏后同样可能没有结束消息；此时只能从它在当前进程里
+/// 创建的组字窗口是否可见判断组字是否结束。返回 `None` 表示当前没有这种窗口，
+/// 交给窗口消息路径处理。
+#[cfg(target_os = "windows")]
+pub(crate) fn ime_composition_ui_visible() -> Option<bool> {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    use windows::core::w;
+
+    let process_id = unsafe { GetCurrentProcessId() };
+    let mut found = false;
+    for class in [w!("SoPY_Comp")] {
+        let mut previous = None;
+        loop {
+            // SAFETY: 只枚举当前桌面上指定类名的顶层窗口。
+            let Ok(hwnd) = (unsafe { FindWindowExW(None, previous, class, None) }) else {
+                break;
+            };
+            if hwnd.0.is_null() {
+                break;
+            }
+            let mut window_process_id = 0u32;
+            // SAFETY: hwnd 是刚枚举到的有效顶层窗口。
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut window_process_id)) };
+            if window_process_id == process_id {
+                found = true;
+                // SAFETY: hwnd 是当前进程中的输入法组字窗口。
+                if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                    return Some(true);
+                }
+            }
+            previous = Some(hwnd);
+        }
+    }
+    found.then_some(false)
+}
+
 #[cfg(target_os = "windows")]
 thread_local! {
     static IME_COMPOSITION_SENDER: std::cell::RefCell<Option<async_channel::Sender<(isize, bool)>>> = const { std::cell::RefCell::new(None) };
@@ -1523,10 +1566,18 @@ pub(crate) fn subscribe_ime_composition() -> async_channel::Receiver<(isize, boo
 }
 
 #[cfg(target_os = "windows")]
-fn notify_ime_composition(hwnd: windows::Win32::Foundation::HWND, message: u32) {
+fn notify_ime_composition(
+    hwnd: windows::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+) {
+    use windows::Win32::UI::Input::Ime::{
+        IMN_CHANGECANDIDATE, IMN_OPENCANDIDATE, IMR_QUERYCHARPOSITION,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_PROCESSKEY;
     use windows::Win32::UI::WindowsAndMessaging::{
-        WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KILLFOCUS,
-        WM_NCDESTROY,
+        WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
+        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_NCDESTROY,
     };
 
     let composing = match message {
@@ -1540,6 +1591,21 @@ fn notify_ime_composition(hwnd: windows::Win32::Foundation::HWND, message: u32) 
             }
         },
         WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_NCDESTROY => false,
+        // 走 TSF 的输入法（如搜狗拼音）自绘组字串与候选窗时不会发送
+        // WM_IME_STARTCOMPOSITION / WM_IME_COMPOSITION，组字串也不在 IMM 上下文里。
+        // 但它接管按键时会把 WM_KEYDOWN 的键码替换成 VK_PROCESSKEY，
+        // 并在候选变化、查询候选位置时发送 WM_IME_NOTIFY / WM_IME_REQUEST，
+        // 这些信号出现时同样要注销系统热键，把按键让给输入法。
+        WM_KEYDOWN if wparam.0 & 0xFFFF == VK_PROCESSKEY.0 as usize => true,
+        WM_IME_NOTIFY
+            if matches!(
+                (wparam.0 & 0xFFFF) as u32,
+                IMN_CHANGECANDIDATE | IMN_OPENCANDIDATE
+            ) =>
+        {
+            true
+        }
+        WM_IME_REQUEST if (wparam.0 & 0xFFFF) as u32 == IMR_QUERYCHARPOSITION => true,
         _ => return,
     };
     IME_COMPOSITION_SENDER.with(|slot| {
@@ -2883,7 +2949,7 @@ unsafe extern "system" fn frameless_window_proc(
 
     // 直接监听原生组字消息，与点击外部不隐藏共用输入法上下文查询。
     // 此处只发送通知，避免在窗口过程内重入 GPUI。
-    notify_ime_composition(hwnd, message);
+    notify_ime_composition(hwnd, message, wparam);
 
     // SAFETY: 属性由本模块安装，指针在窗口销毁前有效。
     let hook = unsafe { GetPropW(hwnd, FRAMELESS_PROC_PROP) }.0 as *mut FramelessWindowHook;
