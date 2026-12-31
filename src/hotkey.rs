@@ -2469,6 +2469,16 @@ pub(crate) fn deactivate_quick_paste_navigation(cx: &mut App) {
     sync_session_shortcuts(window_visible, pointer_inside, cx);
 }
 
+/// 组字窗口可见性轮询的间隔与等待候选窗口出现的宽限期。
+#[cfg(target_os = "windows")]
+const IME_UI_POLL_INTERVAL: Duration = Duration::from_millis(30);
+#[cfg(target_os = "windows")]
+const IME_UI_POLL_GRACE: Duration = Duration::from_millis(1200);
+/// 同一时间只保留一个组字窗口轮询任务。
+#[cfg(target_os = "windows")]
+static IME_UI_POLL_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(target_os = "windows")]
 fn set_ime_composing_window(window: isize, composing: bool, cx: &mut App) {
     let changed = cx.update_global::<HotkeyRuntime, _>(|runtime, _| {
@@ -2486,6 +2496,59 @@ fn set_ime_composing_window(window: isize, composing: bool, cx: &mut App) {
             crate::windows::main::MainWindowService::session_shortcut_scope(cx);
         sync_session_shortcuts(visible, pointer_inside, cx);
     }
+    if composing {
+        // TSF 输入法取消组字时可能没有任何结束消息，用组字窗口可见性兜底。
+        poll_ime_composition_ui(window, cx);
+    }
+}
+
+/// 走 TSF 的输入法（如搜狗拼音）在组字期间不发送 Windows 标准的组字消息，
+/// 取消组字后也没有结束通知；轮询它在本进程内创建的组字窗口，
+/// 窗口隐藏后补发一次结束通知，避免主窗口会话快捷键一直处于注销状态。
+#[cfg(target_os = "windows")]
+fn poll_ime_composition_ui(window: isize, cx: &mut App) {
+    use std::sync::atomic::Ordering;
+
+    if IME_UI_POLL_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let mut saw_visible = false;
+        let mut waited = Duration::ZERO;
+        loop {
+            cx.background_executor().timer(IME_UI_POLL_INTERVAL).await;
+            let still_composing = cx.update(|cx| {
+                cx.try_global::<HotkeyRuntime>()
+                    .is_some_and(|runtime| runtime.ime_composing_window == Some(window))
+            });
+            if !still_composing {
+                break;
+            }
+            match crate::platform::window::ime_composition_ui_visible() {
+                Some(true) => {
+                    saw_visible = true;
+                    waited = Duration::ZERO;
+                }
+                Some(false) if saw_visible => {
+                    // 组字窗口已隐藏：取消组字或上屏都不会再发结束消息，这里补发一次。
+                    cx.update(|cx| set_ime_composing_window(window, false, cx));
+                    break;
+                }
+                Some(false) => {
+                    // 还没见过组字窗口显示出来：可能是窗口显示有延迟，也可能当前
+                    // 输入法不通过它组字（例如同进程加载过搜狗但正在用别的输入法），
+                    // 超过宽限期后退出，不改动组字状态，避免误恢复快捷键。
+                    waited += IME_UI_POLL_INTERVAL;
+                    if waited >= IME_UI_POLL_GRACE {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        IME_UI_POLL_RUNNING.store(false, Ordering::Release);
+    })
+    .detach();
 }
 
 pub(crate) fn space_preview_pressed(cx: &App) -> bool {
