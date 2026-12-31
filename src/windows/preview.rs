@@ -35,6 +35,9 @@ use crate::{
 };
 
 const PREVIEW_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 预览窗口跟随鼠标的轮询间隔。不能用逐帧回调：预览窗口是覆盖整屏的透明置顶窗口，
+/// 逐帧回调会持续触发整窗重绘并挤占主窗口的帧调度，导致列表滚动停滞。
+const POINTER_FOLLOW_INTERVAL: Duration = Duration::from_millis(16);
 const PREVIEW_MAIN_GAP: f32 = 18.0;
 const PREVIEW_OFFSET: f32 = 14.0;
 const HORIZONTAL_PREVIEW_MIN_WIDTH: f32 = 400.0;
@@ -433,32 +436,36 @@ impl PreviewWindowService {
         });
     }
 
+    /// 处理预览中的 Ctrl+滚轮。返回 `true` 表示事件已被预览消费，调用方应停止冒泡，
+    /// 避免同一次滚轮继续触发主窗口列表滚动。
     pub(crate) fn handle_wheel(
         source: PreviewSource,
         event: &ScrollEvent,
         window: &Window,
         cx: &mut App,
-    ) {
-        if !event.modifiers.control {
-            return;
+    ) -> bool {
+        if !wheel_zoom_modifier(event) {
+            return false;
         }
         cx.update_global::<Self, _>(|service, cx| {
             let Some(window_handle) = service.window else {
-                return;
+                return false;
             };
-            let _ = window_handle.update(cx, |preview, _preview_window, cx| {
-                if preview.source != Some(source) || !preview.visible {
-                    return;
-                }
-                cx.stop_propagation();
-                let delta_y = event.delta_y(window.line_height());
-                if event.modifiers.alt {
-                    preview.cycle_mode(delta_y, cx);
-                } else {
-                    preview.scroll(delta_y, cx);
-                }
-            });
-        });
+            window_handle
+                .update(cx, |preview, _preview_window, cx| {
+                    if preview.source != Some(source) || !preview.visible {
+                        return false;
+                    }
+                    let delta_y = event.delta_y(window.line_height());
+                    if event.modifiers.alt {
+                        preview.cycle_mode(delta_y, cx);
+                    } else {
+                        preview.scroll(delta_y, cx);
+                    }
+                    true
+                })
+                .unwrap_or(false)
+        })
     }
 
     fn show_now(
@@ -655,40 +662,55 @@ impl PreviewWindow {
         }
         self.pointer_frame_scheduled = true;
 
-        let preview = cx.entity();
-        window.on_next_frame(move |window, cx| {
-            let pointer =
-                crate::platform::input::pointer_snapshot().map(|snapshot| snapshot.position);
-            let _ = preview.update(cx, |preview, cx| {
-                preview.pointer_frame_scheduled = false;
-                if !preview.visible {
-                    return;
+        // 指针跟随与前景检测改由定时轮询驱动：逐帧回调会持续请求透明全屏预览窗口重绘，
+        // 占满帧调度并拖住主窗口的列表滚动。这里只在指针或状态真正变化时才通知重绘。
+        cx.spawn_in(window, async move |preview, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(POINTER_FOLLOW_INTERVAL)
+                    .await;
+                let Ok(keep_going) =
+                    preview.update_in(cx, |preview, window, cx| preview.follow_pointer(window, cx))
+                else {
+                    break;
+                };
+                if !keep_going {
+                    break;
                 }
+            }
+        })
+        .detach();
+    }
 
-                if let (Some(pointer), Some(main_window)) = (pointer, preview.main_window)
-                    && !main_window.contains(pointer)
-                {
-                    preview.hide(window, cx);
-                    PreviewWindowService::defer_hide(cx);
-                    return;
-                }
+    fn follow_pointer(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.visible {
+            self.pointer_frame_scheduled = false;
+            return false;
+        }
 
-                if crate::platform::window::preview_foreground_event_pending() {
-                    preview.hide(window, cx);
-                    PreviewWindowService::defer_hide(cx);
-                    return;
-                }
+        let pointer = crate::platform::input::pointer_snapshot().map(|snapshot| snapshot.position);
+        if let (Some(pointer), Some(main_window)) = (pointer, self.main_window)
+            && !main_window.contains(pointer)
+        {
+            self.hide(window, cx);
+            PreviewWindowService::defer_hide(cx);
+            return false;
+        }
 
-                if let (Some(pointer), Some(anchor)) = (pointer, preview.anchor)
-                    && anchor.pointer() != pointer
-                {
-                    preview.anchor = Some(anchor.with_pointer(pointer));
-                    cx.notify();
-                }
+        if crate::platform::window::preview_foreground_event_pending() {
+            self.hide(window, cx);
+            PreviewWindowService::defer_hide(cx);
+            return false;
+        }
 
-                preview.schedule_pointer_follow(window, cx);
-            });
-        });
+        if let (Some(pointer), Some(anchor)) = (pointer, self.anchor)
+            && anchor.pointer() != pointer
+        {
+            self.anchor = Some(anchor.with_pointer(pointer));
+            cx.notify();
+        }
+
+        true
     }
 
     fn set_item(&mut self, item: ClipboardListItem, cx: &mut Context<Self>) {
@@ -3083,6 +3105,12 @@ impl ScrollWheelDelta for ScrollEvent {
             self.modifiers.shift,
         ))
     }
+}
+
+/// Ctrl 滚轮缩放判定：优先读取事件修饰键，并用物理键状态兜底，
+/// 避免窗口未收到键盘消息时（非激活窗口、转发滚轮）漏判 Ctrl。
+fn wheel_zoom_modifier(event: &ScrollEvent) -> bool {
+    event.modifiers.control || crate::platform::input::control_key_pressed()
 }
 
 #[cfg(test)]

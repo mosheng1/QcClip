@@ -1077,3 +1077,15 @@ pub(crate) use windows_input::{
     simulate_shift_insert, trigger_key_is_physically_pressed,
     trigger_shortcut_is_physically_pressed, update_alt_menu_guard,
 };
+
+/// Ctrl 键是否按下。Windows 下同时读取物理键状态，避免窗口未收到键盘消息时漏判。
+#[cfg(target_os = "windows")]
+pub(crate) fn control_key_pressed() -> bool {
+    windows_input::modifier_is_physically_pressed(raw_input::Key::ControlLeft)
+        || windows_input::modifier_is_physically_pressed(raw_input::Key::ControlRight)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn control_key_pressed() -> bool {
+    false
+}

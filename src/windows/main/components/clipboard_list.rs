@@ -3590,9 +3590,15 @@ fn render_row(
     };
     let left_click_target = middle_click_target.clone();
     let row = row
-        .on_scroll(cx.listener(move |_, event, window, cx| {
-            PreviewWindowService::handle_wheel(preview_source, event, window, cx);
-        }))
+        .on_scroll(move |event: &ScrollEvent, window, cx: &mut App| {
+            // 预览消费了 Ctrl+滚轮（缩放或切换预览模式）时阻止冒泡，
+            // 否则同一次滚轮会继续触发列表容器/虚拟列表的滚动处理。
+            // 这里必须直接使用 App 级回调：经 `cx.listener` 包装的闭包会在独立的
+            // 更新作用域中执行，`stop_propagation()` 无法影响外层的分发流程。
+            if PreviewWindowService::handle_wheel(preview_source, event, window, cx) {
+                cx.stop_propagation();
+            }
+        })
         .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if !event.is_middle_click() {
                 return;
