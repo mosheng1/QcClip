@@ -315,6 +315,37 @@ where
     button.into_any_element()
 }
 
+#[derive(gpui::IntoElement)]
+pub(crate) struct SidebarIndicator {
+    pub id: ElementId,
+    pub index: usize,
+    pub top_inset: f32,
+    pub button_height: f32,
+    pub animations_enabled: bool,
+    pub element: gpui::Div,
+}
+
+impl RenderOnce for SidebarIndicator {
+    fn render(self, window: &mut gpui::Window, _cx: &mut App) -> impl IntoElement {
+        // GPUI 分别对齐内边距、按钮高度和 gap_1，先累加再取整会让误差逐行放大。
+        let snap = |value| window.pixel_snap(ui_rem(value).to_pixels(window.rem_size()));
+        let inset = snap(self.top_inset);
+        let stride = snap(self.button_height) + snap(4.0);
+        let top = move |index: f32| inset + stride * index;
+        let index = self.index as f32;
+        let indicator = self.element.absolute().h(ui_rem(self.button_height));
+        if self.animations_enabled {
+            indicator
+                .with_spring((self.id, "top"), spring(index), move |this, value| {
+                    this.top(top(value))
+                })
+                .into_any_element()
+        } else {
+            indicator.top(top(index)).into_any_element()
+        }
+    }
+}
+
 fn single_select_indicator(
     id: impl Into<ElementId>,
     selected_index: usize,

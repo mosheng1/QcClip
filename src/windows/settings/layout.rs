@@ -1,11 +1,12 @@
 use crate::ui::scale::ui_rem;
+use crate::ui::single_select::SidebarIndicator;
 
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, ElementId, IntoElement, MouseButton,
-    SpringAnimation, SpringConfig, Window, deferred, div, img, px,
+    Animation, AnimationExt, AnyElement, Context, ElementId, IntoElement, MouseButton, Window,
+    deferred, div, img, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::input::Input;
@@ -18,13 +19,8 @@ use crate::ui::hover_icon_path;
 use crate::{config_runtime, i18n};
 
 const SETTINGS_NAV_BUTTON_HEIGHT: f32 = 34.0;
-const SETTINGS_NAV_GAP: f32 = 4.0;
 const SETTINGS_NAV_PADDING: f32 = 12.0;
 const SETTINGS_APP_INFO_ICON_SIZE: f32 = 40.0;
-
-fn spring<T: gpui::SpringTarget>(target: T) -> SpringAnimation<T> {
-    SpringAnimation::new(SpringConfig::new(420.0, 36.0, 1.0)).to(target)
-}
 
 fn navigation_active_indicator(
     id: impl Into<ElementId>,
@@ -32,14 +28,10 @@ fn navigation_active_indicator(
     color: gpui::Hsla,
     animations_enabled: bool,
 ) -> AnyElement {
-    let top = SETTINGS_NAV_PADDING + index as f32 * (SETTINGS_NAV_BUTTON_HEIGHT + SETTINGS_NAV_GAP);
     let id = id.into();
     let indicator = div()
-        .absolute()
-        .top(ui_rem(top))
         .left(ui_rem(SETTINGS_NAV_PADDING))
         .right(ui_rem(SETTINGS_NAV_PADDING))
-        .h(ui_rem(SETTINGS_NAV_BUTTON_HEIGHT))
         .child({
             let bar = div()
                 .size_full()
@@ -69,14 +61,50 @@ fn navigation_active_indicator(
                 bar.into_any_element()
             }
         });
-    if animations_enabled {
-        indicator
-            .with_spring((id, "top"), spring(top), |this, value| {
-                this.top(ui_rem(value))
-            })
-            .into_any_element()
-    } else {
-        indicator.into_any_element()
+    SidebarIndicator {
+        id,
+        index,
+        top_inset: SETTINGS_NAV_PADDING,
+        button_height: SETTINGS_NAV_BUTTON_HEIGHT,
+        animations_enabled,
+        element: indicator,
+    }
+    .into_any_element()
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn sidebar_indicator_matches_scaled_button(cx: &mut gpui::TestAppContext) {
+    struct Sidebar(bool);
+    impl Render for Sidebar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let index = 10;
+            v_flex()
+                .size_full()
+                .gap_1()
+                .p_3()
+                .relative()
+                .child(navigation_active_indicator(
+                    "test",
+                    index,
+                    gpui::blue(),
+                    self.0,
+                ))
+                .children(
+                    (0..=index).map(|_| div().h(ui_rem(SETTINGS_NAV_BUTTON_HEIGHT)).flex_none()),
+                )
+                .on_children_prepainted(move |bounds, _, _| {
+                    assert_eq!(bounds[0].top(), bounds[index + 1].top());
+                })
+        }
+    }
+
+    for (scale, dpi, animated) in [(0.8, 1.5, false), (1.0, 1.0, true), (1.1, 1.25, true)] {
+        cx.add_window(|window, _| {
+            window.set_scale_factor(dpi);
+            window.set_rem_size(px(16.0 * scale));
+            Sidebar(animated)
+        });
     }
 }
 

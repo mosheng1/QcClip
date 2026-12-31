@@ -1,14 +1,12 @@
 use crate::ui::scale::ui_rem;
+use crate::ui::single_select::SidebarIndicator;
 use gpui_component::tooltip::ManagedTooltipExt as _;
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{
-    Animation, AnimationExt, AnyElement, Context, ElementId, IntoElement, SpringAnimation,
-    SpringConfig, Window, div, px,
-};
+use gpui::{Animation, AnimationExt, AnyElement, Context, ElementId, IntoElement, Window, div, px};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, scroll::ScrollableElement};
 
@@ -60,10 +58,6 @@ pub(crate) fn horizontal_labels_fit<'a>(
     required_width <= available_width
 }
 
-fn spring<T: gpui::SpringTarget>(target: T) -> SpringAnimation<T> {
-    SpringAnimation::new(SpringConfig::new(420.0, 36.0, 1.0)).to(target)
-}
-
 pub(crate) fn active_indicator(
     id: impl Into<ElementId>,
     index: usize,
@@ -80,15 +74,11 @@ pub(crate) fn active_indicator_at(
     color: gpui::Hsla,
     animations_enabled: bool,
 ) -> impl IntoElement {
-    let top = top_offset + index as f32 * (TAB_BUTTON_HEIGHT + 4.0);
     let id = id.into();
 
     let indicator = div()
-        .absolute()
         .left(ui_rem(4.0))
-        .top(ui_rem(top))
         .w(ui_rem(TAB_BUTTON_HEIGHT))
-        .h(ui_rem(TAB_BUTTON_HEIGHT))
         .flex()
         .items_center()
         .justify_center()
@@ -109,14 +99,13 @@ pub(crate) fn active_indicator_at(
                 bar.into_any_element()
             }
         });
-    if animations_enabled {
-        indicator
-            .with_spring((id, "top"), spring(top), |this, value| {
-                this.top(ui_rem(value))
-            })
-            .into_any_element()
-    } else {
-        indicator.into_any_element()
+    SidebarIndicator {
+        id,
+        index,
+        top_inset: top_offset,
+        button_height: TAB_BUTTON_HEIGHT,
+        animations_enabled,
+        element: indicator,
     }
 }
 

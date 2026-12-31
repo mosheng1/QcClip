@@ -1,4 +1,5 @@
 use crate::ui::scale::ui_rem;
+use crate::ui::single_select::SidebarIndicator;
 use gpui_component::tooltip::ManagedTooltipExt as _;
 
 use gpui::prelude::*;
@@ -162,15 +163,11 @@ fn vertical_active_indicator(
     horizontal_inset: f32,
     animations_enabled: bool,
 ) -> gpui::AnyElement {
-    let top = top_inset + index as f32 * (SIDEBAR_BUTTON_HEIGHT + 4.0);
     let id = id.into();
 
     let indicator = div()
-        .absolute()
-        .top(ui_rem(top))
         .left(ui_rem(horizontal_inset))
         .right(ui_rem(horizontal_inset))
-        .h(ui_rem(SIDEBAR_BUTTON_HEIGHT))
         .child({
             let bar = div().size_full().rounded_lg().bg(color.opacity(0.14));
             if animations_enabled {
@@ -188,15 +185,15 @@ fn vertical_active_indicator(
                 bar.into_any_element()
             }
         });
-    if animations_enabled {
-        indicator
-            .with_spring((id, "top"), spring(top), |this, value| {
-                this.top(ui_rem(value))
-            })
-            .into_any_element()
-    } else {
-        indicator.into_any_element()
+    SidebarIndicator {
+        id,
+        index,
+        top_inset,
+        button_height: SIDEBAR_BUTTON_HEIGHT,
+        animations_enabled,
+        element: indicator,
     }
+    .into_any_element()
 }
 
 fn sidebar_button_item(element: impl IntoElement) -> impl IntoElement {
