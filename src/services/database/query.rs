@@ -57,9 +57,105 @@ pub enum HistoryFilter {
     Pasted,
 }
 
+/// 搜索范围；默认覆盖正文、应用名称、设备名称与备注，与原有行为一致。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SearchScope {
+    pub content: bool,
+    pub app_name: bool,
+    pub device_name: bool,
+    pub note: bool,
+}
+
+impl Default for SearchScope {
+    fn default() -> Self {
+        Self {
+            content: true,
+            app_name: true,
+            device_name: true,
+            note: true,
+        }
+    }
+}
+
+impl SearchScope {
+    pub const fn any(self) -> bool {
+        self.content || self.app_name || self.device_name || self.note
+    }
+
+    pub const fn is_all(self) -> bool {
+        self.content && self.app_name && self.device_name && self.note
+    }
+
+    pub const fn enabled(self, field: SearchScopeField) -> bool {
+        match field {
+            SearchScopeField::Content => self.content,
+            SearchScopeField::AppName => self.app_name,
+            SearchScopeField::DeviceName => self.device_name,
+            SearchScopeField::Note => self.note,
+        }
+    }
+
+    pub const fn toggle(self, field: SearchScopeField) -> Self {
+        let enabled = !self.enabled(field);
+        match field {
+            SearchScopeField::Content => Self {
+                content: enabled,
+                ..self
+            },
+            SearchScopeField::AppName => Self {
+                app_name: enabled,
+                ..self
+            },
+            SearchScopeField::DeviceName => Self {
+                device_name: enabled,
+                ..self
+            },
+            SearchScopeField::Note => Self {
+                note: enabled,
+                ..self
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchScopeField {
+    Content,
+    AppName,
+    DeviceName,
+    Note,
+}
+
+impl SearchScopeField {
+    pub const ALL: [Self; 4] = [Self::Content, Self::AppName, Self::DeviceName, Self::Note];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::AppName => "app_name",
+            Self::DeviceName => "device_name",
+            Self::Note => "note",
+        }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Content => "main.search.scope.content",
+            Self::AppName => "main.search.scope.app_name",
+            Self::DeviceName => "main.search.scope.device_name",
+            Self::Note => "main.search.scope.note",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HistoryQuery {
     pub search: Option<String>,
+    /// 是否把搜索词作为正则表达式解析。
+    pub search_regex: bool,
+    /// 搜索时是否忽略英文大小写。
+    pub search_ignore_case: bool,
+    pub search_scope: SearchScope,
     pub content_filters: HashSet<HistoryContentFilter>,
     pub paste_filter: Option<PasteFilter>,
     /// 当前列表选择的标签；为空时不按标签筛选。
@@ -84,6 +180,9 @@ impl Default for HistoryQuery {
     fn default() -> Self {
         Self {
             search: None,
+            search_regex: false,
+            search_ignore_case: true,
+            search_scope: SearchScope::default(),
             content_filters: HashSet::new(),
             paste_filter: None,
             tag_ids: Vec::new(),
@@ -164,8 +263,7 @@ pub(super) fn append_search_filter(
     }
     // 仅在搜索连接上按需映射数据库页，减少长预览跨页读取的开销。
     connection.execute_batch("PRAGMA mmap_size = 2147483648")?;
-    // 与 SQLite LIKE 一致，仅忽略 ASCII 大小写。直接匹配借用的字节，避免复制或转换整段预览。
-    let matcher = search_matcher(search)?;
+    let matcher = search_matcher(search, query.search_regex, query.search_ignore_case)?;
     connection.create_scalar_function(
         "search_contains",
         1,
@@ -177,32 +275,80 @@ pub(super) fn append_search_filter(
             })
         },
     )?;
-    conditions.push(
-        "(search_contains(h.last_source_app_name)
-          OR EXISTS (
-              SELECT 1 FROM clipboard_item_notes AS n_search
-              WHERE n_search.item_id = i.id AND search_contains(n_search.note_text)
-          )
-          OR EXISTS (
-              SELECT 1 FROM sync_sources AS s_search WHERE s_search.item_id = i.id
-                AND (search_contains(s_search.app_name) OR search_contains(s_search.device_name))
-          )
-          OR search_contains(i.preview_text)
-          OR EXISTS (
-              SELECT 1 FROM clipboard_formats AS f_search
-              WHERE f_search.item_id = i.id AND f_search.preview_shared = 0 AND search_contains(f_search.preview_text)
-          ))"
-        .to_owned(),
-    );
+    let scope = query.search_scope;
+    let mut parts = Vec::new();
+    if scope.app_name {
+        parts.push("search_contains(h.last_source_app_name)".to_owned());
+        parts.push(
+            "EXISTS (
+                SELECT 1 FROM sync_sources AS s_search WHERE s_search.item_id = i.id
+                  AND search_contains(s_search.app_name)
+            )"
+            .to_owned(),
+        );
+    }
+    if scope.device_name {
+        parts.push(
+            "EXISTS (
+                SELECT 1 FROM sync_sources AS s_search WHERE s_search.item_id = i.id
+                  AND search_contains(s_search.device_name)
+            )"
+            .to_owned(),
+        );
+    }
+    if scope.note {
+        parts.push(
+            "EXISTS (
+                SELECT 1 FROM clipboard_item_notes AS n_search
+                WHERE n_search.item_id = i.id AND search_contains(n_search.note_text)
+            )"
+            .to_owned(),
+        );
+    }
+    if scope.content {
+        parts.push("search_contains(i.preview_text)".to_owned());
+        parts.push(
+            "EXISTS (
+                SELECT 1 FROM clipboard_formats AS f_search
+                WHERE f_search.item_id = i.id AND f_search.preview_shared = 0
+                  AND search_contains(f_search.preview_text)
+            )"
+            .to_owned(),
+        );
+    }
+    if !parts.is_empty() {
+        conditions.push(format!("({})", parts.join(" OR ")));
+    }
     Ok(())
 }
 
-fn search_matcher(search: &str) -> Result<regex::bytes::Regex, HistoryQueryError> {
-    regex::bytes::RegexBuilder::new(&regex::escape(search))
-        .case_insensitive(true)
-        .unicode(false)
+/// 字面量模式按字节匹配（与 SQLite LIKE 一致）；正则模式使用线性时间引擎。
+pub(crate) fn build_search_matcher(
+    search: &str,
+    regex: bool,
+    ignore_case: bool,
+) -> Result<regex::bytes::Regex, String> {
+    let escaped;
+    let pattern = if regex {
+        search
+    } else {
+        escaped = regex::escape(search);
+        &escaped
+    };
+    let mut builder = regex::bytes::RegexBuilder::new(pattern);
+    builder
+        .case_insensitive(ignore_case)
+        .unicode(regex)
         .build()
-        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)).into())
+        .map_err(|error| error.to_string())
+}
+
+fn search_matcher(
+    search: &str,
+    regex: bool,
+    ignore_case: bool,
+) -> Result<regex::bytes::Regex, HistoryQueryError> {
+    build_search_matcher(search, regex, ignore_case).map_err(HistoryQueryError::InvalidRegex)
 }
 
 // 短文本保留全文，超出预览上限时才从首次命中处向前回溯。高亮使用 UTF-8 字节偏移。
@@ -259,6 +405,7 @@ fn excerpt(
     );
     let mut highlights = matcher
         .find_iter(&text.as_bytes()[prefix..])
+        .filter(|m| !m.is_empty())
         .map(|m| m.start() + prefix..m.end() + prefix)
         .collect::<Vec<_>>();
     if highlights.is_empty() {
@@ -287,21 +434,32 @@ pub(super) fn load_search_excerpts(
         return Ok(());
     };
     let limit = limit.min(300);
-    let matcher = search_matcher(term)?;
-    let mut statement = db.prepare(
-        // 图片体积可参与筛选，但主预览和独立格式中的体积占位文字都不能替代正文。
-        "SELECT i.preview_text FROM clipboard_items i WHERE i.id=?1 AND NOT EXISTS (
-            SELECT 1 FROM clipboard_formats f WHERE f.item_id=i.id
-            AND f.format_kind='image' AND f.preview_text=i.preview_text
-        )
-        UNION ALL SELECT preview_text FROM clipboard_formats
-        WHERE item_id=?1 AND preview_shared=0 AND format_kind!='image'",
-    )?;
+    let matcher = search_matcher(term, query.search_regex, query.search_ignore_case)?;
+    let scope = query.search_scope;
+    let mut statement = scope
+        .content
+        .then(|| {
+            db.prepare(
+                // 图片体积可参与筛选，但主预览和独立格式中的体积占位文字都不能替代正文。
+                "SELECT i.preview_text FROM clipboard_items i WHERE i.id=?1 AND NOT EXISTS (
+                SELECT 1 FROM clipboard_formats f WHERE f.item_id=i.id
+                AND f.format_kind='image' AND f.preview_text=i.preview_text
+            )
+            UNION ALL SELECT preview_text FROM clipboard_formats
+            WHERE item_id=?1 AND preview_shared=0 AND format_kind!='image'",
+            )
+        })
+        .transpose()?;
     for record in records {
-        record.search_excerpt = excerpt(record.note_text.as_bytes(), &matcher, limit, true);
-        if record.search_excerpt.is_some() {
-            continue;
+        if scope.note {
+            record.search_excerpt = excerpt(record.note_text.as_bytes(), &matcher, limit, true);
+            if record.search_excerpt.is_some() {
+                continue;
+            }
         }
+        let Some(statement) = statement.as_mut() else {
+            continue;
+        };
         let mut rows = statement.query([record.item_id])?;
         while let Some(row) = rows.next()? {
             if let ValueRef::Text(text) = row.get_ref(0)?
@@ -495,6 +653,8 @@ pub enum HistoryQueryError {
     Database(#[from] DatabaseError),
     #[error("历史查询失败：{0}")]
     Sql(#[from] rusqlite::Error),
+    #[error("正则表达式无效：{0}")]
+    InvalidRegex(String),
     #[error("数据库包含无效的图片尺寸")]
     InvalidImageDimensions,
     #[error("数据库包含无效的非负数值：{0}")]
@@ -914,7 +1074,7 @@ mod tests {
 
     #[test]
     fn search_excerpt_uses_character_context_and_byte_highlights() {
-        let matcher = search_matcher("目标abc").unwrap();
+        let matcher = search_matcher("目标abc", false, true).unwrap();
         let path = r"C:\Users\示例\wechat_files\wxid_目标AbC\msg\video";
         let short = excerpt(path.as_bytes(), &matcher, 300, false).unwrap();
         assert_eq!(short.text, path);
@@ -941,6 +1101,53 @@ mod tests {
         assert!(hit.text.ends_with("目标ABC"));
         assert_eq!(&hit.text[hit.highlights.last().unwrap().clone()], "目标ABC");
         assert!(excerpt("无关文字".as_bytes(), &matcher, 300, false).is_none());
+    }
+
+    #[test]
+    fn regex_search_matcher_and_scope_conditions() {
+        let regex = search_matcher(r"https?://[\w.-]+", true, true).unwrap();
+        assert!(regex.is_match("访问 https://pan.example.cn/s/abc".as_bytes()));
+        assert!(!regex.is_match("普通文字".as_bytes()));
+        assert!(search_matcher("[", true, true).is_err());
+        assert!(search_matcher("[", false, true).is_ok());
+
+        let literal = search_matcher("[abc]", false, true).unwrap();
+        assert!(literal.is_match(b"x[abc]y"));
+
+        let insensitive = search_matcher("ABC", false, true).unwrap();
+        assert!(insensitive.is_match(b"abc"));
+        let sensitive = search_matcher("ABC", false, false).unwrap();
+        assert!(!sensitive.is_match(b"abc"));
+        assert!(sensitive.is_match(b"ABC"));
+        let regex_sensitive = search_matcher("(?i)ERROR|WARN", true, false).unwrap();
+        assert!(regex_sensitive.is_match(b"error"));
+        let regex_case = search_matcher("ERROR|WARN", true, false).unwrap();
+        assert!(!regex_case.is_match(b"error"));
+
+        let mut conditions = Vec::new();
+        let parameters: Vec<rusqlite::types::Value> = Vec::new();
+        let query = HistoryQuery {
+            search: Some("https?://".to_owned()),
+            search_regex: true,
+            search_scope: SearchScope {
+                content: true,
+                app_name: false,
+                device_name: false,
+                note: false,
+            },
+            ..Default::default()
+        };
+        append_search_filter(
+            &rusqlite::Connection::open_in_memory().unwrap(),
+            &mut conditions,
+            &query,
+            None,
+        )
+        .unwrap();
+        assert_eq!(conditions.len(), 1);
+        assert!(conditions[0].contains("i.preview_text"));
+        assert!(!conditions[0].contains("last_source_app_name"));
+        assert!(parameters.is_empty());
     }
 
     #[test]

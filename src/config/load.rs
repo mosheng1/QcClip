@@ -749,6 +749,13 @@ fn read_clipboard(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Cl
             default.auto_clear_search,
             warnings,
         ),
+        search_ignore_case: read_field(
+            object,
+            "searchIgnoreCase",
+            "clipboard.searchIgnoreCase",
+            default.search_ignore_case,
+            warnings,
+        ),
         confirm_favorite_removal: read_field(
             object,
             "confirmFavoriteRemoval",

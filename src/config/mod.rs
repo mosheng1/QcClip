@@ -1119,6 +1119,8 @@ pub struct ClipboardConfig {
     pub auto_scroll_to_top: bool,
     pub auto_focus_search: bool,
     pub auto_clear_search: bool,
+    /// 搜索时忽略英文大小写；同时作用于字面量与正则表达式搜索。
+    pub search_ignore_case: bool,
     pub clear_tags_on_tab_switch: bool,
     pub tags_multi_select: bool,
     pub tags_panel_external: bool,
@@ -1461,6 +1463,7 @@ impl Default for ClipboardConfig {
             auto_scroll_to_top: false,
             auto_focus_search: false,
             auto_clear_search: false,
+            search_ignore_case: true,
             clear_tags_on_tab_switch: false,
             tags_multi_select: true,
             tags_panel_external: true,

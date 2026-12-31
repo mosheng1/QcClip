@@ -1425,6 +1425,21 @@ impl MainWindow {
                 FilterId::Pasted => HistoryFilter::Pasted,
             }));
         query.search = (!self.search_query.trim().is_empty()).then(|| self.search_query.clone());
+        query.search_regex = self.search_regex;
+        query.search_ignore_case = self.search_ignore_case;
+        query.search_scope = self.search_scope;
+        if query.search_regex
+            && let Some(term) = query.search.as_deref()
+            && crate::services::database::query::build_search_matcher(
+                term,
+                true,
+                self.search_ignore_case,
+            )
+            .is_err()
+        {
+            // 正则无效时先保持原列表，界面会显示语法错误提示。
+            query.search = None;
+        }
         query.tag_ids = self.selected_tag_ids.iter().copied().collect::<Vec<_>>();
         query.tag_ids.sort_unstable();
         query.tag_match_all = self.tags_match_all;

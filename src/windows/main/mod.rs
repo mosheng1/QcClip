@@ -651,6 +651,16 @@ impl MainWindowService {
         cx.update_global::<Self, _>(|service, _| service.window_state.set_fixed(fixed));
     }
 
+    pub(crate) fn toggle_search_scope(
+        field: crate::services::database::query::SearchScopeField,
+        cx: &mut App,
+    ) {
+        let Some(view) = cx.global::<Self>().main_view.clone() else {
+            return;
+        };
+        view.update(cx, |main, cx| main.toggle_search_scope(field, cx));
+    }
+
     pub(crate) fn set_edge_hide_enabled(enabled: bool, cx: &mut App) {
         // 当前窗口事件结束前，GPUI 会暂时移出当前窗口；等待窗口归还后再按句柄更新。
         cx.defer(move |cx| window_visibility::set_edge_hide_enabled(enabled, cx));

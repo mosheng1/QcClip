@@ -15,7 +15,7 @@ use crate::{
     },
     config_runtime, i18n,
     ui::{hover_icon, titlebar_button},
-    windows::main::{state::MainWindow, tabs::TabId},
+    windows::main::{MainWindowService, state::MainWindow, tabs::TabId},
     windows::menu::{MenuActionId, MenuIcon, MenuItem, MenuModel, MenuPosition, MenuService},
 };
 
@@ -30,6 +30,7 @@ const WINDOW_POSITION_ACTION_PREFIX: &str = "main.more.window-position.";
 const TITLEBAR_POSITION_ACTION_PREFIX: &str = "main.more.titlebar-position.";
 const DISPLAY_PRIORITY_ACTION_PREFIX: &str = "main.more.display-priority.";
 const PREVIEW_PRIORITY_ACTION_PREFIX: &str = "main.more.preview-priority.";
+const SEARCH_SCOPE_ACTION_PREFIX: &str = "main.search.scope.";
 
 pub fn render(
     main: &MainWindow,
@@ -186,6 +187,67 @@ pub fn render(
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        let options_translator = i18n::translator(cx);
+        let case_tooltip = if main.search_ignore_case {
+            options_translator.translate("main.search.ignore_case")
+        } else {
+            options_translator.translate("main.search.case_sensitive")
+        };
+        let case_button = titlebar_button(
+            "case-sensitive",
+            case_tooltip,
+            !main.search_ignore_case,
+            theme,
+        )
+        .size(ui_rem(22.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_search_ignore_case(cx)));
+        let regex_tooltip = match &main.search_error {
+            Some(error) => format!(
+                "{}：{error}",
+                options_translator.translate("main.search.regex_invalid")
+            ),
+            None => options_translator.translate("main.search.regex"),
+        };
+        let regex_button = div()
+            .relative()
+            .child(
+                titlebar_button("regex", regex_tooltip, main.search_regex, theme)
+                    .size(ui_rem(22.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_search_regex(cx))),
+            )
+            .when(main.search_error.is_some(), |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(theme.danger),
+                )
+            });
+        let scope_button = titlebar_button(
+            "filter",
+            options_translator.translate("main.search.scope"),
+            !main.search_scope.is_all(),
+            theme,
+        )
+        .size(ui_rem(22.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            open_search_scope_menu(event.position(), window, cx);
+        });
+        let search_options = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(case_button)
+            .child(regex_button)
+            .child(scope_button);
         if is_vertical {
             search_input_element = search_input_element.h_full().pl(ui_rem(6.0)).pr_0();
             let mut search_input_area = div()
@@ -206,21 +268,22 @@ pub fn render(
                 .min_h_0()
                 .flex_col()
                 .child(search_input_area)
-                .children(result_count);
+                .children(result_count)
+                .child(search_options);
             if let Some(clear_button) = clear_button {
                 search_box = search_box.child(clear_button.mb_1());
             }
         } else {
+            let mut suffix = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(result_count)
+                .child(search_options);
             if let Some(clear_button) = clear_button {
-                search_input_element = search_input_element.suffix(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .children(result_count)
-                        .child(clear_button),
-                );
+                suffix = suffix.child(clear_button);
             }
+            search_input_element = search_input_element.suffix(suffix);
             search_box = search_box
                 .h(ui_rem(28.0))
                 .flex_1()
@@ -430,6 +493,55 @@ fn wrap_vertical_search_text(text: &str, window: &Window) -> String {
     }
 
     result
+}
+
+fn open_search_scope_menu(position: gpui::Point<Pixels>, window: &Window, cx: &mut gpui::App) {
+    let Some(anchor) = crate::platform::window::logical_to_physical_desktop(window, position)
+    else {
+        tracing::error!("无法确定搜索范围菜单位置，未打开菜单");
+        return;
+    };
+    let translator = i18n::translator(cx);
+    let scope = cx
+        .global::<MainWindowService>()
+        .main_view
+        .as_ref()
+        .map(|view| view.read(cx).search_scope)
+        .unwrap_or_default();
+    let items = crate::services::database::query::SearchScopeField::ALL
+        .into_iter()
+        .map(|field| {
+            let item = MenuItem::action(
+                MenuActionId::new(format!("{SEARCH_SCOPE_ACTION_PREFIX}{}", field.code())),
+                translator.translate(field.label_key()),
+            );
+            if scope.enabled(field) {
+                item.checked()
+            } else {
+                item
+            }
+        })
+        .collect();
+    let menu_position = MenuPosition::new(anchor.x, anchor.y, window.scale_factor());
+    MenuService::open_context_menu(
+        MenuModel::new(items),
+        menu_position,
+        handle_search_scope_action,
+        cx,
+    );
+}
+
+fn handle_search_scope_action(action: MenuActionId, cx: &mut gpui::App) {
+    let Some(code) = action.as_str().strip_prefix(SEARCH_SCOPE_ACTION_PREFIX) else {
+        return;
+    };
+    let Some(field) = crate::services::database::query::SearchScopeField::ALL
+        .into_iter()
+        .find(|field| field.code() == code)
+    else {
+        return;
+    };
+    MainWindowService::toggle_search_scope(field, cx);
 }
 
 fn open_more_menu(position: gpui::Point<Pixels>, window: &Window, cx: &mut gpui::App) {
