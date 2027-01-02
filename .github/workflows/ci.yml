@@ -1,4 +1,4 @@
-name: 检查代码格式
+name: 检查代码格式与搜索回归
 
 on:
   push:
@@ -39,3 +39,23 @@ jobs:
         run: |
           cargo fmt --version
           cargo fmt --check
+
+  search:
+    name: 搜索回归测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安装项目指定的 Rust 工具链
+        run: |
+          rustup show active-toolchain
+          rustup component add clippy
+
+      - name: 检查独立搜索模块
+        run: |
+          cargo test --locked --manifest-path tools/search-harness/Cargo.toml --target-dir target/search-harness
+          cargo clippy --locked --manifest-path tools/search-harness/Cargo.toml --target-dir target/search-harness --all-targets -- -D warnings

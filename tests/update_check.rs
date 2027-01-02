@@ -1,5 +1,9 @@
 #![allow(dead_code, unused_imports)]
 
+extern crate gpui_kit as gpui;
+#[path = "../src/i18n.rs"]
+mod i18n;
+
 // 独立验证更新客户端和配置，避免依赖界面及数据库测试。
 #[path = "../src/services/updates/client.rs"]
 mod client;

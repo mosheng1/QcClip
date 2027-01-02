@@ -2960,12 +2960,65 @@ mod tests {
             [id],
         )
         .unwrap();
-        for term in ["旧版", "尾部abc%_\\"] {
+        for term in ["旧版", "jiuban", "尾部abc%_\\", "weibuabc%_\\"] {
             let query = HistoryQuery {
                 search: Some(term.to_owned()),
                 ..HistoryQuery::default()
             };
             assert_eq!(services.repository.ordered_ids(&query).unwrap(), [id]);
+        }
+    }
+
+    #[test]
+    fn pinyin_search_stream_and_pages_keep_filters_and_original_highlights() {
+        let services = TestServices::new();
+        let text = format!("{}\n🙂重庆剪贴板2027", "正文".repeat(200));
+        let id = services.store(MockClipboardSource::text(&text).capture());
+        services.store(MockClipboardSource::text("另一条剪贴板2027").capture());
+        let db = services.database.connect().unwrap();
+        let item_id = db
+            .query_row(
+                "SELECT item_id FROM clipboard_history WHERE id=?",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let tags = TagRepository::new(services.database.clone());
+        let tag = tags.create("测试", "#1677FF").unwrap();
+        tags.add_to_item(item_id, tag.id).unwrap();
+        let mut index_connection = services.database.connect_write().unwrap();
+        while super::super::search_index::index_batch(&mut index_connection).unwrap() != 0 {}
+        drop(index_connection);
+        for term in [
+            "chongqingjiantieban2027",
+            "cqjtb2027",
+            "重庆JTB2027",
+            "cqjiantieb",
+        ] {
+            let query = HistoryQuery {
+                search: Some(term.into()),
+                tag_ids: vec![tag.id],
+                preview_char_limit: Some(60),
+                ..Default::default()
+            };
+            assert_eq!(services.repository.ordered_ids(&query).unwrap(), [id]);
+            assert_eq!(services.repository.count(&query).unwrap(), 1);
+            let (tx, rx) = async_channel::unbounded();
+            services
+                .repository
+                .stream_search(&query, &HistoryConfig::default(), tx)
+                .unwrap();
+            let (order, first) = rx.try_recv().unwrap();
+            assert_eq!(order.ids, [id]);
+            let page = services
+                .repository
+                .query_by_ids_scoped(&query, &[id], &HistoryConfig::default())
+                .unwrap();
+            assert_eq!(first[0].search_excerpt, page[0].search_excerpt);
+            let excerpt = first[0].search_excerpt.as_ref().unwrap();
+            assert!(excerpt.text.contains("重庆剪贴板2027"));
+            assert!(excerpt.text.chars().count() <= 60);
+            assert!(excerpt.text[excerpt.highlights[0].clone()].starts_with("重庆剪贴板"));
         }
     }
 

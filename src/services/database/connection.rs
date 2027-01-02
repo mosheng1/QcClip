@@ -132,6 +132,21 @@ impl Database {
                 Err(error) => tracing::warn!("数据库已按只读兼容模式打开：{error}"),
             }
         }
+        let connection = database.open_connection(true, false)?;
+        let current: i32 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|source| DatabaseError::Inspect { source })?;
+        if current == CURRENT_SCHEMA_VERSION
+            && migrations::validate_write_schema(&connection).is_ok()
+        {
+            let index_result = database.open_connection(false, false).and_then(|writable| {
+                super::search_index::ensure_schema(&writable)
+                    .map_err(|source| DatabaseError::Configure { source })
+            });
+            if let Err(error) = index_result {
+                tracing::warn!("搜索索引暂不可用，将继续扫描原文：{error}");
+            }
+        }
         Ok(database)
     }
 

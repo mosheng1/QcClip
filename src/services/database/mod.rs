@@ -8,6 +8,8 @@ mod models;
 mod note_repository;
 pub mod query;
 mod repository;
+mod search;
+mod search_index;
 mod tag_repository;
 
 #[cfg(test)]
