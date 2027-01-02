@@ -20,7 +20,7 @@ use crate::domain::{
 };
 use crate::services::storage::{RawBlob, RawBlobStore};
 
-use super::DatabaseError;
+use super::{DatabaseError, search::SearchMatcher, search_index};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HistoryContentFilter {
@@ -162,10 +162,13 @@ pub(super) fn append_search_filter(
         // 界面丢弃查询任务后，让已开始的长文本扫描也能及时退出。
         connection.progress_handler(256, Some(move || sender.is_closed()))?;
     }
-    // 仅在搜索连接上按需映射数据库页，减少长预览跨页读取的开销。
-    connection.execute_batch("PRAGMA mmap_size = 2147483648")?;
-    // 与 SQLite LIKE 一致，仅忽略 ASCII 大小写。直接匹配借用的字节，避免复制或转换整段预览。
+    // 候选查询只需小缓存；限制映射窗口，避免海量长正文扩大进程工作集。
+    connection.execute_batch(
+        "PRAGMA mmap_size=33554432; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;",
+    )?;
+    // 原文先走字节匹配；需要时再匹配拼音，避免复制或转换整段预览。
     let matcher = search_matcher(search)?;
+    let candidate_filter = search_index::candidate_filter(connection, search)?;
     connection.create_scalar_function(
         "search_contains",
         1,
@@ -177,8 +180,7 @@ pub(super) fn append_search_filter(
             })
         },
     )?;
-    conditions.push(
-        "(search_contains(h.last_source_app_name)
+    let exact_filter = "(search_contains(h.last_source_app_name)
           OR EXISTS (
               SELECT 1 FROM clipboard_item_notes AS n_search
               WHERE n_search.item_id = i.id AND search_contains(n_search.note_text)
@@ -191,44 +193,44 @@ pub(super) fn append_search_filter(
           OR EXISTS (
               SELECT 1 FROM clipboard_formats AS f_search
               WHERE f_search.item_id = i.id AND f_search.preview_shared = 0 AND search_contains(f_search.preview_text)
-          ))"
-        .to_owned(),
-    );
+          ))";
+    conditions.push(match candidate_filter {
+        // CASE 保证先检查索引候选，避免优化器重排后先扫描大正文。
+        Some(filter) => format!("CASE WHEN {filter} THEN {exact_filter} ELSE 0 END"),
+        None => exact_filter.to_owned(),
+    });
     Ok(())
 }
 
-fn search_matcher(search: &str) -> Result<regex::bytes::Regex, HistoryQueryError> {
-    regex::bytes::RegexBuilder::new(&regex::escape(search))
-        .case_insensitive(true)
-        .unicode(false)
-        .build()
+fn search_matcher(search: &str) -> Result<SearchMatcher, HistoryQueryError> {
+    SearchMatcher::new(search)
         .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)).into())
 }
 
 // 短文本保留全文，超出预览上限时才从首次命中处向前回溯。高亮使用 UTF-8 字节偏移。
 fn excerpt(
     bytes: &[u8],
-    matcher: &regex::bytes::Regex,
+    matcher: &SearchMatcher,
     limit: usize,
     note: bool,
 ) -> Option<Arc<crate::domain::clipboard::SearchExcerpt>> {
     let hit = matcher.find(bytes)?;
-    let matched = std::str::from_utf8(hit.as_bytes())
+    let matched = std::str::from_utf8(&bytes[hit.clone()])
         .ok()?
         .chars()
         .take(limit)
         .count();
     // 只检查命中两侧各一个窗口；UTF-8 每个字符最多占 4 字节。
-    let mut left = hit.start().saturating_sub(4 * limit);
-    while left < hit.start() && bytes[left] & 0xc0 == 0x80 {
+    let mut left = hit.start.saturating_sub(4 * limit);
+    while left < hit.start && bytes[left] & 0xc0 == 0x80 {
         left += 1;
     }
-    let mut right = bytes.len().min(hit.start() + 4 * limit);
+    let mut right = bytes.len().min(hit.start + 4 * limit);
     while right < bytes.len() && bytes[right] & 0xc0 == 0x80 {
         right -= 1;
     }
-    let before = std::str::from_utf8(&bytes[left..hit.start()]).ok()?;
-    let after = std::str::from_utf8(&bytes[hit.start()..right]).ok()?;
+    let before = std::str::from_utf8(&bytes[left..hit.start]).ok()?;
+    let after = std::str::from_utf8(&bytes[hit.start..right]).ok()?;
     let remaining = limit.saturating_sub(after.chars().take(limit).count());
     let context = before
         .chars()
@@ -259,7 +261,7 @@ fn excerpt(
     );
     let mut highlights = matcher
         .find_iter(&text.as_bytes()[prefix..])
-        .map(|m| m.start() + prefix..m.end() + prefix)
+        .map(|m| m.start + prefix..m.end + prefix)
         .collect::<Vec<_>>();
     if highlights.is_empty() {
         highlights.push(prefix..text.len());
@@ -913,6 +915,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pinyin_search_filter_matches_each_searchable_field() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE clipboard_items(id INTEGER, preview_text TEXT);
+             CREATE TABLE clipboard_history(item_id INTEGER, last_source_app_name TEXT);
+             CREATE TABLE clipboard_item_notes(item_id INTEGER, note_text TEXT);
+             CREATE TABLE sync_sources(item_id INTEGER, app_name TEXT, device_name TEXT);
+             CREATE TABLE clipboard_formats(item_id INTEGER, preview_shared INTEGER, preview_text TEXT);
+             INSERT INTO clipboard_items VALUES (1, NULL);
+             INSERT INTO clipboard_history VALUES (1, NULL);
+             INSERT INTO clipboard_item_notes VALUES (1, NULL);
+             INSERT INTO sync_sources VALUES (1, NULL, NULL);
+             INSERT INTO clipboard_formats VALUES (1, 0, NULL);",
+        ).unwrap();
+        let query = HistoryQuery {
+            search: Some("JTB".into()),
+            ..Default::default()
+        };
+        let mut conditions = Vec::new();
+        append_search_filter(&db, &mut conditions, &query, None).unwrap();
+        let sql = format!(
+            "SELECT {} FROM clipboard_items i JOIN clipboard_history h ON h.item_id=i.id",
+            conditions.join(" AND ")
+        );
+        for (table, field) in [
+            ("clipboard_items", "preview_text"),
+            ("clipboard_history", "last_source_app_name"),
+            ("clipboard_item_notes", "note_text"),
+            ("sync_sources", "app_name"),
+            ("sync_sources", "device_name"),
+            ("clipboard_formats", "preview_text"),
+        ] {
+            assert!(!db.query_row(&sql, [], |row| row.get::<_, bool>(0)).unwrap());
+            db.execute(&format!("UPDATE {table} SET {field}=?1"), ["🙂剪贴板"])
+                .unwrap();
+            assert!(
+                db.query_row(&sql, [], |row| row.get::<_, bool>(0)).unwrap(),
+                "{table}.{field}"
+            );
+            db.execute(&format!("UPDATE {table} SET {field}=NULL"), [])
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn search_excerpt_uses_character_context_and_byte_highlights() {
         let matcher = search_matcher("目标abc").unwrap();
         let path = r"C:\Users\示例\wechat_files\wxid_目标AbC\msg\video";
@@ -941,6 +988,35 @@ mod tests {
         assert!(hit.text.ends_with("目标ABC"));
         assert_eq!(&hit.text[hit.highlights.last().unwrap().clone()], "目标ABC");
         assert!(excerpt("无关文字".as_bytes(), &matcher, 300, false).is_none());
+    }
+
+    #[test]
+    fn pinyin_search_excerpt_highlights_original_characters_beyond_preview() {
+        let matcher = search_matcher("JTB").unwrap();
+        let text = format!(
+            "{}\n🙂剪贴板 剪貼板 JTB{}",
+            "长".repeat(1024),
+            "文".repeat(512)
+        );
+        let hit = excerpt(text.as_bytes(), &matcher, 300, true).unwrap();
+        assert!(hit.text.starts_with("…🙂剪贴板"));
+        assert!(hit.note);
+        assert_eq!(hit.text.chars().count(), 300);
+        assert_eq!(
+            hit.highlights
+                .iter()
+                .map(|range| &hit.text[range.clone()])
+                .collect::<Vec<_>>(),
+            ["剪贴板", "剪貼板", "JTB"]
+        );
+        for limit in 1..=5 {
+            let hit = excerpt("🙂剪贴板".as_bytes(), &matcher, limit, false).unwrap();
+            assert!(hit.text.chars().count() <= limit);
+            assert!(!hit.highlights.is_empty());
+            for range in &hit.highlights {
+                assert!(hit.text.get(range.clone()).is_some());
+            }
+        }
     }
 
     #[test]

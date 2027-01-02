@@ -1,5 +1,9 @@
 #![allow(dead_code, unused_imports)]
 
+extern crate gpui_kit as gpui;
+#[path = "../src/i18n.rs"]
+mod i18n;
+
 #[path = "../src/config/mod.rs"]
 mod config;
 #[path = "../src/windows/main/tabs.rs"]
